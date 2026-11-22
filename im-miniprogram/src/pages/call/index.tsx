@@ -53,6 +53,7 @@ export default function CallPage() {
   const [speakerOff, setSpeakerOff] = useState(false)
   const endedRef = useRef(false)
   const acceptedRef = useRef(false)
+  const mediaErrorShownRef = useRef(false)
 
   const roomId = roomIdFromCallId(callId)
 
@@ -63,6 +64,21 @@ export default function CallPage() {
     endedRef.current = true
     setStatusText(text)
     setTimeout(() => { Taro.navigateBack().catch(() => Taro.switchTab({ url: '/pages/conversations/index' })) }, 1200)
+  }
+
+  // live-pusher / live-player 属微信受限组件，未开通直播类目与接口权限时渲染失败会走这里
+  const handleMediaError = (event: { detail?: { errMsg?: string } }): void => {
+    if (mediaErrorShownRef.current) return
+    const errMsg = String(event?.detail?.errMsg || '')
+    console.error('[Call] live component error', errMsg)
+    mediaErrorShownRef.current = true
+    if (errMsg.toLowerCase().includes('access denied')) {
+      showError(new Error('当前小程序未开通直播权限，请联系管理员'), '通话不可用')
+      finish('通话不可用')
+      return
+    }
+    showError(new Error(errMsg || '音视频组件异常'), '通话异常')
+    finish('通话异常')
   }
 
   // 拉签名；被叫进页面即视为接受，回一帧 accept 让主叫开始拉流
@@ -146,7 +162,7 @@ export default function CallPage() {
   return <View className={styles.page}>
     <View className={styles.stage}>
       {isVideo && playUrl
-        ? <LivePlayer className={styles.remote} src={playUrl} mode='RTC' autoplay objectFit='fillCrop' soundMode={speakerOff ? 'ear' : 'speaker'} />
+        ? <LivePlayer className={styles.remote} src={playUrl} mode='RTC' autoplay objectFit='fillCrop' soundMode={speakerOff ? 'ear' : 'speaker'} onError={handleMediaError} />
         : <View className={styles.audioStage}>
             <Avatar name={peerName} url={peerAvatar} size={160} />
             <Text className={styles.peerName}>{peerName}</Text>
@@ -162,6 +178,7 @@ export default function CallPage() {
             enableMic
             muted={muted}
             beauty={0}
+            onError={handleMediaError}
           />
         : null}
     </View>
