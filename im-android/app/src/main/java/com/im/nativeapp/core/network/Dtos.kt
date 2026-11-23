@@ -139,6 +139,18 @@ data class MessageVO(
     val favorite: Boolean? = null
 )
 
+/** 转发消息（对齐 message.js forwardMessage）：messageId 必填，目标三选一，本项目只用 conversationId */
+@Serializable
+data class ForwardMessageRequest(
+    @Serializable(IdAsString::class) val messageId: String = "",
+    val conversationId: String? = null,
+    val clientMsgId: String? = null
+)
+
+/** 收藏标记（对齐 FavoriteRequest.java）：true 收藏、false 取消 */
+@Serializable
+data class FavoriteRequest(val favorite: Boolean = true)
+
 @Serializable
 data class ReactionItem(
     val emoji: String = "",

@@ -45,6 +45,7 @@ fun MainScreen(
     onOpenAi: () -> Unit = {},
     onOpenProfile: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
+    onOpenFavorites: () -> Unit = {},
     onLogout: () -> Unit,
     vm: MainViewModel = hiltViewModel()
 ) {
@@ -130,7 +131,7 @@ fun MainScreen(
                 2 -> LiveTab(onOpenRoom = onOpenLiveRoom, onOpenVideoPlayer = onOpenVideoPlayer)
                 // AI 与「视频」并列成一个 Tab（对应用户要求：AI 放在视频和我的之间并改名 AI）
                 3 -> com.im.nativeapp.ui.ai.AiScreen(onBack = {})
-                4 -> ProfileTab(onOpenSettings = onOpenSettings, onOpenProfile = onOpenProfile)
+                4 -> ProfileTab(onOpenSettings = onOpenSettings, onOpenProfile = onOpenProfile, onOpenFavorites = onOpenFavorites)
             }
         }
     }

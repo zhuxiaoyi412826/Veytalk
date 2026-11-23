@@ -24,6 +24,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -65,6 +67,7 @@ import com.im.nativeapp.core.media.VideoPlayerHolder
 import com.im.nativeapp.core.network.ApiClient
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 
 @HiltViewModel
@@ -153,6 +156,15 @@ fun VideoPlayerScreen(onBack: () -> Unit, vm: VideoPlayerViewModel = hiltViewMod
     var playerError by remember { mutableStateOf<PlaybackException?>(null) }
     // 拖动中的进度（松手才 seek，避免拖动过程被轮询回写顶掉）
     var dragMs by remember { mutableStateOf<Float?>(null) }
+    // 倍速：默认 1 倍；长按画面临时 2 倍，松手回到用户选择的速度
+    var speed by remember { mutableStateOf(1f) }
+    var boosting by remember { mutableStateOf(false) }
+    var speedMenu by remember { mutableStateOf(false) }
+    LaunchedEffect(player) {
+        // 播放器是单例复用的，进入新视频先复位倍速
+        player.setPlaybackSpeed(1f)
+        speed = 1f
+    }
 
     DisposableEffect(player) {
         val listener = object : Player.Listener {
@@ -194,7 +206,26 @@ fun VideoPlayerScreen(onBack: () -> Unit, vm: VideoPlayerViewModel = hiltViewMod
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .pointerInput(Unit) { detectTapGestures { controlsVisible = !controlsVisible } }
+            .pointerInput(player) {
+                detectTapGestures(
+                    onTap = { controlsVisible = !controlsVisible },
+                    onPress = {
+                        // 按住 300ms 以上进入 2 倍速（抖音手感），松手恢复所选倍速
+                        val releasedQuickly = withTimeoutOrNull(300L) { tryAwaitRelease() }
+                        if (releasedQuickly == null) {
+                            if (player.playWhenReady) {
+                                boosting = true
+                                player.setPlaybackSpeed(2f)
+                            }
+                            tryAwaitRelease()
+                            if (boosting) {
+                                boosting = false
+                                player.setPlaybackSpeed(speed)
+                            }
+                        }
+                    }
+                )
+            }
     ) {
         // Surface 只在 factory 里绑定一次。
         // 绝不能在 update 里重绑：进度轮询会触发重组，反复 setVideoSurfaceView 会让
@@ -223,6 +254,19 @@ fun VideoPlayerScreen(onBack: () -> Unit, vm: VideoPlayerViewModel = hiltViewMod
                 modifier = Modifier.align(Alignment.Center).size(44.dp),
                 color = Color.White,
                 strokeWidth = 3.dp
+            )
+        }
+        // 长按加速提示
+        if (boosting) {
+            Text(
+                "2x 倍速播放中",
+                color = Color.White,
+                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 72.dp)
+                    .background(Color.Black.copy(alpha = 0.5f), androidx.compose.foundation.shape.RoundedCornerShape(4.dp))
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
             )
         }
         // 播放失败浮层
@@ -343,10 +387,39 @@ fun VideoPlayerScreen(onBack: () -> Unit, vm: VideoPlayerViewModel = hiltViewMod
                             .padding(horizontal = 10.dp)
                     )
                     Text(formatMs(durationMs), color = Color.White, style = MaterialTheme.typography.labelSmall)
+                    // 倍速：1 / 1.25 / 1.5 / 2
+                    Box {
+                        TextButton(
+                            onClick = { speedMenu = true },
+                            modifier = Modifier.padding(start = 4.dp)
+                        ) {
+                            Text(speedLabel(speed), color = Color.White, style = MaterialTheme.typography.labelMedium)
+                        }
+                        DropdownMenu(expanded = speedMenu, onDismissRequest = { speedMenu = false }) {
+                            listOf(1f, 1.25f, 1.5f, 2f).forEach { s ->
+                                DropdownMenuItem(
+                                    text = { Text(speedLabel(s)) },
+                                    onClick = {
+                                        speedMenu = false
+                                        speed = s
+                                        player.setPlaybackSpeed(s)
+                                    }
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
     }
+}
+
+private fun speedLabel(s: Float): String = when (s) {
+    1f -> "1.0x"
+    1.25f -> "1.25x"
+    1.5f -> "1.5x"
+    2f -> "2.0x"
+    else -> "${s}x"
 }
 
 private fun formatMs(ms: Long): String {

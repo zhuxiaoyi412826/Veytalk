@@ -144,6 +144,7 @@ class MainActivity : ComponentActivity() {
                             onOpenAi = { nav.navigate("ai") },
                             onOpenProfile = { nav.navigate("profile-edit") },
                             onOpenSettings = { nav.navigate("settings") },
+                            onOpenFavorites = { nav.navigate("favorites") },
                             onLogout = {
                                 nav.navigate("login") { popUpTo("main") { inclusive = true } }
                             }
@@ -174,7 +175,14 @@ class MainActivity : ComponentActivity() {
                     ) {
                         ChatScreen(
                             onBack = { nav.popBackStack() },
-                            onOpenGroupManage = { gid -> nav.navigate("group-manage/$gid") }
+                            onOpenGroupManage = { gid -> nav.navigate("group-manage/$gid") },
+                            onOpenVideo = { url, title, w, h ->
+                                // 聊天视频消息（走文件通道）：点击全屏播放，复用视频广场的播放器
+                                videoPlayerHolder.prepare(url, com.im.nativeapp.core.config.UiPrefs.autoPlayVideo)
+                                val eUrl = java.net.URLEncoder.encode(url, "UTF-8")
+                                val eTitle = java.net.URLEncoder.encode(title, "UTF-8")
+                                nav.navigate("video-player?url=$eUrl&title=$eTitle&cover=&w=$w&h=$h")
+                            }
                         )
                     }
                     composable(
@@ -221,6 +229,10 @@ class MainActivity : ComponentActivity() {
                     }
                     composable("profile-edit") {
                         com.im.nativeapp.ui.profile.ProfileEditScreen(onBack = { nav.popBackStack() })
+                    }
+                    // 我的收藏（用户维度私有：只存服务端，不推送其他成员）
+                    composable("favorites") {
+                        com.im.nativeapp.ui.profile.FavoritesScreen(onBack = { nav.popBackStack() })
                     }
                     composable("group-create") {
                         CreateGroupScreen(

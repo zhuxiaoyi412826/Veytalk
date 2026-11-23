@@ -27,10 +27,13 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.GroupAdd
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -92,6 +95,10 @@ class FriendViewModel @Inject constructor(
     private val _error = MutableStateFlow("")
     val error: StateFlow<String> = _error
 
+    /** 申请列表是否在加载（首次进入或下拉刷新时展示转圈） */
+    private val _loading = MutableStateFlow(false)
+    val loading: StateFlow<Boolean> = _loading
+
     /** 好友申请是否在途（按钮展示发送中并防连点） */
     private val _applying = MutableStateFlow(false)
     val applying: StateFlow<Boolean> = _applying
@@ -104,7 +111,12 @@ class FriendViewModel @Inject constructor(
     }
 
     fun refreshRequests() {
-        viewModelScope.launch { runCatching { repo.fetchRequests() } }
+        viewModelScope.launch {
+            _loading.value = true
+            runCatching { repo.fetchRequests() }
+                .onFailure { _error.value = it.message ?: "加载好友申请失败" }
+            _loading.value = false
+        }
     }
 
     fun apply(account: String, verifyMessage: String, onDone: (Boolean) -> Unit) {
@@ -586,6 +598,8 @@ fun FriendRequestsScreen(
 ) {
     val received by vm.received.collectAsStateWithLifecycle()
     val sent by vm.sent.collectAsStateWithLifecycle()
+    val loading by vm.loading.collectAsStateWithLifecycle()
+    val error by vm.error.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) { vm.refreshRequests() }
 
@@ -595,81 +609,168 @@ fun FriendRequestsScreen(
                 title = { Text("新的朋友") },
                 navigationIcon = {
                     IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回") }
+                },
+                actions = {
+                    IconButton(onClick = { vm.refreshRequests() }, enabled = !loading) {
+                        Icon(Icons.Default.Refresh, contentDescription = "刷新")
+                    }
                 }
             )
         }
     ) { padding ->
-        LazyColumn(modifier = Modifier.fillMaxSize().padding(padding)) {
-            item { SectionHeader("收到的申请") }
-            if (received.isEmpty()) item { EmptyHint("暂无收到的申请") }
-            items(received, key = { "r" + (it.id ?: "") }) { req ->
-                RequestRow(
-                    req = req,
-                    vm = vm,
-                    actions = {
-                        if (req.actionable == true) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(onClick = { req.id?.let { vm.accept(it, onOpenChat) } }) { Text("同意") }
-                                OutlinedButton(onClick = { req.id?.let(vm::reject) }) { Text("拒绝") }
-                            }
-                        } else {
-                            Text(req.statusDesc ?: "", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+        Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+            // 首次进入且暂无数据时展示全屏加载，避免闪烁「暂无」
+            if (loading && received.isEmpty() && sent.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+            } else {
+                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                    // 加载或操作失败时顶部横幅提示，可重试或关闭（不再静默空白）
+                    if (error.isNotEmpty()) {
+                        item {
+                            ErrorBanner(
+                                message = error,
+                                onRetry = { vm.clearError(); vm.refreshRequests() },
+                                onDismiss = { vm.clearError() }
+                            )
                         }
                     }
-                )
-            }
-            item { SectionHeader("我发出的申请") }
-            if (sent.isEmpty()) item { EmptyHint("暂无发出的申请") }
-            items(sent, key = { "s" + (it.id ?: "") }) { req ->
-                RequestRow(req = req, vm = vm, actions = {
-                    Text(req.statusDesc ?: "", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
-                })
+                    item { SectionHeader("收到的申请", received.size) }
+                    if (received.isEmpty()) item { EmptyHint("暂无收到的申请") }
+                    items(received, key = { "r" + (it.id ?: "") }) { req ->
+                        RequestRow(
+                            req = req,
+                            vm = vm,
+                            actions = {
+                                if (req.actionable == true) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(onClick = { req.id?.let { vm.accept(it, onOpenChat) } }) { Text("同意") }
+                                        OutlinedButton(onClick = { req.id?.let(vm::reject) }) { Text("拒绝") }
+                                    }
+                                } else {
+                                    StatusTag(req.status)
+                                }
+                            }
+                        )
+                    }
+                    item { SectionHeader("我发出的申请", sent.size) }
+                    if (sent.isEmpty()) item { EmptyHint("暂无发出的申请") }
+                    items(sent, key = { "s" + (it.id ?: "") }) { req ->
+                        RequestRow(req = req, vm = vm, actions = { StatusTag(req.status) })
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun SectionHeader(title: String) {
-    Text(
-        title,
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-        style = MaterialTheme.typography.labelMedium,
-        color = MaterialTheme.colorScheme.primary
-    )
+private fun SectionHeader(title: String, count: Int = 0) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(title, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        Spacer(Modifier.width(6.dp))
+        Text("$count", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+    }
 }
 
 @Composable
 private fun EmptyHint(text: String) {
-    Text(
-        text,
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.secondary
-    )
+    Box(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+    }
+}
+
+/** 申请状态标签：待处理橙、已同意绿、已拒绝/已过期灰 */
+@Composable
+private fun StatusTag(status: Int?) {
+    val (text, color) = when (status) {
+        1 -> "已同意" to Color(0xFF07C160)
+        2 -> "已拒绝" to Color(0xFF909399)
+        3 -> "已过期" to Color(0xFF909399)
+        else -> "待处理" to Color(0xFFE6A23C)
+    }
+    Box(
+        modifier = Modifier
+            .background(color.copy(alpha = 0.12f), RoundedCornerShape(4.dp))
+            .padding(horizontal = 8.dp, vertical = 3.dp)
+    ) {
+        Text(text, color = color, style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+/** 顶部错误横幅：展示失败原因，支持重试 / 关闭 */
+@Composable
+private fun ErrorBanner(message: String, onRetry: () -> Unit, onDismiss: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.errorContainer)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            message,
+            color = MaterialTheme.colorScheme.onErrorContainer,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.weight(1f),
+            maxLines = 2
+        )
+        TextButton(onClick = onRetry) { Text("重试") }
+        IconButton(onClick = onDismiss) {
+            Icon(Icons.Default.Close, contentDescription = "关闭", modifier = Modifier.size(18.dp))
+        }
+    }
 }
 
 @Composable
 private fun RequestRow(req: FriendRequestVO, vm: FriendViewModel, actions: @Composable () -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Avatar(url = vm.resolveUrl(req.peerAvatar), name = req.peerNickname ?: req.peerUsername ?: "?", size = 44.dp)
-        Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(req.peerNickname ?: req.peerUsername ?: "", style = MaterialTheme.typography.titleMedium)
-            if (!req.verifyMessage.isNullOrEmpty()) {
-                Text(
-                    req.verifyMessage!!,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.secondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+    Column {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Avatar(url = vm.resolveUrl(req.peerAvatar), name = req.peerNickname ?: req.peerUsername ?: "?", size = 44.dp)
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        req.peerNickname ?: req.peerUsername ?: "",
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    val time = req.createTime?.take(16)?.replace('T', ' ')
+                    if (!time.isNullOrEmpty()) {
+                        Spacer(Modifier.width(8.dp))
+                        Text(time, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+                    }
+                }
+                if (!req.verifyMessage.isNullOrEmpty()) {
+                    Text(
+                        req.verifyMessage!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
+            actions()
         }
-        actions()
+        HorizontalDivider(modifier = Modifier.padding(start = 72.dp))
     }
 }
 

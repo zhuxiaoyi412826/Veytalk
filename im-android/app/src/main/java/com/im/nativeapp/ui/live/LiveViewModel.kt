@@ -24,6 +24,13 @@ import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.RequestBody.Companion.toRequestBody
 import javax.inject.Inject
 
+/** 视频批量发布草稿：同包内 LiveScreens 复用（UI 收集，VM 发布） */
+data class VideoDraft(
+    val uri: android.net.Uri,
+    val title: String,
+    val coverUri: android.net.Uri?
+)
+
 /**
  * 直播观看（对齐 im-ui/src/api/live.js + Live.vue 的观众链路）。
  * M2 只做「看」：列表、进房、HLS 播放、弹幕收发、点赞、密码/付费解锁；
@@ -134,19 +141,44 @@ class LiveViewModel @Inject constructor(
     private val _videoTotal = MutableStateFlow(0)
     val videoTotal: StateFlow<Int> = _videoTotal
 
-    private var videoLoaded = false
+    /** 视频顶部分类（后端 categories，仅启用项、按 sort 升序）；「直播」是前端固定入口，不在此列 */
+    private val _categories = MutableStateFlow<List<String>>(emptyList())
+    val categories: StateFlow<List<String>> = _categories
 
-    /** 首次切到视频板块才拉列表，避免进大厅就多打一次请求 */
-    fun loadVideosIfNeeded() {
-        if (videoLoaded) return
-        refreshVideos()
+    /** 当前选中的视频分类名；null 表示停在「直播」板块 */
+    private val _currentCategory = MutableStateFlow<String?>(null)
+    val currentCategory: StateFlow<String?> = _currentCategory
+
+    private var categoriesLoaded = false
+
+    /** 进入视频页时拉一次分类栏；后台改了分类，下拉/重进才会刷新 */
+    fun loadCategoriesIfNeeded() {
+        if (categoriesLoaded) return
+        refreshCategories()
     }
 
-    fun refreshVideos() {
+    fun refreshCategories() {
+        viewModelScope.launch {
+            runCatching {
+                val names: List<String> = api.categories().unwrap(apiClient.json)
+                _categories.value = names
+                categoriesLoaded = true
+            }.onFailure { _toast.value = if (it is ApiError) it.message else "分类加载失败" }
+        }
+    }
+
+    /** 切换分类：相同分类且已有数据则不重复请求（进播放页返回时不会重刷） */
+    fun selectCategory(name: String) {
+        if (_currentCategory.value == name && _videos.value.isNotEmpty()) return
+        _currentCategory.value = name
+        refreshVideos(name)
+    }
+
+    fun refreshVideos(category: String? = _currentCategory.value) {
         _videoLoading.value = true
         viewModelScope.launch {
             try {
-                val envelope = api.videoPage(current = 1, size = 24)
+                val envelope = api.videoPage(current = 1, size = 24, category = category)
                 if (envelope.code != 200) throw ApiError(envelope.code, envelope.message ?: "请求失败")
                 val obj = envelope.data as? kotlinx.serialization.json.JsonObject
                 val records = obj?.get("records") as? kotlinx.serialization.json.JsonArray
@@ -154,7 +186,6 @@ class LiveViewModel @Inject constructor(
                     ?.mapNotNull { runCatching { apiClient.json.decodeFromJsonElement<VideoVO>(it) }.getOrNull() }
                     ?: emptyList()
                 _videoTotal.value = obj?.get("total")?.jsonPrimitive?.content?.toIntOrNull() ?: 0
-                videoLoaded = true
             } catch (e: Exception) {
                 _toast.value = if (e is ApiError) e.message else "视频列表加载失败"
             } finally {
@@ -188,7 +219,106 @@ class LiveViewModel @Inject constructor(
         }
     }
 
-    /** 上传视频：先传文件拿 fileId（bizType=video / video_cover），再建信息流记录 */
+    /**
+     * 单个视频发布核心（suspend）：成功返回，失败抛异常。
+     * 不在此弹 toast / 刷新列表，由调用方（单个或批量）统一处理，避免批量时重复提示。
+     */
+    private suspend fun doUploadVideo(
+        videoUri: android.net.Uri,
+        coverUri: android.net.Uri?,
+        title: String,
+        duration: Int?,
+        width: Int?,
+        height: Int?
+    ) {
+        val context = appContext
+        // 元数据 + 自动封面抽帧：不选封面时用第 1 秒帧（OPT CLOSEST_SYNC 取关键帧，速度快不花屏）
+        var dur = duration
+        var w = width
+        var h = height
+        var autoCoverBytes: ByteArray? = null
+        val retriever = android.media.MediaMetadataRetriever()
+        runCatching {
+            retriever.setDataSource(context, videoUri)
+            if (dur == null) {
+                dur = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
+                    ?.toLongOrNull()?.let { (it / 1000).toInt() }
+            }
+            var vw = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()
+            var vh = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()
+            // 竖拍视频元数据宽高未含旋转，90/270 度要交换，否则播放页横竖判断会反
+            val rot = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            if (rot == 90 || rot == 270) { val t = vw; vw = vh; vh = t }
+            if (w == null) w = vw
+            if (h == null) h = vh
+            if (coverUri == null) {
+                val frame = retriever.getFrameAtTime(1_000_000, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    ?: retriever.getFrameAtTime(0)
+                if (frame != null) {
+                    val baos = java.io.ByteArrayOutputStream()
+                    frame.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, baos)
+                    autoCoverBytes = baos.toByteArray()
+                }
+            }
+        }
+        runCatching { retriever.release() }
+
+        // 视频本体
+        val vBytes = context.contentResolver.openInputStream(videoUri)?.use { it.readBytes() }
+            ?: throw ApiError(-1, "无法读取所选视频")
+        val vName = queryName(videoUri) ?: "video.mp4"
+        val vMime = context.contentResolver.getType(videoUri) ?: "video/mp4"
+        val vPart = okhttp3.MultipartBody.Part.createFormData(
+            "file", vName,
+            vBytes.toRequestBody(vMime.toMediaTypeOrNull())
+        )
+        val fileVo: com.im.nativeapp.core.network.FileVO =
+            apiClient.service(com.im.nativeapp.core.network.FileApi::class.java)
+                .upload(vPart, "video", duration).unwrap(apiClient.json)
+
+        // 封面：手动选的优先；没选用自动抽帧（封面失败不阻断发布）
+        var coverFileId: String? = null
+        if (coverUri != null) {
+            runCatching {
+                val cBytes = context.contentResolver.openInputStream(coverUri)?.use { it.readBytes() }
+                if (cBytes != null) {
+                    val cName = queryName(coverUri) ?: "cover.jpg"
+                    val cMime = context.contentResolver.getType(coverUri) ?: "image/jpeg"
+                    val cPart = okhttp3.MultipartBody.Part.createFormData(
+                        "file", cName,
+                        cBytes.toRequestBody(cMime.toMediaTypeOrNull())
+                    )
+                    coverFileId = apiClient.service(com.im.nativeapp.core.network.FileApi::class.java)
+                        .upload(cPart, "video_cover", null).unwrap<com.im.nativeapp.core.network.FileVO>(apiClient.json).fileId
+                }
+            }
+        } else if (autoCoverBytes != null) {
+            runCatching {
+                val cPart = okhttp3.MultipartBody.Part.createFormData(
+                    "file", "cover.jpg",
+                    autoCoverBytes!!.toRequestBody("image/jpeg".toMediaTypeOrNull())
+                )
+                coverFileId = apiClient.service(com.im.nativeapp.core.network.FileApi::class.java)
+                    .upload(cPart, "video_cover", null).unwrap<com.im.nativeapp.core.network.FileVO>(apiClient.json).fileId
+            }
+        }
+
+        val body = VideoCreateRequest(
+            title = title.trim(),
+            fileId = fileVo.fileId ?: throw ApiError(-1, "上传未返回 fileId"),
+            coverFileId = coverFileId,
+            duration = dur,
+            width = w,
+            height = h,
+            size = vBytes.size.toLong(),
+            ext = vName.substringAfterLast('.', ""),
+            contentType = vMime
+        )
+        val envelope = api.createVideo(body)
+        if (envelope.code != 200) throw ApiError(envelope.code, envelope.message ?: "发布失败")
+    }
+
+    /** 上传单个视频（兼容原有调用）：成功提示并刷新 */
     fun uploadVideo(
         videoUri: android.net.Uri,
         coverUri: android.net.Uri?,
@@ -199,100 +329,37 @@ class LiveViewModel @Inject constructor(
         onDone: (Boolean) -> Unit
     ) {
         viewModelScope.launch {
-            try {
-                val context = appContext
-                // 元数据 + 自动封面抽帧：不选封面时用第 1 秒帧（OPT CLOSEST_SYNC 取关键帧，速度快不花屏）
-                var dur = duration
-                var w = width
-                var h = height
-                var autoCoverBytes: ByteArray? = null
-                val retriever = android.media.MediaMetadataRetriever()
-                runCatching {
-                    retriever.setDataSource(context, videoUri)
-                    if (dur == null) {
-                        dur = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
-                            ?.toLongOrNull()?.let { (it / 1000).toInt() }
-                    }
-                    var vw = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()
-                    var vh = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()
-                    // 竖拍视频元数据宽高未含旋转，90/270 度要交换，否则播放页横竖判断会反
-                    val rot = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
-                    if (rot == 90 || rot == 270) { val t = vw; vw = vh; vh = t }
-                    if (w == null) w = vw
-                    if (h == null) h = vh
-                    if (coverUri == null) {
-                        val frame = retriever.getFrameAtTime(1_000_000, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                            ?: retriever.getFrameAtTime(0)
-                        if (frame != null) {
-                            val baos = java.io.ByteArrayOutputStream()
-                            frame.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, baos)
-                            autoCoverBytes = baos.toByteArray()
-                        }
-                    }
-                }
-                runCatching { retriever.release() }
+            runCatching { doUploadVideo(videoUri, coverUri, title, duration, width, height) }
+                .onSuccess { _toast.value = "已发布"; refreshVideos(); onDone(true) }
+                .onFailure { e -> _toast.value = if (e is ApiError) e.message else "上传失败"; onDone(false) }
+        }
+    }
 
-                // 视频本体
-                val vBytes = context.contentResolver.openInputStream(videoUri)?.use { it.readBytes() }
-                    ?: throw ApiError(-1, "无法读取所选视频")
-                val vName = queryName(videoUri) ?: "video.mp4"
-                val vMime = context.contentResolver.getType(videoUri) ?: "video/mp4"
-                val vPart = okhttp3.MultipartBody.Part.createFormData(
-                    "file", vName,
-                    vBytes.toRequestBody(vMime.toMediaTypeOrNull())
-                )
-                val fileVo: com.im.nativeapp.core.network.FileVO =
-                    apiClient.service(com.im.nativeapp.core.network.FileApi::class.java)
-                        .upload(vPart, "video", duration).unwrap(apiClient.json)
-
-                // 封面：手动选的优先；没选用自动抽帧（封面失败不阻断发布）
-                var coverFileId: String? = null
-                if (coverUri != null) {
-                    runCatching {
-                        val cBytes = context.contentResolver.openInputStream(coverUri)?.use { it.readBytes() }
-                        if (cBytes != null) {
-                            val cName = queryName(coverUri) ?: "cover.jpg"
-                            val cMime = context.contentResolver.getType(coverUri) ?: "image/jpeg"
-                            val cPart = okhttp3.MultipartBody.Part.createFormData(
-                                "file", cName,
-                                cBytes.toRequestBody(cMime.toMediaTypeOrNull())
-                            )
-                            coverFileId = apiClient.service(com.im.nativeapp.core.network.FileApi::class.java)
-                                .upload(cPart, "video_cover", null).unwrap<com.im.nativeapp.core.network.FileVO>(apiClient.json).fileId
-                        }
-                    }
-                } else if (autoCoverBytes != null) {
-                    runCatching {
-                        val cPart = okhttp3.MultipartBody.Part.createFormData(
-                            "file", "cover.jpg",
-                            autoCoverBytes!!.toRequestBody("image/jpeg".toMediaTypeOrNull())
-                        )
-                        coverFileId = apiClient.service(com.im.nativeapp.core.network.FileApi::class.java)
-                            .upload(cPart, "video_cover", null).unwrap<com.im.nativeapp.core.network.FileVO>(apiClient.json).fileId
-                    }
-                }
-
-                val body = VideoCreateRequest(
-                    title = title.trim(),
-                    fileId = fileVo.fileId ?: throw ApiError(-1, "上传未返回 fileId"),
-                    coverFileId = coverFileId,
-                    duration = dur,
-                    width = w,
-                    height = h,
-                    size = vBytes.size.toLong(),
-                    ext = vName.substringAfterLast('.', ""),
-                    contentType = vMime
-                )
-                val envelope = api.createVideo(body)
-                if (envelope.code != 200) throw ApiError(envelope.code, envelope.message ?: "发布失败")
-                _toast.value = "已发布"
-                videoLoaded = false
-                refreshVideos()
-                onDone(true)
-            } catch (e: Exception) {
-                _toast.value = if (e is ApiError) e.message else "上传失败"
-                onDone(false)
+    /**
+     * 批量发布视频（一次最多 9 个）：顺序上传，统一刷新与提示，避免逐个弹 toast。
+     * onProgress(done, total) 每个完成后回调；onAllDone(success, fail) 全部结束后回调。
+     */
+    fun uploadVideos(
+        drafts: List<VideoDraft>,
+        onProgress: (done: Int, total: Int) -> Unit,
+        onAllDone: (success: Int, fail: Int) -> Unit
+    ) {
+        viewModelScope.launch {
+            var success = 0
+            var fail = 0
+            drafts.forEachIndexed { i, d ->
+                runCatching { doUploadVideo(d.uri, d.coverUri, d.title, null, null, null) }
+                    .onSuccess { success++ }
+                    .onFailure { fail++ }
+                onProgress(i + 1, drafts.size)
             }
+            if (success > 0) refreshVideos()
+            _toast.value = when {
+                fail == 0 -> "已发布 $success 个"
+                success == 0 -> "发布失败"
+                else -> "成功 $success 个，失败 $fail 个"
+            }
+            onAllDone(success, fail)
         }
     }
 

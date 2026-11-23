@@ -98,6 +98,26 @@ interface MessageApi {
     /** 单端删除：只对自己不可见 */
     @DELETE("message/{id}")
     suspend fun delete(@Path("id") id: String): ApiEnvelope
+
+    /** 转发到目标会话（附件复用原文件，不重新上传） */
+    @POST("message/forward")
+    suspend fun forward(@Body body: ForwardMessageRequest): ApiEnvelope
+
+    /** 语音转文字（后端调外部 ASR，仅展示不落库），data 为识别文本字符串 */
+    @POST("message/{id}/to-text")
+    suspend fun toText(@Path("id") id: String): ApiEnvelope
+
+    /** 标记 / 取消收藏（用户维度私有） */
+    @PUT("message/{id}/favorite")
+    suspend fun markFavorite(@Path("id") id: String, @Body body: FavoriteRequest): ApiEnvelope
+
+    /** 我的收藏列表：conversationId 为空跨全部会话，返回 PageResult<MessageVO> */
+    @GET("message/favorites")
+    suspend fun favorites(
+        @Query("conversationId") conversationId: String? = null,
+        @Query("current") current: Long = 1,
+        @Query("size") size: Long = 20
+    ): ApiEnvelope
 }
 
 interface FriendApi {
@@ -223,11 +243,20 @@ interface LiveApi {
     @GET("live/{roomId}/replay")
     suspend fun replay(@Path("roomId") roomId: String): ApiEnvelope
 
-    /** 短视频分页（对齐 live.js fetchVideoPage） */
+    /**
+     * 视频分类栏数据源：仅启用项、按 sort 升序；由后台 CRUD 维护，前端不再硬编码。
+     * 返回 data 为 List<String>（分类名）。
+     */
+    @GET("live/video/categories")
+    suspend fun categories(): ApiEnvelope
+
+    /** 短视频分页（对齐 live.js fetchVideoPage）：category 精确过滤、sort=hot 按播放量否则按时间 */
     @GET("live/video/page")
     suspend fun videoPage(
         @Query("current") current: Int = 1,
-        @Query("size") size: Int = 24
+        @Query("size") size: Int = 24,
+        @Query("category") category: String? = null,
+        @Query("sort") sort: String? = null
     ): ApiEnvelope
 
     /** 发布视频（对齐 live.js createVideo；fileId/coverFileId 来自 file/upload 的 bizType=video / video_cover） */

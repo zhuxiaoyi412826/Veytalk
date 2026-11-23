@@ -9,6 +9,8 @@ import androidx.lifecycle.viewModelScope
 import com.im.nativeapp.core.call.CallManager
 import com.im.nativeapp.core.config.SessionStore
 import com.im.nativeapp.core.media.ImageOcr
+import com.im.nativeapp.core.media.VideoPoster
+import com.im.nativeapp.core.media.VideoPosterLoader
 import com.im.nativeapp.core.media.VoicePlayer
 import com.im.nativeapp.core.media.VoiceRecorder
 import com.im.nativeapp.core.network.ApiClient
@@ -44,7 +46,8 @@ class ChatViewModel @Inject constructor(
     private val imageOcr: ImageOcr,
     private val auth: AuthRepository,
     val recorder: VoiceRecorder,
-    private val voicePlayer: VoicePlayer
+    private val voicePlayer: VoicePlayer,
+    private val posterLoader: VideoPosterLoader
 ) : ViewModel() {
 
     val conversationId: String = checkNotNull(savedStateHandle["conversationId"])
@@ -52,7 +55,107 @@ class ChatViewModel @Inject constructor(
     /** 正在播放的语音消息 ID，气泡据此高亮播放按钮 */
     val voicePlayingId = voicePlayer.playingId
 
-    fun playVoice(messageId: String, url: String) = voicePlayer.play(messageId, url)
+    /**
+     * 语音播放：优先用 extra.fileUrl；老数据/WS 精简数据里只有 fileId 时换票据直链；
+     * 直链播放失败（票据过期/鉴权 401）再用 fileId 换签重试一次。再点同一条 = 停止。
+     */
+    fun playVoice(msg: MessageVO) {
+        val key = msg.messageId ?: msg.clientMsgId ?: return
+        if (voicePlayer.playingId.value == key) {
+            voicePlayer.stop()
+            return
+        }
+        val fileId = msg.extra?.fileId ?: msg.content
+        val direct = session.resolveUrl(msg.extra?.fileUrl)
+        if (direct != null) {
+            playVoiceUrl(key, direct, fileId, allowRetry = true)
+        } else if (!fileId.isNullOrBlank()) {
+            playVoiceUrl(key, null, fileId, allowRetry = false)
+        } else {
+            _toast.tryEmit("语音地址缺失，无法播放")
+        }
+    }
+
+    private fun playVoiceUrl(key: String, url: String?, fileId: String?, allowRetry: Boolean) {
+        if (url == null) {
+            // 先换票据直链再播
+            if (fileId.isNullOrBlank()) return
+            viewModelScope.launch {
+                runCatching {
+                    val signed: String = apiClient.service(FileApi::class.java).signedUrl(fileId).unwrap(apiClient.json)
+                    val resolved = session.resolveUrl(signed) ?: error("语音地址为空")
+                    voicePlayer.play(key, resolved) { err -> _toast.tryEmit(err) }
+                }.onFailure { e -> _toast.tryEmit("语音播放失败：${e.message ?: ""}") }
+            }
+            return
+        }
+        voicePlayer.play(key, url) { err ->
+            if (allowRetry && !fileId.isNullOrBlank()) {
+                playVoiceUrl(key, null, fileId, allowRetry = false)
+            } else {
+                _toast.tryEmit(err)
+            }
+        }
+    }
+
+    // ------------------------------ 语音转文字（本端展示，不落库） ------------------------------
+
+    /** { messageId: 转写文本 }：只在本端会话内保留，切会话重进即失效（对齐 Web 端语义） */
+    private val _transcripts = kotlinx.coroutines.flow.MutableStateFlow<Map<String, String>>(emptyMap())
+    val transcripts: kotlinx.coroutines.flow.StateFlow<Map<String, String>> = _transcripts
+
+    fun transcribeVoice(msg: MessageVO) {
+        val mid = msg.messageId ?: run { _toast.tryEmit("消息还未发送成功，暂不能转文字"); return }
+        if (_transcripts.value.containsKey(mid)) return
+        viewModelScope.launch {
+            messages.toText(mid)
+                .onSuccess { text ->
+                    if (text.isBlank()) _toast.tryEmit("没有识别到内容")
+                    else _transcripts.value = _transcripts.value + (mid to text)
+                }
+                .onFailure { e -> _toast.tryEmit(e.message ?: "转文字失败，请稍后重试") }
+        }
+    }
+
+    // ------------------------------ 视频封面帧 ------------------------------
+
+    suspend fun loadPoster(url: String): VideoPoster? = posterLoader.load(url)
+
+    // ------------------------------ 收藏 / 转发 / 撤回时限 ------------------------------
+
+    /** 转发到目标会话（附件复用原文件，不重传） */
+    fun forward(msg: MessageVO, targetCid: String) {
+        val mid = msg.messageId ?: run { _toast.tryEmit("消息还未发送成功，无法转发"); return }
+        viewModelScope.launch {
+            messages.forward(targetCid, mid)
+                .onSuccess { _toast.tryEmit("已转发") }
+                .onFailure { e -> _toast.tryEmit(e.message ?: "转发失败") }
+        }
+    }
+
+    /** 收藏 / 取消收藏（仅图片与文本开放入口） */
+    fun toggleFavorite(msg: MessageVO) {
+        val mid = msg.messageId ?: run { _toast.tryEmit("消息还未发送成功，无法收藏"); return }
+        val favorite = msg.favorite != true
+        viewModelScope.launch {
+            messages.markFavorite(conversationId, mid, favorite)
+                .onSuccess { _toast.tryEmit(if (favorite) "已收藏" else "已取消收藏") }
+                .onFailure { e -> _toast.tryEmit(e.message ?: "收藏失败") }
+        }
+    }
+
+    /** 撤回时限 2 分钟（与后端 recallLimitSeconds 默认值一致），超时不给入口 */
+    fun withinRecallWindow(msg: MessageVO): Boolean {
+        val t = msg.sendTime ?: return true
+        return runCatching {
+            val sent = java.time.LocalDateTime.parse(t)
+            java.time.Duration.between(sent, java.time.LocalDateTime.now()).seconds <= 120
+        }.getOrDefault(true)
+    }
+
+    /** 转发目标会话列表（转发弹窗直接用） */
+    val conversationList: kotlinx.coroutines.flow.StateFlow<List<com.im.nativeapp.core.network.ConversationVO>> =
+        conversations.list
 
     /** 发起 1:1 通话（单聊才有入口）：对端用户 ID 取会话的 targetId */
     fun dialCall(mediaType: String) {
@@ -314,6 +417,93 @@ class ChatViewModel @Inject constructor(
         }
     }
 
+    /** 读取视频元信息（宽, 高, 时长秒）；按旋转角修正宽高，失败返回 null 不阻断发送 */
+    private fun readVideoMeta(uri: Uri): Triple<Int, Int, Int>? = runCatching {
+        val r = android.media.MediaMetadataRetriever()
+        r.setDataSource(context, uri)
+        var w = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+        var h = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+        val rot = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+        if (rot == 90 || rot == 270) {
+            val t = w; w = h; h = t
+        }
+        val ms = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+        runCatching { r.release() }
+        Triple(w, h, ((ms ?: 0L) / 1000).toInt())
+    }.getOrNull()
+
+    /** uri 是否为视频（按 MIME 前缀判断） */
+    private fun isVideoUri(uri: Uri): Boolean = runCatching {
+        context.contentResolver.getType(uri)?.startsWith("video/") == true
+    }.getOrDefault(false)
+
+    /**
+     * 发送视频：聊天消息无独立视频类型，走文件通道（type=3, bizType=chat_file，白名单含 mp4 等），
+     * extra.contentType 带 video 前缀，供接收端渲染为可播放视频卡片。
+     */
+    fun sendVideo(uri: Uri) {
+        viewModelScope.launch {
+            _sendingAttachment.value = true
+            try {
+                val meta = readVideoMeta(uri)
+                // duration 走上传参数落库：服务端会用文件记录的 duration 覆盖 extra，这里不传就会被抹成 null
+                messages.uploadFile(uri, "chat_file", duration = meta?.third?.takeIf { it > 0 })
+                    .onSuccess { file ->
+                        messages.sendAttachment(
+                            conversationId, 3, file,
+                            width = meta?.first?.takeIf { it > 0 },
+                            height = meta?.second?.takeIf { it > 0 },
+                            duration = meta?.third?.takeIf { it > 0 }
+                        )
+                            .onFailure { e -> _toast.tryEmit(e.message ?: "发送失败") }
+                    }
+                    .onFailure { e -> _toast.tryEmit("视频上传失败：${e.message ?: ""}") }
+            } finally {
+                _sendingAttachment.value = false
+            }
+        }
+    }
+
+    /**
+     * 批量发送媒体（相册一次最多选 9 个，图片+视频混合）：顺序发送，共享一个 loading，
+     * 避免并发 toggle _sendingAttachment 导致状态抖动。图片走 type=2，视频走 type=3。
+     */
+    fun sendMedia(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            _sendingAttachment.value = true
+            try {
+                uris.forEach { uri ->
+                    if (isVideoUri(uri)) {
+                        val meta = readVideoMeta(uri)
+                        messages.uploadFile(uri, "chat_file", duration = meta?.third?.takeIf { it > 0 })
+                            .onSuccess { file ->
+                                messages.sendAttachment(
+                                    conversationId, 3, file,
+                                    width = meta?.first?.takeIf { it > 0 },
+                                    height = meta?.second?.takeIf { it > 0 },
+                                    duration = meta?.third?.takeIf { it > 0 }
+                                )
+                                    .onFailure { e -> _toast.tryEmit(e.message ?: "发送失败") }
+                            }
+                            .onFailure { e -> _toast.tryEmit("视频上传失败：${e.message ?: ""}") }
+                    } else {
+                        val size = readImageSize(uri)
+                        val ocrText = imageOcr.recognize(uri)
+                        messages.uploadFile(uri, "chat_image")
+                            .onSuccess { file ->
+                                messages.sendAttachment(conversationId, 2, file, width = size?.first, height = size?.second, ocrText = ocrText)
+                                    .onFailure { e -> _toast.tryEmit(e.message ?: "发送失败") }
+                            }
+                            .onFailure { e -> _toast.tryEmit("图片上传失败：${e.message ?: ""}") }
+                    }
+                }
+            } finally {
+                _sendingAttachment.value = false
+            }
+        }
+    }
+
     fun sendVoice(path: String, duration: Int) {
         viewModelScope.launch {
             _sendingAttachment.value = true
@@ -339,8 +529,13 @@ class ChatViewModel @Inject constructor(
 
     fun recall(message: MessageVO) {
         val mid = message.messageId ?: return
+        if (!withinRecallWindow(message)) {
+            _toast.tryEmit("超过 2 分钟，无法撤回")
+            return
+        }
         viewModelScope.launch {
             messages.recall(conversationId, mid)
+                .onSuccess { _toast.tryEmit("已撤回") }
                 .onFailure { e -> _toast.tryEmit(e.message ?: "撤回失败") }
         }
     }

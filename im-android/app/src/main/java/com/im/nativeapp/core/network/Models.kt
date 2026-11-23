@@ -45,6 +45,19 @@ fun ApiEnvelope.unwrapUnit() {
     if (code != 200) throw ApiError(code, message ?: msg ?: "请求失败", traceId ?: "")
 }
 
+/**
+ * 后端统一分页结构（对齐 im-common PageResult）。
+ * 列表数据在 [records]，不要把整个分页对象当数组解码——收到的/发出的好友申请就是分页返回。
+ */
+@Serializable
+data class PageResult<T>(
+    val records: List<T> = emptyList(),
+    val total: Long = 0L,
+    val current: Long = 1L,
+    val size: Long = 20L,
+    val pages: Long = 0L
+)
+
 // ------------------------------ DTO（与后端契约对齐） ------------------------------
 
 @Serializable
