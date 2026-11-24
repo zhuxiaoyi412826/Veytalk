@@ -23,6 +23,7 @@ import androidx.core.content.ContextCompat
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.im.nativeapp.core.call.CallManager
@@ -64,6 +65,10 @@ class MainActivity : ComponentActivity() {
     /** 通知点击进入的会话 ID：onCreate/onNewIntent 写入，NavHost 就绪后消费 */
     private val pendingOpenConv = mutableStateOf<String?>(null)
 
+    /** 当前导航路由：判断是否在视频播放页，决定按 Home 时是否进入画中画 */
+    @Volatile
+    private var currentRoute: String? = null
+
     // API 33+ 通知运行时权限：拒绝只是不弹系统通知，前台服务保活不受影响
     private val requestNotifPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -96,6 +101,8 @@ class MainActivity : ComponentActivity() {
                 fontScale = com.im.nativeapp.core.config.UiPrefs.fontScale
             ) {
                 val nav = rememberNavController()
+                // 记录当前路由：只有视频播放页允许按 Home 进小窗
+                currentRoute = nav.currentBackStackEntryAsState().value?.destination?.route
                 // 冷启动：有 token 先进行为主页（各仓库首拉失败会由 1002/2010 回登录页）
                 val start = if (session.isLoggedIn()) "main" else "login"
 
@@ -251,6 +258,30 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    /** 播放页按 Home：进入画中画继续播放（Android 8.0+） */
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        if (currentRoute?.startsWith("video-player") != true) return
+        val w = com.im.nativeapp.ui.live.VideoPipState.aspectWidth.coerceAtLeast(1)
+        val h = com.im.nativeapp.ui.live.VideoPipState.aspectHeight.coerceAtLeast(1)
+        // 系统只接受 0.42~2.39 的宽高比，超出的按边界夹住
+        val ratio = (w.toFloat() / h).coerceIn(0.42f, 2.39f)
+        val params = android.app.PictureInPictureParams.Builder()
+            .setAspectRatio(android.util.Rational((ratio * 1000).toInt(), 1000))
+            .build()
+        runCatching { enterPictureInPictureMode(params) }
+    }
+
+    /** 画中画状态同步给播放页：小窗里收起控制层与手势 */
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: android.content.res.Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        com.im.nativeapp.ui.live.VideoPipState.active = isInPictureInPictureMode
     }
 
     override fun onNewIntent(intent: Intent) {

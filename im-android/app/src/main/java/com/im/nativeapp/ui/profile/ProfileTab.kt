@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -37,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -197,17 +199,52 @@ class FavoritesViewModel @Inject constructor(
     private val _toast = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val toast: SharedFlow<String> = _toast
 
+    /** 当前已加载到第几页 */
+    private var page = 1
+    private val _hasMore = MutableStateFlow(true)
+    val hasMore: StateFlow<Boolean> = _hasMore
+    private val _loadingMore = MutableStateFlow(false)
+    val loadingMore: StateFlow<Boolean> = _loadingMore
+
     private var loaded = false
+
+    /** 收藏接口不返回总数，用「本页条数 == 页大小」判断是否还有下一页 */
+    private val pageSize = 20L
 
     fun load() {
         if (loaded) return
         loaded = true
         viewModelScope.launch {
             _loading.value = true
-            messages.favorites(conversationId = null, current = 1, size = 100)
-                .onSuccess { _items.value = it }
+            messages.favorites(conversationId = null, current = 1, size = pageSize)
+                .onSuccess {
+                    page = 1
+                    _items.value = it
+                    _hasMore.value = it.size >= pageSize
+                }
                 .onFailure { e -> _toast.tryEmit(e.message ?: "加载收藏失败") }
             _loading.value = false
+        }
+    }
+
+    /** 上拉加载下一页：按 messageId 去重后追加 */
+    fun loadMore() {
+        if (_loading.value || _loadingMore.value || !_hasMore.value) return
+        viewModelScope.launch {
+            _loadingMore.value = true
+            val next = page + 1
+            messages.favorites(conversationId = null, current = next.toLong(), size = pageSize)
+                .onSuccess { list ->
+                    page = next
+                    val seen = _items.value.mapNotNull { it.messageId }.toHashSet()
+                    _items.value = _items.value + list.filter { m ->
+                        val mid = m.messageId
+                        mid == null || seen.add(mid)
+                    }
+                    _hasMore.value = list.size >= pageSize
+                }
+                .onFailure { e -> _toast.tryEmit(e.message ?: "加载更多失败") }
+            _loadingMore.value = false
         }
     }
 
@@ -241,11 +278,24 @@ class FavoritesViewModel @Inject constructor(
 fun FavoritesScreen(onBack: () -> Unit, vm: FavoritesViewModel = hiltViewModel()) {
     val items by vm.items.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
+    val hasMore by vm.hasMore.collectAsStateWithLifecycle()
+    val loadingMore by vm.loadingMore.collectAsStateWithLifecycle()
+    val listState = rememberLazyListState()
     val context = LocalContext.current
 
     LaunchedEffect(Unit) { vm.load() }
     LaunchedEffect(Unit) {
         vm.toast.collect { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
+    }
+
+    // 滚到倒数第 3 项附近时预加载下一页（参考 ChatScreen 的历史加载写法）
+    LaunchedEffect(listState, hasMore) {
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index }
+            .collect { lastIndex ->
+                if (hasMore && lastIndex != null && lastIndex >= listState.layoutInfo.totalItemsCount - 3) {
+                    vm.loadMore()
+                }
+            }
     }
 
     Scaffold(
@@ -269,10 +319,20 @@ fun FavoritesScreen(onBack: () -> Unit, vm: FavoritesViewModel = hiltViewModel()
                     color = MaterialTheme.colorScheme.secondary,
                     style = MaterialTheme.typography.bodyMedium
                 )
-                else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
+                else -> LazyColumn(modifier = Modifier.fillMaxSize(), state = listState) {
                     items(items, key = { it.messageId ?: it.hashCode().toString() }) { msg ->
                         FavoriteRow(msg, vm)
                         HorizontalDivider()
+                    }
+                    if (loadingMore) {
+                        item {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                            }
+                        }
                     }
                 }
             }

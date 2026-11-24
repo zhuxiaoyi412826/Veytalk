@@ -1,8 +1,14 @@
 package com.im.nativeapp.ui.chat
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
+import android.os.SystemClock
+import android.provider.MediaStore
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -23,6 +29,7 @@ import com.im.nativeapp.data.ConversationRepository
 import com.im.nativeapp.data.MessageRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -31,6 +38,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.decodeFromJsonElement
 import javax.inject.Inject
 
@@ -51,6 +59,22 @@ class ChatViewModel @Inject constructor(
 ) : ViewModel() {
 
     val conversationId: String = checkNotNull(savedStateHandle["conversationId"])
+
+    /** 复制图片的大小上限：超大图会吃流量和内存，超过直接拒绝 */
+    private val maxCopyImageBytes = 20L * 1024 * 1024
+
+    /** 撤回时限（毫秒）：与后端 recallLimitSeconds 默认值一致 */
+    private val recallWindowMs = 120_000L
+
+    /**
+     * 消息「本地首次出现」时刻（elapsedRealtime，单调时钟）。
+     * 值为 0 表示历史消息（不参与撤回时限判断）；用单调时钟可避免设备时钟不准导致刚发的消息被误判超时。
+     */
+    private val firstSeen = mutableMapOf<String, Long>()
+
+    /** 历史分页加载中：这期间出现的消息属于历史，不登记本地到达时间 */
+    @Volatile
+    private var historySyncing = false
 
     /** 正在播放的语音消息 ID，气泡据此高亮播放按钮 */
     val voicePlayingId = voicePlayer.playingId
@@ -144,8 +168,94 @@ class ChatViewModel @Inject constructor(
         }
     }
 
-    /** 撤回时限 2 分钟（与后端 recallLimitSeconds 默认值一致），超时不给入口 */
+    // ------------------------------ 复制（长按菜单） ------------------------------
+
+    /** 长按文本消息 → 复制文本到剪贴板 */
+    fun copyText(msg: MessageVO) {
+        val text = msg.content.orEmpty()
+        if (text.isBlank()) {
+            _toast.tryEmit("没有可复制的内容")
+            return
+        }
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("消息", text))
+        _toast.tryEmit("已复制")
+    }
+
+    /**
+     * 长按图片 → 复制图片到剪贴板。
+     * 剪贴板只认 content:// 且要给目标应用读权限，所以先把原图下载到 cache/clip，
+     * 再经 FileProvider 暴露成可临时授权的 URI。
+     */
+    fun copyImage(msg: MessageVO) {
+        viewModelScope.launch {
+            try {
+                val fileId = msg.extra?.fileId ?: msg.content
+                if (fileId.isNullOrBlank()) {
+                    _toast.tryEmit("复制失败：图片地址缺失")
+                    return@launch
+                }
+                val signed: String = apiClient.service(FileApi::class.java)
+                    .signedUrl(fileId)
+                    .unwrap(apiClient.json)
+                val url = session.resolveUrl(signed) ?: throw ApiError(-1, "图片地址为空")
+                val name = msg.extra?.fileName?.takeIf { it.isNotBlank() }
+                    ?: "IMG-${System.currentTimeMillis()}.jpg"
+                val dir = java.io.File(context.cacheDir, "clip").apply { mkdirs() }
+                // 只保留最近一次复制的图片，避免缓存堆积
+                dir.listFiles()?.forEach { runCatching { it.delete() } }
+                val out = java.io.File(dir, name)
+                val req = okhttp3.Request.Builder().url(url).build()
+                apiClient.mediaHttpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) throw ApiError(resp.code, "图片下载失败")
+                    val body = resp.body ?: throw ApiError(-1, "图片内容为空")
+                    if (body.contentLength() > maxCopyImageBytes) {
+                        throw ApiError(-1, "图片超过 20MB，无法复制")
+                    }
+                    var total = 0L
+                    body.byteStream().use { input ->
+                        out.outputStream().use { fos ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                total += n
+                                if (total > maxCopyImageBytes) {
+                                    throw ApiError(-1, "图片超过 20MB，无法复制")
+                                }
+                                fos.write(buf, 0, n)
+                            }
+                        }
+                    }
+                }
+                val uri = androidx.core.content.FileProvider.getUriForFile(
+                    context, "${context.packageName}.fileprovider", out
+                )
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newUri(context.contentResolver, "图片", uri))
+                _toast.tryEmit("图片已复制")
+            } catch (e: Exception) {
+                _toast.tryEmit(
+                    if (e is ApiError) e.message ?: "复制失败" else "复制失败：${e.message ?: ""}"
+                )
+            }
+        }
+    }
+
+    /**
+     * 撤回时限 2 分钟（与后端 recallLimitSeconds 默认值一致），超时不给入口。
+     *
+     * 基准优先用「消息本地首次出现」的单调时钟：设备时间被调快/调慢都不会误判。
+     * 历史消息（firstSeen=0）用服务端 sendTime 兜底；解析失败按可撤回处理，最终由后端裁决。
+     */
     fun withinRecallWindow(msg: MessageVO): Boolean {
+        val key = msg.messageId ?: msg.clientMsgId
+        val seen = key?.let { firstSeen[it] }
+        if (seen != null) {
+            // 0 = 进会话时已存在（历史消息），不再给撤回入口
+            if (seen <= 0L) return false
+            return SystemClock.elapsedRealtime() - seen <= recallWindowMs
+        }
         val t = msg.sendTime ?: return true
         return runCatching {
             val sent = java.time.LocalDateTime.parse(t)
@@ -184,13 +294,40 @@ class ChatViewModel @Inject constructor(
         conversations.setActive(conversationId)
         viewModelScope.launch {
             // 本地优先渲染，再拉服务端最新一页合并（对齐 chat.js loadHistory(reset)）
+            historySyncing = true
             runCatching { messages.loadHistory(conversationId, reset = true) }
+            historySyncing = false
             // 进会话即已读：用当前最大 seq 上报（对齐 ChatWindow 的 markRead 时机）
             val maxSeq = messageList.value.mapNotNull { it.seq?.toLongOrNull() }.maxOrNull()?.toString()
             conversations.markRead(conversationId, maxSeq)
             if (maxSeq != null) runCatching { messages.reportRead(conversationId, maxSeq) }
+            startArrivalTracking()
         }
     }
+
+    /**
+     * 记录消息进入本地的单调时钟时刻，供撤回时限判断。
+     * 先给已加载的历史消息打 0 标记，之后新出现的（自己发的、WS 推来的）才登记。
+     */
+    private fun startArrivalTracking() {
+        messageList.value.forEach { m -> keyOf(m)?.let { firstSeen[it] = 0L } }
+        viewModelScope.launch {
+            messageList.collect { list ->
+                if (historySyncing) return@collect
+                val now = SystemClock.elapsedRealtime()
+                list.forEach { m ->
+                    val key = keyOf(m) ?: return@forEach
+                    if (!firstSeen.containsKey(key)) firstSeen[key] = now
+                }
+                // 清理 10 分钟前的记录（历史标记 0 保留，避免被重新登记成“刚出现”）
+                if (firstSeen.size > 600) {
+                    firstSeen.entries.removeAll { it.value > 0 && now - it.value > 10 * 60_000 }
+                }
+            }
+        }
+    }
+
+    private fun keyOf(msg: MessageVO): String? = msg.messageId ?: msg.clientMsgId
 
     override fun onCleared() {
         conversations.setActive(null)
@@ -209,8 +346,9 @@ class ChatViewModel @Inject constructor(
     }
 
     /**
-     * 下载文件消息：换带短时票据的直链交给系统下载管理器。
-     * DownloadManager 不能自定义鉴权头，走 /file/{id}/url 票据直链（对齐 Web 端 resolveDirectDownloadUrl）。
+     * 下载文件消息。
+     * Android 10+ 走 MediaStore 直接写公共「下载/相册」目录（免存储权限，相册/文件管理器可见）；
+     * Android 10 以下继续交给系统 DownloadManager（公共目录写入需要旧存储权限）。
      */
     fun downloadFile(msg: MessageVO) {
         val fileId = msg.extra?.fileId ?: msg.content
@@ -219,8 +357,8 @@ class ChatViewModel @Inject constructor(
             fileId = fileId,
             fileName = msg.extra?.fileName ?: "file-$fileId",
             publicDir = android.os.Environment.DIRECTORY_DOWNLOADS,
-            mime = null,
-            done = "已开始下载"
+            mime = msg.extra?.contentType,
+            done = "已保存到 Downloads"
         )
     }
 
@@ -239,7 +377,7 @@ class ChatViewModel @Inject constructor(
             fileId = fileId,
             fileName = name,
             publicDir = android.os.Environment.DIRECTORY_PICTURES,
-            mime = "image/*",
+            mime = msg.extra?.contentType ?: guessMime(name),
             done = "已保存到相册"
         )
     }
@@ -256,27 +394,98 @@ class ChatViewModel @Inject constructor(
                 val signed: String = apiClient.service(FileApi::class.java)
                     .signedUrl(fileId)
                     .unwrap(apiClient.json)
-                // 后端票据直链是受控相对地址（/api/file/download/{id}?ticket=…）。
-                // DownloadManager 跑在系统进程里，只认 http(s) 绝对地址，相对地址会抛
-                // "Can only handle HTTP or HTTPS"，表现就是所有文件都点着下不了
+                // 后端票据直链是受控相对地址（/api/file/download/{id}?ticket=…），
+                // DownloadManager 跑在系统进程里只认 http(s) 绝对地址，先补全
                 val url = session.resolveUrl(signed) ?: throw ApiError(-1, "下载地址为空")
-                val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as android.app.DownloadManager
-                val request = android.app.DownloadManager.Request(Uri.parse(url))
-                    .setTitle(fileName)
-                    .setDescription("IM 文件下载")
-                    .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                    .setDestinationInExternalPublicDir(publicDir, fileName)
-                mime?.let { request.setMimeType(it) }
-                dm.enqueue(request)
-                _toast.tryEmit("$done：$fileName")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    withContext(Dispatchers.IO) { saveToMediaStore(url, fileName, publicDir, mime) }
+                    _toast.tryEmit("$done：$fileName")
+                } else {
+                    val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as android.app.DownloadManager
+                    val request = android.app.DownloadManager.Request(Uri.parse(url))
+                        .setTitle(fileName)
+                        .setDescription("IM 文件下载")
+                        .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                        .setDestinationInExternalPublicDir(publicDir, fileName)
+                    mime?.takeIf { it.isNotBlank() }?.let { request.setMimeType(it) }
+                    dm.enqueue(request)
+                    _toast.tryEmit("$done：$fileName")
+                }
             } catch (e: Exception) {
                 _toast.tryEmit(if (e is ApiError) e.message ?: "下载失败" else "下载失败：${e.message ?: ""}")
             }
         }
     }
 
+    /**
+     * 把直链内容写进 MediaStore 公共目录。
+     * IS_PENDING=1 → 写入 → IS_PENDING=0，避免半成品文件被相册/文件管理器扫到；
+     * 中途失败删除已插入的记录。
+     */
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
+    private fun saveToMediaStore(url: String, fileName: String, publicDir: String, mime: String?) {
+        val resolver = context.contentResolver
+        val isImage = publicDir == android.os.Environment.DIRECTORY_PICTURES
+        val collection = if (isImage) {
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        } else {
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        }
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime?.takeIf { it.isNotBlank() } ?: guessMime(fileName))
+            put(MediaStore.MediaColumns.RELATIVE_PATH, publicDir)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(collection, values) ?: throw ApiError(-1, "无法创建下载文件")
+        try {
+            val req = okhttp3.Request.Builder().url(url).build()
+            apiClient.mediaHttpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw ApiError(resp.code, "下载失败")
+                val body = resp.body ?: throw ApiError(-1, "下载内容为空")
+                resolver.openOutputStream(uri)?.use { os ->
+                    body.byteStream().use { it.copyTo(os) }
+                } ?: throw ApiError(-1, "无法写入下载文件")
+            }
+            values.clear()
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+        } catch (e: Exception) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw e
+        }
+    }
+
+    /** 粗略的 MIME 推断：只覆盖聊天里常见的几种，其余按二进制流 */
+    private fun guessMime(fileName: String): String = when (fileName.substringAfterLast('.', "").lowercase()) {
+        "jpg", "jpeg" -> "image/jpeg"
+        "png" -> "image/png"
+        "gif" -> "image/gif"
+        "webp" -> "image/webp"
+        "mp4" -> "video/mp4"
+        "mov" -> "video/quicktime"
+        "pdf" -> "application/pdf"
+        "txt" -> "text/plain"
+        "zip" -> "application/zip"
+        else -> "application/octet-stream"
+    }
+
     fun loadMore() {
-        viewModelScope.launch { runCatching { messages.loadHistory(conversationId, reset = false) } }
+        viewModelScope.launch {
+            val before = messageList.value.mapNotNull { keyOf(it) }.toSet()
+            historySyncing = true
+            try {
+                runCatching { messages.loadHistory(conversationId, reset = false) }
+                // 分页拉出来的都是历史消息：显式标记为不可撤回，
+                // 避免与追踪协程抢跑被当成「刚出现」
+                messageList.value.forEach { m ->
+                    val k = keyOf(m) ?: return@forEach
+                    if (k !in before) firstSeen[k] = 0L
+                }
+            } finally {
+                historySyncing = false
+            }
+        }
     }
 
     // ------------------------------ 引用回复（对齐 ChatWindow replyTarget） ------------------------------

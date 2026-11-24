@@ -431,6 +431,16 @@ private fun MessageRow(
                         DropdownMenuItem(text = { Text("回复") }, onClick = { menuOpen = false; onReply() })
                         DropdownMenuItem(text = { Text("转发") }, onClick = { menuOpen = false; forwardDialog = true })
                     }
+                    // 复制：文本复制文字，图片复制图片本体到剪贴板
+                    if (live && (msg.msgType == 1 || msg.msgType == 2)) {
+                        DropdownMenuItem(
+                            text = { Text("复制") },
+                            onClick = {
+                                menuOpen = false
+                                if (msg.msgType == 2) vm.copyImage(msg) else vm.copyText(msg)
+                            }
+                        )
+                    }
                     // 图内文字：发送端 OCR 的识别结果（已过敏感词），有才给入口（对齐 Web 端 ocr-text 菜单）
                     if (msg.msgType == 2 && !msg.extra?.ocrText.isNullOrBlank()) {
                         DropdownMenuItem(text = { Text("图内文字") }, onClick = { menuOpen = false; showOcrText = true })
@@ -665,8 +675,13 @@ private fun BubbleContent(
                 LaunchedEffect(videoUrl) {
                     if (videoUrl != null) poster = vm.loadPoster(videoUrl)
                 }
-                val pw = poster?.width ?: msg.extra?.width ?: 0
-                val ph = poster?.height ?: msg.extra?.height ?: 0
+                // 先用消息记录的真实宽高占位（服务端会保留 width/height），
+                // 首帧封面只负责画面内容、不参与定尺寸，避免「先小框后变大框」的比例跳动
+                val metaW = msg.extra?.width ?: 0
+                val metaH = msg.extra?.height ?: 0
+                val hasMeta = metaW > 0 && metaH > 0
+                val pw = if (hasMeta) metaW else poster?.width ?: 0
+                val ph = if (hasMeta) metaH else poster?.height ?: 0
                 val portrait = pw > 0 && ph > pw
                 val ratio = if (pw > 0 && ph > 0) ph.toFloat() / pw else 9f / 16f
                 val boxW = if (portrait) 150.dp else 220.dp

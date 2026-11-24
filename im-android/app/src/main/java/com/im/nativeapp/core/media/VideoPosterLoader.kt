@@ -2,6 +2,7 @@ package com.im.nativeapp.core.media
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.util.LruCache
 import com.im.nativeapp.core.config.SessionStore
@@ -25,7 +26,8 @@ data class VideoPoster(val bitmap: Bitmap, val width: Int, val height: Int)
  * 后端聊天视频走文件通道，extra 里没有封面字段，只能在客户端抽首帧：
  * 1) 先让 MediaMetadataRetriever 直接读远端 URL（证书有效时可省一次整文件下载）；
  * 2) 媒体栈不认登录头 / 自签证书握手失败时，退回「带鉴权头下载到缓存 → 本地抽帧 → 删缓存」。
- * 抽帧结果按 URL 做内存 LRU 缓存，滚动列表不会重复抽。
+ * 抽帧结果按 URL 做内存 LRU 缓存，滚动列表不会重复抽；同时把抽帧位图落盘，
+ * 下次进入聊天直接读磁盘，不再重新下载 / 抽帧。
  */
 @Singleton
 class VideoPosterLoader @Inject constructor(
@@ -37,6 +39,13 @@ class VideoPosterLoader @Inject constructor(
         /** 兜底下载上限：超过这个体积就不做封面，避免为一张缩略图拉几十兆 */
         private const val MAX_DOWNLOAD_BYTES = 30L * 1024 * 1024
         private const val MAX_POSTER_WIDTH = 480
+
+        /** 磁盘缓存上限：超过 200 个文件时按最后修改时间删到 150 个 */
+        private const val DISK_CACHE_MAX = 200
+        private const val DISK_CACHE_TRIM_TO = 150
+
+        /** 文件名格式：p_<url.hashCode>_<宽>x<高>.jpg，宽高用于读回时免解析视频 */
+        private val POSTER_NAME = Regex("""^p_(-?\d+)_(\d+)x(\d+)\.jpg$""")
     }
 
     /** 只留最近 16 张封面，按字节估算，避免长列表滚下去吃光内存 */
@@ -44,6 +53,9 @@ class VideoPosterLoader @Inject constructor(
         override fun sizeOf(key: String, value: VideoPoster): Int =
             value.bitmap.byteCount.coerceAtLeast(1)
     }
+
+    /** 抽帧封面磁盘缓存目录 */
+    private val posterDir = File(context.cacheDir, "posters").apply { mkdirs() }
     private val locks = mutableMapOf<String, Mutex>()
     private val lockGuard = Any()
 
@@ -52,8 +64,42 @@ class VideoPosterLoader @Inject constructor(
         val mutex = synchronized(lockGuard) { locks.getOrPut(url) { Mutex() } }
         return mutex.withLock {
             cache.get(url) ?: withContext(Dispatchers.IO) {
-                runCatching { extract(url) }.getOrNull()
+                // 磁盘 → 抽帧；抽帧成功才落盘，磁盘失败静默降级
+                readDisk(url) ?: runCatching { extract(url) }.getOrNull()?.also { writeDisk(url, it) }
             }?.also { cache.put(url, it) }
+        }
+    }
+
+    /** 读磁盘封面：从文件名解析原始宽高，避免再解析视频（失败返回 null 走抽帧） */
+    private fun readDisk(url: String): VideoPoster? = runCatching {
+        val prefix = "p_${url.hashCode()}_"
+        val file = posterDir.listFiles()?.firstOrNull { it.isFile && it.name.startsWith(prefix) }
+            ?: return null
+        val match = POSTER_NAME.matchEntire(file.name) ?: return null
+        val w = match.groupValues[2].toIntOrNull() ?: return null
+        val h = match.groupValues[3].toIntOrNull() ?: return null
+        if (w <= 0 || h <= 0) return null
+        val bitmap = BitmapFactory.decodeFile(file.absolutePath) ?: return null
+        VideoPoster(bitmap, w, h)
+    }.getOrNull()
+
+    /** 抽帧结果以 JPEG(85) 落盘，文件名带宽高；写失败不影响播放 */
+    private fun writeDisk(url: String, poster: VideoPoster) {
+        runCatching {
+            val out = File(posterDir, "p_${url.hashCode()}_${poster.width}x${poster.height}.jpg")
+            out.outputStream().use { poster.bitmap.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+            trimDisk()
+        }
+    }
+
+    /** 目录内文件超过上限时，按 lastModified 从旧到新删到目标数量 */
+    private fun trimDisk() {
+        runCatching {
+            val files = posterDir.listFiles()?.filter { it.isFile } ?: return
+            if (files.size <= DISK_CACHE_MAX) return
+            files.sortedBy { it.lastModified() }
+                .take(files.size - DISK_CACHE_TRIM_TO)
+                .forEach { runCatching { it.delete() } }
         }
     }
 
