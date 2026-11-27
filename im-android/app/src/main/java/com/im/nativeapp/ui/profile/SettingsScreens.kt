@@ -1146,10 +1146,15 @@ private fun CachePage(vm: SettingsViewModel) {
 private fun AdvancedPage(vm: SettingsViewModel) {
     var debug by remember { mutableStateOf(UiPrefs.debugLog) }
     var serverDialog by remember { mutableStateOf(false) }
+    var rtmpDialog by remember { mutableStateOf(false) }
     var exportDialog by remember { mutableStateOf(false) }
     var updateDialog by remember { mutableStateOf(false) }
     val ver by vm.version.collectAsStateWithLifecycle()
     val ctx = LocalContext.current
+    // 与 GoLiveViewModel 共用同一个 SharedPreferences（im_live/rtmp_base）：
+    // 手机开播在「后端没下发 rtmpPushUrl」时用它拼推流地址
+    val livePrefs = remember { ctx.getSharedPreferences("im_live", android.content.Context.MODE_PRIVATE) }
+    var rtmpBase by remember { mutableStateOf(livePrefs.getString("rtmp_base", "").orEmpty()) }
 
     // 后端清单里的 versionCode 比本地大 → 弹一次更新说明
     LaunchedEffect(ver.message, ver.latestCode) {
@@ -1185,6 +1190,14 @@ private fun AdvancedPage(vm: SettingsViewModel) {
     Column {
         Row2("后端服务器", vm.server()) {
             TextButton(onClick = { serverDialog = true }) { Text("修改") }
+        }
+        HorizontalDivider()
+        // 手机开播的 RTMP 兜底地址：后端 start 未下发 rtmpPushUrl 时用它拼 {base}/live/{roomId}?token={streamKey}
+        Row2(
+            "RTMP 服务器地址",
+            rtmpBase.ifBlank { "未设置（用于手机开播推流，如 rtmp://192.168.1.10:1935）" }
+        ) {
+            TextButton(onClick = { rtmpDialog = true }) { Text("修改") }
         }
         HorizontalDivider()
         Row2(
@@ -1251,6 +1264,39 @@ private fun AdvancedPage(vm: SettingsViewModel) {
                 }
             },
             confirmButton = { TextButton(onClick = { exportDialog = false }) { Text("取消") } }
+        )
+    }
+
+    if (rtmpDialog) {
+        var raw by remember { mutableStateOf(rtmpBase) }
+        AlertDialog(
+            onDismissRequest = { rtmpDialog = false },
+            title = { Text("RTMP 服务器地址") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        raw,
+                        { raw = it },
+                        label = { Text("如 rtmp://192.168.1.10:1935") },
+                        singleLine = true
+                    )
+                    Text(
+                        "手机开播时若后端未下发推流地址，会用「该地址 + /live/房间号?token=推流密钥」拼接；只填到端口即可，不要带 /live。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val v = raw.trim().trimEnd('/')
+                    livePrefs.edit().putString("rtmp_base", v).apply()
+                    rtmpBase = v
+                    rtmpDialog = false
+                    Toast.makeText(ctx, if (v.isBlank()) "已清空 RTMP 地址" else "已保存 RTMP 地址", Toast.LENGTH_SHORT).show()
+                }) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { rtmpDialog = false }) { Text("取消") } }
         )
     }
 

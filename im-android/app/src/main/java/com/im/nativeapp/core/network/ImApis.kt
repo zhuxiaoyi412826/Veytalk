@@ -1,5 +1,6 @@
 package com.im.nativeapp.core.network
 
+import kotlinx.serialization.Serializable
 import okhttp3.MultipartBody
 import okhttp3.ResponseBody
 import retrofit2.http.Body
@@ -270,7 +271,46 @@ interface LiveApi {
     /** 播放上报：点开视频时 +1，静默失败不打扰观看 */
     @POST("live/video/{id}/play")
     suspend fun reportVideoPlay(@Path("id") id: String): ApiEnvelope
+
+    // ---------- 主播端（手机开播） ----------
+
+    /** 开播：返回 roomId/streamKey/pushUrl(HTTP-PUT)/rtmpPushUrl(手机推流)/playUrl/心跳间隔/弹幕端点 */
+    @POST("live/start")
+    suspend fun startRoom(@Body body: LiveStartRequest): ApiEnvelope
+
+    /** 主动关播（幂等）；只有主播本人可调 */
+    @POST("live/{roomId}/stop")
+    suspend fun stopRoom(@Path("roomId") roomId: String): ApiEnvelope
+
+    /** 推流心跳续期；返回 false 表示房间已被关（超时/封禁），推流端应停止 */
+    @POST("live/{roomId}/heartbeat")
+    suspend fun roomHeartbeat(@Path("roomId") roomId: String): ApiEnvelope
 }
+
+/** 开播入参：sourceType 用 camera（手机相机推 RTMP）/ screen（桌面屏幕推 HLS-PUT） */
+@Serializable
+data class LiveStartRequest(
+    val title: String,
+    val cover: String? = null,
+    val notice: String? = null,
+    val sourceType: String = "camera",
+    val resolution: String? = null,
+    val bitrateKbps: Int? = null
+)
+
+/** 开播返回：rtmpPushUrl 需要后端新增（本次按可选字段兼容读取） */
+@Serializable
+data class LiveStartVO(
+    @Serializable(IdAsString::class) val roomId: String = "",
+    val streamKey: String? = null,
+    val pushUrl: String? = null,
+    /** SRS 推流地址：rtmp://host:1935/live/{roomId}?token=...；后端未上线时为空 */
+    val rtmpPushUrl: String? = null,
+    val playUrl: String? = null,
+    val heartbeatSeconds: Int = 20,
+    val danmakuWs: String? = null,
+    val replayEnabled: Boolean? = null
+)
 
 // ============================== AI 面试助手（api/ai.js + InterviewController 事实源） ==============================
 

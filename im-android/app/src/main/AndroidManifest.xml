@@ -17,6 +17,15 @@
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
+    <!-- 交友域「附近的人」：只在用户点「更新位置」时取一次，不做后台定位 -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+
+    <!-- 远控被控端：API 34+ 录屏必须声明 mediaProjection 类型前台服务 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <!-- 手机开播：相机/麦克风推流前台服务（API 34+ 分类型声明） -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
 
     <!-- 扫一扫：相机非必需，没有摄像头的设备仍可安装（不影响聊天/通话之外的入口） -->
     <uses-feature android:name="android.hardware.camera" android:required="false" />
@@ -66,6 +75,36 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="保持 IM 消息长连接（局域网部署无 FCM 可用）" />
         </service>
+
+        <!-- ==================== 远控被控端 ==================== -->
+        <!-- 常驻前台服务：维持 Agent WebSocket + MediaProjection 录屏推到中继 -->
+        <service
+            android:name=".core.remote.RemoteAgentService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+        <!-- 无障碍服务：唯一无需 root 的全局手势注入通道（点按/滑动） -->
+        <service
+            android:name=".core.remote.ScreenAccessibilityService"
+            android:exported="true"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
+        <!-- 录屏授权必须由一个 Activity 触发：透明壳，拿到 result 立刻交给前台服务 -->
+        <activity
+            android:name=".core.remote.ProjectionConsentActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- ==================== 手机开播 ==================== -->
+        <service
+            android:name=".core.live.RtmpStreamService"
+            android:exported="false"
+            android:foregroundServiceType="camera|microphone" />
     </application>
 
 </manifest>

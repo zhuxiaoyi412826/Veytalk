@@ -99,5 +99,10 @@ dependencies {
     implementation("androidx.camera:camera-view:$cameraxVersion")
     implementation("com.google.mlkit:barcode-scanning:17.3.0")
 
+    // M5：手机开播（RTMP 推流到 SRS）。RootEncoder 负责相机/麦克风采集 + H.264/AAC 编码 + RTMP 打包，
+    // 自研这套 MediaCodec 管线不现实；它只在 JitPack 发布，仓库地址见 settings.gradle.kts。
+    // 固定在 2.7.0：2.8.0 起 AAR 元数据要求 compileSdk 37，而本工程用 AGP 8.11.1 + compileSdk 36
+    implementation("com.github.pedroSG94.RootEncoder:library:2.7.0")
+
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
 }

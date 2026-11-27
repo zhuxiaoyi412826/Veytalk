@@ -152,6 +152,17 @@ class MainActivity : ComponentActivity() {
                             onOpenProfile = { nav.navigate("profile-edit") },
                             onOpenSettings = { nav.navigate("settings") },
                             onOpenFavorites = { nav.navigate("favorites") },
+                            onOpenDating = { nav.navigate("dating") },
+                            // 交友一级 Tab 内部的跳转
+                            onOpenDatingPeer = { uid -> nav.navigate("dating/peer/$uid") },
+                            onOpenDatingChat = { cid -> nav.navigate("chat/$cid") { popUpTo("main") } },
+                            onOpenDatingPreferences = { nav.navigate("dating/preferences") },
+                            onOpenDatingMoments = { nav.navigate("moments") },
+                            onOpenDatingProfile = { nav.navigate("dating/profile") },
+                            // 我的 → 远控 / 被控 / 开播
+                            onOpenRemote = { nav.navigate("remote") },
+                            onOpenRemoteAgent = { nav.navigate("remote/agent") },
+                            onOpenGoLive = { nav.navigate("golive") },
                             onLogout = {
                                 nav.navigate("login") { popUpTo("main") { inclusive = true } }
                             }
@@ -240,6 +251,87 @@ class MainActivity : ComponentActivity() {
                     // 我的收藏（用户维度私有：只存服务端，不推送其他成员）
                     composable("favorites") {
                         com.im.nativeapp.ui.profile.FavoritesScreen(onBack = { nav.popBackStack() })
+                    }
+
+                    // ==================== 远程控制 / 手机开播 ====================
+                    composable("remote") {
+                        com.im.nativeapp.ui.remote.RemoteHomeScreen(onBack = { nav.popBackStack() })
+                    }
+                    composable("remote/agent") {
+                        com.im.nativeapp.ui.remote.RemoteAgentScreen(onBack = { nav.popBackStack() })
+                    }
+                    composable("golive") {
+                        com.im.nativeapp.ui.live.GoLiveScreen(onBack = { nav.popBackStack() })
+                    }
+
+                    // ==================== 交友域 ====================
+                    composable("dating") {
+                        com.im.nativeapp.ui.dating.DatingHomeScreen(
+                            onBack = { nav.popBackStack() },
+                            onOpenPeer = { uid -> nav.navigate("dating/peer/$uid") },
+                            onOpenChat = { cid -> nav.navigate("chat/$cid") { popUpTo("main") } },
+                            onOpenPreferences = { nav.navigate("dating/preferences") },
+                            onOpenMoments = { nav.navigate("moments") },
+                            onOpenMyProfile = { nav.navigate("dating/profile") }
+                        )
+                    }
+                    composable("dating/profile") {
+                        com.im.nativeapp.ui.dating.DatingProfileScreen(
+                            onBack = { nav.popBackStack() },
+                            onOpenEdit = { nav.navigate("dating/profile/edit") },
+                            onOpenPhotos = { nav.navigate("dating/photos") },
+                            onOpenTags = { nav.navigate("dating/tags") },
+                            onOpenPrivacy = { nav.navigate("dating/privacy") }
+                        )
+                    }
+                    composable("dating/profile/edit") {
+                        com.im.nativeapp.ui.dating.DatingEditScreen(onBack = { nav.popBackStack() })
+                    }
+                    composable("dating/photos") {
+                        com.im.nativeapp.ui.dating.DatingPhotoWallScreen(onBack = { nav.popBackStack() })
+                    }
+                    composable("dating/tags") {
+                        com.im.nativeapp.ui.dating.DatingTagScreen(onBack = { nav.popBackStack() })
+                    }
+                    composable("dating/privacy") {
+                        com.im.nativeapp.ui.dating.DatingPrivacyScreen(onBack = { nav.popBackStack() })
+                    }
+                    composable("dating/preferences") {
+                        com.im.nativeapp.ui.dating.DatingPreferenceScreen(onBack = { nav.popBackStack() })
+                    }
+                    composable(
+                        route = "dating/peer/{userId}",
+                        arguments = listOf(navArgument("userId") { type = NavType.StringType })
+                    ) { entry ->
+                        com.im.nativeapp.ui.dating.DatingPeerScreen(
+                            userId = entry.arguments?.getString("userId") ?: "",
+                            onBack = { nav.popBackStack() },
+                            onOpenChat = { cid -> nav.navigate("chat/$cid") { popUpTo("main") } }
+                        )
+                    }
+                    composable("moments") {
+                        com.im.nativeapp.ui.dating.MomentFeedScreen(
+                            onBack = { nav.popBackStack() },
+                            onOpenPeer = { uid -> nav.navigate("dating/peer/$uid") },
+                            onOpenMoment = { id -> nav.navigate("moments/$id") }
+                        )
+                    }
+                    // 静态路由要注册在 {momentId} 之前，否则会被参数路由吃掉
+                    composable("moments/mine") {
+                        com.im.nativeapp.ui.dating.MyMomentsScreen(
+                            onBack = { nav.popBackStack() },
+                            onOpenMoment = { id -> nav.navigate("moments/$id") }
+                        )
+                    }
+                    composable(
+                        route = "moments/{momentId}",
+                        arguments = listOf(navArgument("momentId") { type = NavType.StringType })
+                    ) { entry ->
+                        com.im.nativeapp.ui.dating.MomentDetailScreen(
+                            momentId = entry.arguments?.getString("momentId") ?: "",
+                            onBack = { nav.popBackStack() },
+                            onOpenPeer = { uid -> nav.navigate("dating/peer/$uid") }
+                        )
                     }
                     composable("group-create") {
                         CreateGroupScreen(

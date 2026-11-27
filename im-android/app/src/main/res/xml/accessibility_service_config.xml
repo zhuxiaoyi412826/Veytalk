@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  远控被控端的手势注入通道。
+  只声明「手势」能力：不做窗口内容读取（canRetrieveWindowContent=false），
+  不监听按键过滤，避免被系统判为过度索取；所有注入动作都来自用户明确授权的远控会话。
+-->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagDefault"
+    android:canPerformGestures="true"
+    android:canRetrieveWindowContent="false"
+    android:description="@string/accessibility_service_desc"
+    android:notificationTimeout="100" />

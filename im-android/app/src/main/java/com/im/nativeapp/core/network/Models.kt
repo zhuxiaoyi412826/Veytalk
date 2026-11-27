@@ -107,7 +107,9 @@ data class UserInfoVO(
     @Serializable(IdAsString::class) val id: String = "",
     val username: String = "",
     val nickname: String = "",
-    val avatar: String? = null
+    val avatar: String? = null,
+    /** 后端 UserVO.permissions：交友域按 user:profile:update / friend:apply / message:send 判入口 */
+    val permissions: List<String>? = null
 )
 
 /** 图形验证码：image 是可直接展示的 Data URI */

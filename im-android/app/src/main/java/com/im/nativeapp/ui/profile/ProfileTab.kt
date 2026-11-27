@@ -84,6 +84,11 @@ fun ProfileTab(
     onOpenSettings: () -> Unit = {},
     onOpenProfile: () -> Unit = {},
     onOpenFavorites: () -> Unit = {},
+    onOpenAi: () -> Unit = {},
+    // 远控与开播：控制端、被控端、手机开播三个入口都收在「我的」
+    onOpenRemote: () -> Unit = {},
+    onOpenRemoteAgent: () -> Unit = {},
+    onOpenGoLive: () -> Unit = {},
     vm: ProfileViewModel = hiltViewModel()
 ) {
     val user by vm.user.collectAsStateWithLifecycle()
@@ -134,6 +139,14 @@ fun ProfileTab(
 
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column {
+                    ProfileRow("AI", onClick = onOpenAi)
+                    HorizontalDivider()
+                    ProfileRow("远程控制", onClick = onOpenRemote)
+                    HorizontalDivider()
+                    ProfileRow("远程协助（被控）", onClick = onOpenRemoteAgent)
+                    HorizontalDivider()
+                    ProfileRow("手机开播", onClick = onOpenGoLive)
+                    HorizontalDivider()
                     ProfileRow("收藏", onClick = onOpenFavorites)
                     HorizontalDivider()
                     ProfileRow("设置", onClick = onOpenSettings)
