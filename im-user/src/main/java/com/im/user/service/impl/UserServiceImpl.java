@@ -255,17 +255,21 @@ public class UserServiceImpl implements UserService {
 
     @Override
     public UserVO updateProfile(Long userId, UpdateProfileRequest request) {
-        requireById(userId);
+        User current = requireById(userId);
         User patch = new User();
         patch.setId(userId);
         boolean changed = false;
+        boolean nicknameChanged = false;
+        boolean avatarChanged = false;
 
         if (TextUtil.isNotBlank(request.getNickname())) {
             patch.setNickname(request.getNickname().trim());
+            nicknameChanged = !request.getNickname().trim().equals(current.getNickname());
             changed = true;
         }
         if (request.getAvatar() != null) {
             patch.setAvatar(TextUtil.sanitize(request.getAvatar(), 512));
+            avatarChanged = !patch.getAvatar().equals(current.getAvatar());
             changed = true;
         }
         if (request.getGender() != null) {
@@ -284,8 +288,39 @@ public class UserServiceImpl implements UserService {
             throw new BusinessException(ResultCode.BAD_REQUEST, "没有需要修改的字段");
         }
         userMapper.updateById(patch);
+        // 本人重设被后台重置的昵称/清除的头像即视为整改完成，自动解除对应违规位
+        clearViolationBits(userId, current, nicknameChanged, avatarChanged);
         cache.evict(ImConstants.CACHE_USER_BRIEF_PREFIX + userId);
         return getProfile(userId);
+    }
+
+    /**
+     * 用户本人重设资料后清掉对应的违规标记位（见 {@code User#violationType} 语义）。
+     *
+     * <p>后台 {@code markViolation} 只写不删：解除的唯一途径是用户自己重新设置昵称/头像，
+     * 这里就是那条路。两个位都清掉时把事由与时间一并置 null，避免残留作废信息。
+     */
+    private void clearViolationBits(Long userId, User current, boolean nicknameChanged, boolean avatarChanged) {
+        Integer type = current.getViolationType();
+        if (type == null || type == 0) {
+            return;
+        }
+        int left = type;
+        if (nicknameChanged) {
+            left &= ~User.VIOLATION_NICKNAME;
+        }
+        if (avatarChanged) {
+            left &= ~User.VIOLATION_AVATAR;
+        }
+        if (left == type) {
+            return;
+        }
+        userMapper.update(null, Wrappers.<User>lambdaUpdate()
+                .eq(User::getId, userId)
+                .set(User::getViolationType, left)
+                .set(User::getViolationReason, left == 0 ? null : current.getViolationReason())
+                .set(User::getViolationTime, left == 0 ? null : current.getViolationTime()));
+        log.info("用户 {} 重设资料，违规标记 {} -> {}", userId, type, left);
     }
 
     @Override
@@ -352,10 +387,15 @@ public class UserServiceImpl implements UserService {
 
     @Override
     public void updateAvatar(Long userId, String avatarUrl) {
+        User current = userMapper.selectById(userId);
         User patch = new User();
         patch.setId(userId);
         patch.setAvatar(avatarUrl);
         userMapper.updateById(patch);
+        if (current != null && avatarUrl != null && !avatarUrl.equals(current.getAvatar())) {
+            // 头像被后台以违规为由清除后，用户重传新头像即完成整改，解除头像违规位
+            clearViolationBits(userId, current, false, true);
+        }
         cache.evict(ImConstants.CACHE_USER_BRIEF_PREFIX + userId);
     }
 

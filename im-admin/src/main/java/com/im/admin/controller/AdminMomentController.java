@@ -2,6 +2,7 @@ package com.im.admin.controller;
 
 import cn.dev33.satoken.annotation.SaCheckLogin;
 import cn.dev33.satoken.annotation.SaCheckPermission;
+import com.im.admin.audit.AdminOperation;
 import com.im.admin.service.AdminMomentService;
 import com.im.common.api.PageResult;
 import com.im.common.api.Result;
@@ -63,6 +64,7 @@ public class AdminMomentController {
     @Operation(summary = "下架动态",
             description = "置 status=2：<b>不再出现在任何人的 Feed 与详情里（含作者本人）</b>，但行与附属表全部保留、随时可恢复。"
                     + "幂等——重复下架返回当前态而不报错")
+    @AdminOperation(module = "moment", action = "下架动态", targetExpr = "#id")
     @PostMapping("/{id}/offline")
     public Result<AdminMomentDTO> offline(@Parameter(description = "动态 ID") @PathVariable("id") Long id,
                                           @Parameter(description = "事由，只进服务端审计日志") @RequestParam(value = "reason", required = false) String reason) {
@@ -70,6 +72,7 @@ public class AdminMomentController {
     }
 
     @Operation(summary = "恢复动态", description = "置 status=1；幂等")
+    @AdminOperation(module = "moment", action = "恢复动态", targetExpr = "#id")
     @PostMapping("/{id}/online")
     public Result<AdminMomentDTO> online(@Parameter(description = "动态 ID") @PathVariable("id") Long id) {
         return Result.ok(adminMomentService.setStatus(id, true, SecurityUtil.getUserId(), null), "动态已恢复");
@@ -78,6 +81,7 @@ public class AdminMomentController {
     @Operation(summary = "删除动态",
             description = "逻辑删，并<b>连带删除媒体/评论/点赞/可见范围白名单</b>四张附属表，与用户端删自己动态同一落点；"
                     + "im_file 里的文件本体一期不级联清理。不可恢复，一般情况请走下架")
+    @AdminOperation(module = "moment", action = "删除动态", targetExpr = "#id")
     @DeleteMapping("/{id}")
     public Result<Void> delete(@Parameter(description = "动态 ID") @PathVariable("id") Long id) {
         adminMomentService.delete(id, SecurityUtil.getUserId());
@@ -97,6 +101,7 @@ public class AdminMomentController {
     @Operation(summary = "下架评论",
             description = "连带藏掉它当前的回复，并同步回写动态的评论数——只藏父行会留下一批找不到父的回复，"
                     + "列表计数与实际条数就永久对不上。恢复时<b>只恢复被点的这一条</b>，不连带子树")
+    @AdminOperation(module = "moment", action = "下架评论", targetExpr = "#id")
     @PostMapping("/comment/{id}/offline")
     public Result<AdminMomentCommentDTO> offlineComment(@Parameter(description = "评论 ID") @PathVariable("id") Long id,
                                                         @Parameter(description = "事由，只进服务端审计日志") @RequestParam(value = "reason", required = false) String reason) {
@@ -105,6 +110,7 @@ public class AdminMomentController {
 
     @Operation(summary = "恢复评论",
             description = "只恢复被点的这一条。它的回复若仍处于下架态，那是被单独处置过，连带恢复等于抹掉别人的一次处置")
+    @AdminOperation(module = "moment", action = "恢复评论", targetExpr = "#id")
     @PostMapping("/comment/{id}/online")
     public Result<AdminMomentCommentDTO> onlineComment(@Parameter(description = "评论 ID") @PathVariable("id") Long id) {
         return Result.ok(adminMomentService.setCommentStatus(id, true, SecurityUtil.getUserId(), null), "评论已恢复");
@@ -112,6 +118,7 @@ public class AdminMomentController {
 
     @Operation(summary = "删除评论",
             description = "逻辑删并连带删除它下面的全部回复，评论数按<b>本次真正删掉的行数</b>回退。不可恢复")
+    @AdminOperation(module = "moment", action = "删除评论", targetExpr = "#id")
     @DeleteMapping("/comment/{id}")
     public Result<Void> deleteComment(@Parameter(description = "评论 ID") @PathVariable("id") Long id) {
         adminMomentService.deleteComment(id, SecurityUtil.getUserId());

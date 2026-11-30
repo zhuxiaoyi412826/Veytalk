@@ -112,7 +112,8 @@ public class Knife4jConfig {
 
     @Bean
     public GroupedOpenApi adminAccountApi() {
-        return build("12-后台-用户与权限", "/api/admin/user/**", "/api/admin/role/**");
+        // 操作审计（V1.0.12）归本组：它管的是「管理员账号干了什么」，与用户/权限同一条问责线
+        return build("12-后台-用户与权限", "/api/admin/user/**", "/api/admin/role/**", "/api/admin/audit/**");
     }
 
     @Bean

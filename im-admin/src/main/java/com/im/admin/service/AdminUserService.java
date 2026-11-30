@@ -1,13 +1,17 @@
 package com.im.admin.service;
 
 import com.im.admin.dto.po.ReportAggPO;
+import com.im.admin.dto.req.AdminUserEditReq;
 import com.im.admin.dto.req.AdminUserQuery;
+import com.im.admin.dto.vo.AdminLoginRecordVO;
 import com.im.admin.dto.vo.AdminUserVO;
 import com.im.admin.mapper.ReportMapper;
 import com.im.common.api.PageResult;
 import com.im.common.api.ResultCode;
 import com.im.common.constant.ImConstants;
+import com.im.common.domain.AdminLoginRecordDTO;
 import com.im.common.domain.AdminUserDTO;
+import com.im.common.domain.AdminUserEditDTO;
 import com.im.common.domain.AdminUserQueryDTO;
 import com.im.common.exception.BusinessException;
 import com.im.common.spi.AdminUserSpi;
@@ -25,7 +29,7 @@ import java.util.Objects;
 import java.util.stream.Collectors;
 
 /**
- * 后台用户管理：翻页找人、看档案、禁用与恢复。
+ * 后台用户管理：翻页找人、看档案、禁用与恢复，1.0.10 起加上登录历史、代改资料与违规标记。
  *
  * <p>本类<b>一行用户数据都不直接读</b>，全部经 {@code AdminUserSpi} 交给 im-user 执行
  * （星型架构：每张表只在归属模块映射一次）。这里负责的是后台这一侧的三件事：
@@ -35,6 +39,9 @@ import java.util.stream.Collectors;
  * <p>被举报次数为什么不放进 SPI：它来自 {@code im_report}，是后台的表。
  * 让用户模块去读它，等于让 im-user 知道「举报队列」这件事存在，
  * 以后举报口径一改就要连动两个模块，边界就糊了。
+ *
+ * <p>代改资料与违规标记的格式/唯一性校验都落在 im-user 那一侧（它才拥有
+ * {@code im_user} 的读写口径），本类只做入参收敛与审计日志——校验写在两处迟早会漂移。
  */
 @Slf4j
 @Service
@@ -120,6 +127,66 @@ public class AdminUserService {
     }
 
     /**
+     * 某个账号的历史登录记录（后台详情弹窗），时间倒序；上限由 im-user 那一侧夹住。
+     */
+    public List<AdminLoginRecordVO> listLoginRecords(Long userId, Integer limit) {
+        BusinessException.throwIf(userId == null, ResultCode.BAD_REQUEST, "缺少用户 ID");
+        List<AdminLoginRecordDTO> rows = requireSpi().listLoginRecords(userId, limit == null ? 20 : limit);
+        List<AdminLoginRecordVO> list = new ArrayList<>(rows.size());
+        for (AdminLoginRecordDTO row : rows) {
+            AdminLoginRecordVO vo = new AdminLoginRecordVO();
+            vo.setId(row.getId());
+            vo.setEvent(row.getEvent());
+            vo.setEventDesc(row.getEventDesc());
+            vo.setDeviceType(row.getDeviceType());
+            vo.setDeviceTypeDesc(row.getDeviceTypeDesc());
+            vo.setDeviceName(row.getDeviceName());
+            vo.setIp(row.getIp());
+            vo.setDetail(row.getDetail());
+            vo.setCreateTime(row.getCreateTime());
+            list.add(vo);
+        }
+        return list;
+    }
+
+    /**
+     * 代改用户资料（账号/手机号/头像）：null 字段不改，校验与缓存失效在 im-user 的 SPI 实现里。
+     *
+     * <p>★ 系统保留账号（客服/文件传输助手）拒绝：它们的昵称/头像是产品识别的一部分，
+     * 改账号则会让登录入口与配置对不上，与「系统保留账号不可禁用」同一口径。
+     */
+    public AdminUserVO updateProfile(Long userId, AdminUserEditReq req, Long operatorId) {
+        BusinessException.throwIf(userId == null, ResultCode.BAD_REQUEST, "缺少用户 ID");
+        BusinessException.throwIf(req == null, ResultCode.BAD_REQUEST, "缺少要修改的字段");
+        BusinessException.throwIf(ImConstants.SYSTEM_CONTACT_IDS.contains(userId),
+                ResultCode.BAD_REQUEST, "系统保留账号不可代改资料");
+        AdminUserEditDTO edit = AdminUserEditDTO.builder()
+                .account(req.getAccount())
+                .phone(req.getPhone())
+                .avatar(req.getAvatar())
+                .build();
+        AdminUserDTO user = requireSpi().updateProfileByAdmin(userId, edit, operatorId);
+        BusinessException.throwIf(user == null, ResultCode.USER_NOT_FOUND);
+        log.info("[管理后台] 代改用户资料: userId={}, operator={}", userId, operatorId);
+        return toVO(user, pendingCounts(List.of(userId)).get(userId));
+    }
+
+    /**
+     * 违规标记：昵称重置为随机用户名 /头像清除，并由 im-user 推 notify 帧给用户本人。
+     * 系统保留账号同样拒绝——把客服重置成「用户1234」会直接破坏产品。
+     */
+    public AdminUserVO markViolation(Long userId, Integer scope, String reason, Long operatorId) {
+        BusinessException.throwIf(userId == null, ResultCode.BAD_REQUEST, "缺少用户 ID");
+        BusinessException.throwIf(scope == null, ResultCode.BAD_REQUEST, "违规范围不能为空");
+        BusinessException.throwIf(ImConstants.SYSTEM_CONTACT_IDS.contains(userId),
+                ResultCode.BAD_REQUEST, "系统保留账号不可标记违规");
+        AdminUserDTO user = requireSpi().markViolation(userId, scope, trimToNull(reason), operatorId);
+        BusinessException.throwIf(user == null, ResultCode.USER_NOT_FOUND);
+        log.info("[管理后台] 违规标记: userId={}, scope={}, operator={}", userId, scope, operatorId);
+        return toVO(user, pendingCounts(List.of(userId)).get(userId));
+    }
+
+    /**
      * 一屏用户的未处置工单数：一次 GROUP BY，不逐行查。
      */
     private Map<Long, Long> pendingCounts(Collection<Long> userIds) {
@@ -146,6 +213,9 @@ public class AdminUserService {
         vo.setBalance(user.getBalance());
         vo.setCreateTime(user.getCreateTime());
         vo.setAdmin(user.getAdmin());
+        vo.setViolationType(user.getViolationType());
+        vo.setViolationReason(user.getViolationReason());
+        vo.setViolationTime(user.getViolationTime());
         vo.setPendingReportCount(pendingCount == null ? 0L : pendingCount);
         return vo;
     }

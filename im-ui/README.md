@@ -77,7 +77,7 @@ npm run preview   # 本地预览 dist/ 构建产物（注意：preview 不带 pr
 
 > ℹ️ 同一个账号在两个标签页登录**不会**互相顶下线：`getDeviceId()` 用的是 localStorage 里的实例 ID，
 > 两个标签页拿到的是同一个值，算同一个设备位（`web:<uid>`）。只有同端台数超过后端
-> `im.account.device-limit.web`（默认 3）才会挤掉最旧的那台，被踢的一侧收到带设备名 / IP / 时间的
+> `im.account.device-limit.web`（默认 1）才会挤掉最旧的那台，被踢的一侧收到带设备名 / IP / 时间的
 > `kickout` 帧并自动跳回登录页。自己查一眼登录过哪几台：「我的 → 登录设备」。
 
 登录页有三个 Tab：

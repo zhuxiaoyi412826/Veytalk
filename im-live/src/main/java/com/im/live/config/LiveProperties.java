@@ -207,4 +207,39 @@ public class LiveProperties {
     }
 
     private Replay replay = new Replay();
+
+    /**
+     * 手机开播（方案 B：WHIP / WebRTC，媒体服务器为 MediaMTX）总开关。关掉后 {@code start} 不再对
+     * {@code camera} 房下发 {@code whipUrl}，且播放地址退回桌面 HLS-PUT 的 {@code {roomId}/{streamKey}/index.m3u8}
+     * 口径（App 拿不到 whipUrl 会提示「后端未下发推流地址」）。桌面 {@code sourceType=screen} 不受影响。
+     */
+    private boolean mtxEnabled = false;
+
+    /**
+     * WHIP 信令基址（MediaMTX），形如 {@code http://10.84.51.197:8889/live}——含 MediaMTX 的 path 前缀段。
+     * 开播时拼成 {@code {base}/{roomId}_{streamKey}/whip}，即 MediaMTX 上的路径名 {@code live/{roomId}_{streamKey}}。
+     * 留空即使 mtx-enabled=true 也不下发 whipUrl（避免下发一个连不上的地址）。
+     */
+    private String mtxWhipBase = "";
+
+    /**
+     * MediaMTX 管理 API 基址（仅内网、能踢流，绝不能暴露公网）：形如 {@code http://127.0.0.1:9997}。
+     * 主播主动结束时后端列 {@code /v3/webrtcsessions/list} 找到该 path 的会话再 {@code DELETE} 断开。
+     * 留空则不踢流，靠 App 侧断开或心跳巡检兜底。
+     */
+    private String mtxApiBase = "";
+
+    /**
+     * MediaMTX 推流鉴权接口校验密钥：拼在 {@code authHTTPAddress} 的 {@code ?secret=} 上，与 mediamtx.yml
+     * 逐字一致。留空则跳过校验（仅限鉴权端点只被本机 MediaMTX 经 127.0.0.1 调用的自测环境）。
+     */
+    private String mtxHookSecret = "";
+
+    /**
+     * 手机开播播放地址的相对前缀：{@code start}/{@code detail} 对 camera 房签的是
+     * {@code {mtx-play-prefix}{roomId}_{streamKey}/index.m3u8}（MediaMTX 的 HLS 路径名 = WHIP 路径名）。
+     * ★ 此值必须与 Nginx 反代到 MediaMTX HLS（8888）的 location 前缀、以及 {@code mtx-whip-base} 的末段逐字一致
+     * （签名按 path 算，前缀对不上观众 404）。默认 {@code live/}。
+     */
+    private String mtxPlayPrefix = "live/";
 }

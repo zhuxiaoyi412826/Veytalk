@@ -3,6 +3,20 @@
     <div class="profile__inner">
       <!-- ==================== 头像与基本身份 ==================== -->
       <section class="profile__card">
+        <!--
+          违规标记横幅（1.0.10）：后台标记后昵称已被重置为随机用户名、头像已被清除，
+          这里把「为什么名字变了」说清楚，并给出唯一解除路径（自己重设后自动解除）。
+          不可关闭：关掉它用户就只剩一个陌生的随机名和一条找不回原因的通知。
+        -->
+        <el-alert
+          v-if="violationBits > 0"
+          class="profile__violation"
+          type="error"
+          :closable="false"
+          show-icon
+          :title="violationTitle"
+          :description="violationDesc"
+        />
         <div class="profile__avatar-row">
           <div class="profile__avatar" title="点击更换头像" @click="pickAvatar">
             <UserAvatar :src="auth.avatarRaw" :name="auth.nickname" :size="88" />
@@ -488,6 +502,38 @@ const auth = useAuthStore()
 const MAX_AVATAR_BYTES = 2 * 1024 * 1024
 
 const userInfo = computed(() => auth.userInfo || {})
+
+/* ---------------- 违规标记（1.0.10，/auth/me 透传 violationType 位标记） ---------------- */
+
+/** bit0=昵称已重置、bit1=头像已清除；用户重设对应字段后服务端自动清位，横幅跟着消失 */
+const violationBits = computed(() => Number(auth.userInfo?.violationType || 0))
+
+const violationTitle = computed(() => {
+  const bits = violationBits.value
+  const parts = []
+  if (bits & 1) {
+    parts.push('昵称')
+  }
+  if (bits & 2) {
+    parts.push('头像')
+  }
+  return `${parts.join('与') || '资料'}因违规已被管理员重置`
+})
+
+const violationDesc = computed(() => {
+  const bits = violationBits.value
+  const advice = bits === 3 ? '请在下方重新设置昵称并点击头像重新上传' : bits & 1 ? '请在下方重新设置一个合规的昵称' : '点击上方头像重新上传'
+  const parts = []
+  if (auth.userInfo?.violationReason) {
+    parts.push(`处置事由：${auth.userInfo.violationReason}`)
+  }
+  const time = formatDateTime(auth.userInfo?.violationTime)
+  if (time) {
+    parts.push(`处置时间：${time}`)
+  }
+  parts.push(`${advice}，重新设置后限制自动解除`)
+  return parts.join('；')
+})
 
 /* ------------------------------ 资料编辑 ------------------------------ */
 
@@ -1606,6 +1652,10 @@ onMounted(async () => {
   margin-bottom: 16px;
   font-size: 15px;
   font-weight: 600;
+}
+
+.profile__violation {
+  margin-bottom: 16px;
 }
 
 .profile__avatar-row {

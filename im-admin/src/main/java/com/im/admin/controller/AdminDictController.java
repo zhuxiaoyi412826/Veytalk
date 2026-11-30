@@ -2,6 +2,7 @@ package com.im.admin.controller;
 
 import cn.dev33.satoken.annotation.SaCheckLogin;
 import cn.dev33.satoken.annotation.SaCheckPermission;
+import com.im.admin.audit.AdminOperation;
 import com.im.admin.service.AdminDictService;
 import com.im.common.api.PageResult;
 import com.im.common.api.Result;
@@ -59,6 +60,7 @@ public class AdminDictController {
 
     @Operation(summary = "新增标签",
             description = "同名校验在库里做，重名直接报错而不是静默改旧行；不传 sort 就排到本分类最后")
+    @AdminOperation(module = "dict", action = "新增标签", targetExpr = "#name")
     @PostMapping("/tag")
     public Result<AdminTagDTO> createTag(
             @Parameter(description = "标签名，最长 32") @RequestParam("name") String name,
@@ -71,6 +73,7 @@ public class AdminDictController {
     @Operation(summary = "修改标签",
             description = "只改传入的字段。status=0 为停用：<b>不删用户已有的绑定</b>，"
                     + "只是不再出现在选人标签池与匹配加权里，随时可再启用")
+    @AdminOperation(module = "dict", action = "修改标签", targetExpr = "#id")
     @PutMapping("/tag/{id}")
     public Result<AdminTagDTO> updateTag(@Parameter(description = "标签 ID") @PathVariable("id") Long id,
                                          @Parameter(description = "标签名，最长 32") @RequestParam(value = "name", required = false) String name,
@@ -85,6 +88,7 @@ public class AdminDictController {
     @Operation(summary = "删除标签",
             description = "逻辑删，并<b>级联删掉该标签的标签开场白</b>（那些文案绑在这个标签上，留着就是死数据）；"
                     + "用户资料上的标签绑定只留痕不再展示。幂等")
+    @AdminOperation(module = "dict", action = "删除标签", targetExpr = "#id")
     @DeleteMapping("/tag/{id}")
     public Result<Void> deleteTag(@Parameter(description = "标签 ID") @PathVariable("id") Long id) {
         adminDictService.deleteTag(id, SecurityUtil.getUserId());
@@ -108,6 +112,7 @@ public class AdminDictController {
 
     @Operation(summary = "新增破冰文案",
             description = "type=3 时必须给出已存在的 tagId，否则报错——没有标签绑定的开场白在用户端永远取不出来")
+    @AdminOperation(module = "dict", action = "新增破冰文案", targetExpr = "#type")
     @PostMapping("/icebreaker")
     public Result<AdminIcebreakerDTO> createIcebreaker(
             @Parameter(description = "1 打招呼模板 2 话题卡 3 标签开场白") @RequestParam("type") Integer type,
@@ -121,6 +126,7 @@ public class AdminDictController {
     @Operation(summary = "修改破冰文案",
             description = "只改传入的字段。把 type 从 3 改成 1/2 时不会顺手清掉旧 tagId——"
                     + "那个绑定对另外两类是无害冗余，清掉反而让「改回标签开场白」要重选一次")
+    @AdminOperation(module = "dict", action = "修改破冰文案", targetExpr = "#id")
     @PutMapping("/icebreaker/{id}")
     public Result<AdminIcebreakerDTO> updateIcebreaker(@Parameter(description = "文案 ID") @PathVariable("id") Long id,
                                                        @Parameter(description = "1 打招呼模板 2 话题卡 3 标签开场白") @RequestParam(value = "type", required = false) Integer type,
@@ -134,6 +140,7 @@ public class AdminDictController {
 
     @Operation(summary = "删除破冰文案",
             description = "逻辑删。用户端取文案时本来就是随机抽样，删掉一条只会让候选少一条，不影响任何已有会话")
+    @AdminOperation(module = "dict", action = "删除破冰文案", targetExpr = "#id")
     @DeleteMapping("/icebreaker/{id}")
     public Result<Void> deleteIcebreaker(@Parameter(description = "文案 ID") @PathVariable("id") Long id) {
         adminDictService.deleteIcebreaker(id, SecurityUtil.getUserId());

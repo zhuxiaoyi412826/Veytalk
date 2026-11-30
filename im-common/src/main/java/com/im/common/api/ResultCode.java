@@ -243,6 +243,10 @@ public enum ResultCode {
     TRANSFER_PEER_NOT_FOUND(13012, "收款人不存在"),
     TRANSFER_PEER_NOT_FRIEND(13013, "只能给好友转账"),
     TRANSFER_SINGLE_ONLY(13014, "转账仅支持单聊，群聊里请用红包"),
+    /* 13015 是资金运营台（V1.0.11）的冻结总闸：credit/debit/recharge 入口统一拦，
+       后台 adjust 走同一路径也受控（风控优先，解冻前谁都不能动账）。
+       ★ 台账 1.0.11 与方案里写的是 13004，但实库 13004 早已是 GIFT_DISABLED（计划时记错） */
+    WALLET_FROZEN(13015, "该账户资金功能已被冻结，请联系客服"),
     PACKET_AMOUNT_INVALID(13020, "红包积分超出允许范围"),
     PACKET_COUNT_INVALID(13021, "红包份数不合法"),
     PACKET_NOT_FOUND(13022, "红包不存在或已过期退回"),

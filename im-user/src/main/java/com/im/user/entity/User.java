@@ -75,6 +75,11 @@ public class User extends BaseEntity {
     /** 状态：1 正常 0 禁用 */
     private Integer status;
 
+    /** 违规标记位：昵称违规（已重置为随机用户名） */
+    public static final int VIOLATION_NICKNAME = 1;
+    /** 违规标记位：头像违规（已清除） */
+    public static final int VIOLATION_AVATAR = 2;
+
     /**
      * 封禁到期时间。语义由两个条件共同定义，缺一不可：
      *
@@ -88,6 +93,21 @@ public class User extends BaseEntity {
      * </ul>
      */
     private LocalDateTime disableUntil;
+
+    /**
+     * 违规标记位（bit0=1 昵称已被重置为随机名、bit1=2 头像已被清除，0 无标记）。
+     *
+     * <p>解除只由用户本人完成：重新设置昵称清 bit0、重传头像清 bit1（见
+     * {@code UserServiceImpl.updateProfile/updateAvatar}），后台没有「撤销标记」的口子——
+     * 后台能一键恢复违规原文的话，「不保留违规内容」就白说了。重复标记是覆盖语义。
+     */
+    private Integer violationType;
+
+    /** 违规标记事由（后台填写，随 notify 帧送达用户本人） */
+    private String violationReason;
+
+    /** 最近一次违规标记时间；展示口径以 {@link #violationType} 为准 */
+    private LocalDateTime violationTime;
 
     private LocalDateTime lastLoginTime;
 

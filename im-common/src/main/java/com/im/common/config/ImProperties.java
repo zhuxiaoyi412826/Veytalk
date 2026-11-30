@@ -603,11 +603,12 @@ public class ImProperties {
      * 的键就是 {@code DeviceType} 的码，值是那一个类型同时允许几台。<b>互斥只在带实例 ID 的设备位上执行</b>，
      * 老客户端（只传类型码）一律并存，理由见 {@code DeviceIds} 的类注释。
      *
-     * <h2>为什么 web 默认 3 而不是 1</h2>
+     * <h2>每一类都默认 1 台</h2>
      *
-     * <p>一个浏览器实例的多个标签页共用同一个设备位（刷新也是同一个），所以这里数的不是标签页而是
-     * 「几个浏览器 / 几台 PC」——同一个 Chrome 开十个页签也只算 1。给 1 会让「Edge + Chrome」这种
-     * 日常用法直接登不上，给得太大又失去了顶号的意义。
+     * <p>数的不是标签页而是「几个浏览器 / 几台机器」：一个浏览器实例的多个标签页（含刷新）
+     * 共用同一个设备位，所以设成 1 也不会把同一 Chrome 的十个页签互相踢掉；而「Chrome 换 Edge」、
+     * 「这台电脑换那台电脑」在需求上就是不允许并存（用户口径），所以新实例必须顶掉旧实例。
+     * 想放回多浏览器共存把这里的 web 调大即可（后台可在线改）。
      *
      * <p>{@code deviceLimit} 的每个键都进了 {@code AdminConfigKey} 白名单（每次登录现取，改完即生效），
      * 所以这里的默认值只在后台没覆盖时起作用。
@@ -671,7 +672,7 @@ public class ImProperties {
 
         private static Map<String, Integer> defaultLimits() {
             Map<String, Integer> map = new LinkedHashMap<>(8);
-            map.put("web", 3);
+            map.put("web", 1);
             map.put("pc", 1);
             map.put("android", 1);
             map.put("ios", 1);

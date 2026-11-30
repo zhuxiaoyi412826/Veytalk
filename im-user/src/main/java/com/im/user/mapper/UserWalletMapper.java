@@ -115,4 +115,11 @@ public interface UserWalletMapper extends BaseMapper<UserWallet> {
      */
     @Select("SELECT balance FROM im_user_wallet WHERE user_id = #{userId} AND deleted = 0")
     Long selectBalance(@Param("userId") Long userId);
+
+    /**
+     * 冻结位单列读（V1.0.11）：金流入口的拦截判据。手写 SQL 照本 Mapper 口径显式带
+     * {@code deleted = 0}；行不存在返回 null，调用方视作未冻结（后续 insertIfAbsent 会建行）。
+     */
+    @Select("SELECT frozen FROM im_user_wallet WHERE user_id = #{userId} AND deleted = 0")
+    Integer selectFrozen(@Param("userId") Long userId);
 }

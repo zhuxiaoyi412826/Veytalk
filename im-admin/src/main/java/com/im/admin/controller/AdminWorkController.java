@@ -1,6 +1,7 @@
 package com.im.admin.controller;
 
 import cn.dev33.satoken.annotation.SaCheckLogin;
+import com.im.admin.audit.AdminOperation;
 import com.im.admin.service.AdminWorkService;
 import com.im.admin.service.WorkAuthGuard;
 import com.im.common.api.PageResult;
@@ -73,6 +74,7 @@ public class AdminWorkController {
             description = "管理员代用户新建一条作品，<b>发布即可见</b>（status=1，不走文章的审核状态机）；"
                     + "归属记在当前管理员名下。媒体先经 /api/file/upload 上传（bizType=image_work / music / "
                     + "music_cover / novel_cover）拿到 fileId 再提交，受控地址由服务端拼")
+    @AdminOperation(module = "work", action = "代建作品", targetExpr = "#type")
     @PostMapping("/{type}")
     public Result<AdminWorkDTO> create(@Parameter(description = "板块：image / music / novel") @PathVariable("type") String type,
                                        @RequestBody AdminWorkCreateDTO dto) {
@@ -84,6 +86,7 @@ public class AdminWorkController {
     @Operation(summary = "编辑作品",
             description = "只改传了值的字段（null 表示不改），<b>不改归属、不改状态</b>；"
                     + "coverFileId 传 0 表示去掉封面；图集 imageIds 传了就是整组替换")
+    @AdminOperation(module = "work", action = "编辑作品", targetExpr = "#type + ':' + #id")
     @PutMapping("/{type}/{id}")
     public Result<AdminWorkDTO> update(@Parameter(description = "板块：image / music / novel") @PathVariable("type") String type,
                                        @Parameter(description = "作品记录 ID") @PathVariable("id") Long id,
@@ -94,6 +97,7 @@ public class AdminWorkController {
 
     @Operation(summary = "下架作品",
             description = "置 status=2：用户端信息流与详情即刻不可见，后台列表仍可见；reason 只进服务端审计日志")
+    @AdminOperation(module = "work", action = "下架作品", targetExpr = "#type + ':' + #id")
     @PostMapping("/{type}/{id}/offline")
     public Result<AdminWorkDTO> offline(@Parameter(description = "板块：image / music / novel") @PathVariable("type") String type,
                                         @Parameter(description = "作品记录 ID") @PathVariable("id") Long id,
@@ -103,6 +107,7 @@ public class AdminWorkController {
     }
 
     @Operation(summary = "恢复上架", description = "下架误操作或整改完成后置回 status=1；幂等")
+    @AdminOperation(module = "work", action = "恢复上架", targetExpr = "#type + ':' + #id")
     @PostMapping("/{type}/{id}/online")
     public Result<AdminWorkDTO> online(@Parameter(description = "板块：image / music / novel") @PathVariable("type") String type,
                                        @Parameter(description = "作品记录 ID") @PathVariable("id") Long id) {
@@ -112,6 +117,7 @@ public class AdminWorkController {
 
     @Operation(summary = "删除作品",
             description = "逻辑删除（deleted=1），与作者本人删除同一落点；im_file 里的媒体本体一期不级联清理；幂等")
+    @AdminOperation(module = "work", action = "删除作品", critical = true, targetExpr = "#type + ':' + #id")
     @DeleteMapping("/{type}/{id}")
     public Result<Void> delete(@Parameter(description = "板块：image / music / novel") @PathVariable("type") String type,
                                @Parameter(description = "作品记录 ID") @PathVariable("id") Long id) {

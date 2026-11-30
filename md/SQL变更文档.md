@@ -25,6 +25,9 @@
   - [1.0.7 交友域一次建齐 16 张表 + 权限点 132~134（2026-11-22）](#107-交友域一次建齐-16-张表--权限点-1321342026-11-22)
   - [1.0.8 im_moment 新增 view_count 列（我的动态按浏览量筛选，2026-11-25）](#108-im_moment-新增-view_count-列我的动态按浏览量筛选2026-11-25)
   - [1.0.9 新增 im_user_device 与 im_login_log（登录设备与账号安全流水，2026-11-27）](#109-新增-im_user_device-与-im_login_log登录设备与账号安全流水2026-11-27)
+  - [1.0.10 im_user 新增违规标记三列（后台用户详情弹窗与违规重置，2026-11-29）](#1010-im_user-新增违规标记三列后台用户详情弹窗与违规重置2026-11-29)
+  - [1.0.11 im_user_wallet 补 frozen 列 + 新增 im_wallet_tx_flag（资金管理运营台，2026-11-29）](#1011-im_user_wallet-补-frozen-列--新增-im_wallet_tx_flag资金管理运营台2026-11-29)
+  - [1.0.12 新增 im_admin_operation_log 与权限点 135（管理员操作审计留痕，2026-11-29）](#1012-新增-im_admin_operation_log-与权限点-135管理员操作审计留痕2026-11-29)
   - [1.0.1 模板（下一条照抄这个）](#101-模板下一条照抄这个)
 - [六、两类环境的执行方式](#六两类环境的执行方式)
 - [七、改完 SQL 必须清的 Redis 缓存](#七改完-sql-必须清的-redis-缓存)
@@ -400,6 +403,70 @@ SELECT id, code, version, status FROM im_agreement WHERE id BETWEEN 1301 AND 130
 > **★ 生产应用顺序**：台账只应用「最小的待应用版本」，而 1.0.4 / 1.0.6 / 1.0.7 / 1.0.8 都没在页面点过「应用」，
 > 所以顺序必须是 1.0.4 → 1.0.6 → 1.0.7 → 1.0.8 → **1.0.9**（前四个幂等，对已手工 source 过的库只登记台账）。
 > 1.0.7 跑完要清一次权限缓存（三个新权限点），1.0.9 本身不需清。
+
+### 1.0.10 im_user 新增违规标记三列（后台用户详情弹窗与违规重置，2026-11-29）
+
+- **背景**：用户原话「后台点击用户会弹出表单展示历史登录…可以放大查看头像…对头像、账号、手机号、状态、积分 CRUD…如果判断违规会标记，前端用户就会收到，在修改期间以随机用户名代替」。
+  登录记录与积分复用 V1.0.9 的两张表与既有 wallet 端点（零新表），但「标记违规 + 随机名代替一段时期 + 本人重设后自动解除」需要持久化判据，
+  否则「解除」无从判定（改回原名的也可能是别人）。`violation_type` 是位标记（1 昵称、2 头像、3 两者）：两件事各自解除互不牵连；
+  昵称重置为「用户+4位随机数」是真实改写 `im_user.nickname` 而非展示层遮罩（全站几十处昵称渲染都从用户简报取数，遮罩要么漏一处要么把缓存体系改一遍），原始违规昵称不保留。
+- **脚本文件**：`sql/versions/V1.0.10__admin_user_manage.sql`（59 行）+ `U1.0.10__admin_user_manage.sql`
+- **★ 清除**：无（不删数据、不动种子）
+- **★ 增加**：列 `im_user.violation_type`（TINYINT NOT NULL DEFAULT 0，AFTER `disable_until`）、`violation_reason`（VARCHAR(200)）、`violation_time`（DATETIME）。
+  **本版无新表、无种子、无权限点**（三个新端点全挂既有 `system:user:manage`，积分继续走 `system:wallet` 不合并权限门）
+- **★ 修改**：无（不动任何既有列与索引；`ADD COLUMN` 用 `information_schema` 守卫，先例 V1.0.8，重复应用安全）
+- **是否并回全量脚本**：`im_schema.sql` ☑ `im_user` 建表段第 **123–125** 行（三列逐字同 V 脚本）；加列不动表数，无需补 DROP 行；`im_data.sql` ☐ 无
+- **需清的 Redis 键**：**无**（不涉及 `im_permission` / `im_role_permission` / `im_config`；代改资料与违规重置的缓存失效由代码内 `cache.evict(im:user:brief:…)` 自己处理）
+- **回滚方式**：页面点 U1.0.10（第 1 段落 `im_user_violation_bak_20261129` 前像备份（id+三列）→ 第 2 段 `DROP COLUMN` 三列）。
+  ★ 备份表只在回滚时存在，故意不并回 `im_schema.sql`（先例 `im_user_ban_bak_20261026`）；回滚后必须同步退回 jar，否则 `User` 实体映射报 Unknown column
+- **验证 SQL**：`SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='im_db' AND TABLE_NAME='im_user' AND COLUMN_NAME IN ('violation_type','violation_reason','violation_time');` 期望 **3**；
+  `SELECT id FROM im_user WHERE violation_type <> 0 LIMIT 5;` 期望 **0 行**（存量用户无人被误标）
+
+> **★ 上线顺序铁律：先应用 SQL，再重启后端**。列没建好而后端先升，后台用户列表、`/auth/me` 与登录链路都会在 MyBatis 映射新字段时报 **Unknown column**；
+> 反序（先建表后发版）则老后端完全不认识这三列，绝对安全。两个前端（im-admin-ui / im-ui）需重新 build。
+
+### 1.0.11 im_user_wallet 补 frozen 列 + 新增 im_wallet_tx_flag（资金管理运营台，2026-11-29）
+
+- **背景**：用户原话「完成之前的任务 资金管理运营台（任务2）+ 管理员操作审计（任务3）方案」。钱包后端已较完整（overview / page / detail / tx / adjust / gifts），
+  本次扩成运营台而非新建：冻结总闸（`frozen`）+ 流水异常标记（附表 `im_wallet_tx_flag`，账本「只增不改」神圣性不动）+ 批量调整 / CSV 导出（纯代码层，不加表）。
+  冻结拦截口径：`WalletServiceImpl` 的 credit/deduct/debit/recharge 统一抛 **13015**（★ 方案与初稿写的是 13004，但实库 13004 早已是 `GIFT_DISABLED`，故顺延到钱包段未用的 13015），后台 adjust 走同一路径同样受控——风控优先，解冻前谁都不能动账。
+- **脚本文件**：`sql/versions/V1.0.11__wallet_ops_console.sql`（76 行）+ `U1.0.11__wallet_ops_console.sql`
+- **★ 清除**：无（不删数据、不动种子）
+- **★ 增加**：列 `im_user_wallet.frozen`（TINYINT NOT NULL DEFAULT 0，AFTER `sign_last_date`）；表 `im_wallet_tx_flag`（7 列，PK id 雪花 + `uk_tx_id` 唯一键兜「一行一笔」并供 upsert）。
+  **本版无新权限点**（三件事全挂既有 `system:wallet`=119，与视频分类栏复用 `system:video:manage` 的先例一致）
+- **★ 修改**：无（不改任何既有列定义与索引；`ADD COLUMN` 用 `information_schema` 守卫，先例 V1.0.8，重复应用安全）
+- **是否并回全量脚本**：`im_schema.sql` ☑ 前置 DROP 块第 **67** 行 + `im_user_wallet` 建表段第 **972** 行（frozen）+ 新表第 **1016–1030** 行（逐字同 V 脚本，仅少 IF NOT EXISTS）；
+  `im_data.sql` ☐ 无种子（清理段只枚举 RBAC/社交种子表，钱包表不在其中，无需补行）
+- **需清的 Redis 键**：**无**（不涉及 `im_permission` / `im_role_permission` / `im_config`）
+- **回滚方式**：页面点 U1.0.11（第 1 段落 `im_wallet_tx_frozen_bak_20261129` 前像备份——frozen 是数据不是结构，冻结名单不许随 DROP COLUMN 蒸发 →
+  第 2 段 `DROP TABLE im_wallet_tx_flag` → 第 3 段守卫式 `DROP COLUMN frozen`）。★ 备份表只在回滚时存在，故意不并回 `im_schema.sql`（先例 `im_user_violation_bak_20261129`）；
+  回滚后必须同步退回不含 frozen 字段与 tx_flag 实体的 jar，否则钱包接口全报 Unknown column
+- **验证 SQL**：`SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='im_db' AND TABLE_NAME='im_user_wallet' AND COLUMN_NAME='frozen';` 期望 **1**；
+  `SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='im_db' AND TABLE_NAME='im_wallet_tx_flag';` 期望 **1**；`SELECT COUNT(*) FROM im_user_wallet WHERE frozen=1;` 期望 **0**（存量无人被误冻）
+
+> **★ 上线顺序铁律：先应用 SQL，再重启后端**。列没建好而后端先升，钱包所有接口会在 MyBatis 映射 frozen 时报 **Unknown column**；
+> 反序则老后端完全不认识这张表与这一列，绝对安全。本版本与 1.0.12 互不依赖，但台账按版本号小→大依次应用（… → 1.0.10 → **1.0.11** → 1.0.12）。
+
+### 1.0.12 新增 im_admin_operation_log 与权限点 135（管理员操作审计留痕，2026-11-29）
+
+- **背景**：全库此前没有任何操作审计表（多处注释「一期没有操作审计表」即指此），管理员的高危写动作（调余额、封号、改角色、强关播、应用/回滚 SQL）事后无法追责。
+  本次补上「仅追加 + SHA256 哈希链」的留痕：每行存上一行 `row_hash`，任何人回头篡改某行，从该行起整条链全部对不上，`/api/admin/audit/verify` 按 seq 重算即报首个断点；
+  后端只给 INSERT / SELECT / 验真端点，无任何更新与删除入口。`seq` 自增是全库「主键不用自增」约定的唯一例外（链序须等于物理插入序，雪花并发会乱序自断链）。
+- **脚本文件**：`sql/versions/V1.0.12__admin_operation_audit.sql`（87 行）+ `U1.0.12__admin_operation_audit.sql`
+- **★ 清除**：脚本内仅删自己的种子段（135 / 6035 先删后插保幂等），不碰既有数据
+- **★ 增加**：表 `im_admin_operation_log`（19 列，PK id 雪花 + `seq` AUTO_INCREMENT UNIQUE + idx_admin_time + idx_module_action，无 deleted）；
+  权限点 135 `system:audit`（后台操作审计）；角色绑定 6035（admin 角色 1）
+- **★ 修改**：无（不动任何既有表、列与索引）
+- **是否并回全量脚本**：`im_schema.sql` ☑ 前置 DROP 块第 **35** 行 + 新增第二十一节第 **1917–1958** 行（表体逐字同 V 脚本，仅少 IF NOT EXISTS）；
+  `im_data.sql` ☑ 权限 INSERT 第 **193** 行（135）+ admin 绑定第 **232** 行（6035）；两行都落在清理段 `id < 10000` 既有区间内，无需补 DELETE 行
+- **需清的 Redis 键**：`im:auth:perm:1`、`im:auth:role:1`（admin userId=1 点名 DEL，禁止 FLUSHDB；由助手代做）
+- **回滚方式**：页面点 U1.0.12（第 1 段落 `im_admin_operation_log_bak_20261129` 前像备份——审计是证据不许直接蒸发 → 第 2 段 `DROP TABLE` → 第 3 段删种子 135/6035）。
+  ★ 备份表只在回滚时存在，故意不并回 `im_schema.sql`（先例 `im_user_violation_bak_20261129`）；回滚后必须同步退回不含 audit 包的 jar，否则 critical 接口 fail-closed 拒绝服务
+- **验证 SQL**：`SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='im_db' AND TABLE_NAME='im_admin_operation_log';` 期望 **19**；
+  `SELECT * FROM im_permission WHERE id = 135;` 与 `SELECT * FROM im_role_permission WHERE id = 6035;` 期望各 **1 行**
+
+> **★ 上线顺序铁律：先应用 SQL，再重启后端，再点名清权限缓存**。表没建而后端先升，切面写审计会撞 Table doesn't exist；
+> 种子清了但没清 Redis，最长 30 分钟后台看不到「操作审计」菜单（库里加了权限、缓存还是旧快照的经典假 bug）。im-admin-ui 需重新 build。
 
 ---
 

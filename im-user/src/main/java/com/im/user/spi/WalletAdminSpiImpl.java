@@ -6,11 +6,13 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.im.common.api.PageResult;
 import com.im.common.api.ResultCode;
 import com.im.common.constant.ImConstants;
+import com.im.common.domain.AdminBatchAdjustResultDTO;
 import com.im.common.domain.AdminGiftDTO;
 import com.im.common.domain.AdminWalletDTO;
 import com.im.common.domain.AdminWalletOverviewDTO;
 import com.im.common.domain.AdminWalletQueryDTO;
 import com.im.common.domain.AdminWalletTxDTO;
+import com.im.common.domain.AdminWalletTxFlagDTO;
 import com.im.common.domain.AdminWalletTxQueryDTO;
 import com.im.common.exception.BusinessException;
 import com.im.common.spi.AdminWalletSpi;
@@ -19,10 +21,12 @@ import com.im.user.entity.Gift;
 import com.im.user.entity.User;
 import com.im.user.entity.UserWallet;
 import com.im.user.entity.WalletTransaction;
+import com.im.user.entity.WalletTxFlag;
 import com.im.user.mapper.GiftMapper;
 import com.im.user.mapper.UserMapper;
 import com.im.user.mapper.UserWalletMapper;
 import com.im.user.mapper.WalletTransactionMapper;
+import com.im.user.mapper.WalletTxFlagMapper;
 import com.im.user.service.WalletService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -34,16 +38,23 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
  * 后台钱包与礼物目录的实现，读 {@code im_user_wallet} / {@code im_wallet_transaction} / {@code im_gift}。
  *
  * <p>钱的变动一律不在这个类里写 SQL：{@link #adjust} 把入账与扣款都交回
  * {@link WalletService}，也就是用户侧充值/送礼用的同一具身体（条件 UPDATE + 同事务补流水）。
- * 在这里重抄一遍「UPDATE balance = balance + ?」能少写十行，代价是账本与余额出现两套口径，
+ * 在这里重拄一遍「UPDATE balance = balance + ?」能少写十行，代价是账本与余额出现两套口径，
  * 而这两套口径迟早要在对账时相互指认对方是错的。
+ *
+ * <p>资金运营台（V1.0.11）的四件事里，只有冻结与标记直接写表（都是状态列不是钱），
+ * 批量调整仍是单笔 {@link #adjust} 的循环——每人一个独立事务（本类方法刻意不带
+ * {@code @Transactional}，每次 adjust 经 Spring 代理各开一事务），失败行收集进结果而不整批回滚。
  */
 @Slf4j
 @Service
@@ -61,6 +72,10 @@ public class WalletAdminSpiImpl implements AdminWalletSpi {
     private static final int RECENT_TX = 10;
     /** {@code im_wallet_transaction.remark} 的列宽，超出的事由被截掉而不是让插入报错 */
     private static final int REMARK_MAX = 128;
+    /** 批量调整单批人数上限（去重后计）：宁拒不截，静默吞掉名单尾部比报错更危险 */
+    private static final int BATCH_ADJUST_MAX_USERS = 200;
+    /** {@code im_wallet_tx_flag.reason} 的列宽 */
+    private static final int FLAG_REASON_MAX = 255;
     /** 昵称占位：用户注销后钱包行与流水都还在，那一行仍然要能显示出来 */
     private static final String DELETED_NICKNAME = "已注销用户";
 
@@ -68,6 +83,7 @@ public class WalletAdminSpiImpl implements AdminWalletSpi {
     private final WalletTransactionMapper transactionMapper;
     private final GiftMapper giftMapper;
     private final UserMapper userMapper;
+    private final WalletTxFlagMapper txFlagMapper;
     private final WalletService walletService;
 
     @Override
@@ -193,11 +209,11 @@ public class WalletAdminSpiImpl implements AdminWalletSpi {
         for (WalletTransaction tx : rows) {
             records.add(toTxView(tx, names.get(tx.getUserId())));
         }
+        fillFlags(records);
         return PageResult.of(records, page.getTotal(), page.getCurrent(), page.getSize());
     }
 
     @Override
-    @Transactional(rollbackFor = Exception.class)
     public AdminWalletDTO adjust(Long userId, long delta, String remark, Long adminId) {
         BusinessException.throwIf(userId == null, ResultCode.BAD_REQUEST, "userId 不能为空");
         BusinessException.throwIf(delta == 0, ResultCode.BAD_REQUEST, "调整额不能为 0（要不变就别提交）");
@@ -244,7 +260,159 @@ public class WalletAdminSpiImpl implements AdminWalletSpi {
         return toGiftView(giftMapper.selectById(giftId));
     }
 
+    @Override
+    public AdminBatchAdjustResultDTO batchAdjust(List<Long> userIds, long delta, String remark, Long adminId) {
+        BusinessException.throwIf(userIds == null || userIds.isEmpty(), ResultCode.BAD_REQUEST, "名单不能为空");
+        BusinessException.throwIf(delta == 0, ResultCode.BAD_REQUEST, "调整额不能为 0（要不变就别提交）");
+        BusinessException.throwIf(!walletService.enabled(), ResultCode.WALLET_DISABLED);
+        List<Long> distinct = new ArrayList<>(new LinkedHashSet<>(userIds));
+        BusinessException.throwIf(distinct.size() > BATCH_ADJUST_MAX_USERS,
+                ResultCode.BAD_REQUEST, "单批最多 " + BATCH_ADJUST_MAX_USERS + " 人（去重后 " + distinct.size() + "），请分批提交");
+        String composed = buildRemark(remark, adminId);
+        int success = 0;
+        List<String> failures = new ArrayList<>();
+        for (Long userId : distinct) {
+            try {
+                // 本方法不带事务：每次 adjust 经 Spring 代理各开一个独立事务，
+                // 炸一个人不掩盖前几个人已生效的事实——这正是「补偿而非回滚」的形态
+                adjust(userId, delta, composed, adminId);
+                success++;
+            } catch (BusinessException e) {
+                failures.add(userId + ": " + e.getMessage());
+            } catch (Exception e) {
+                log.error("[批量调账] 意外失败 userId={}, delta={}", userId, delta, e);
+                failures.add(userId + ": 服务异常（" + e.getClass().getSimpleName() + "）");
+            }
+        }
+        log.info("[后台批量调账] 操作人={}, delta={}, 去重后={}, 成功={}, 失败={}",
+                adminId, delta, distinct.size(), success, failures.size());
+        return AdminBatchAdjustResultDTO.builder()
+                .attempted(distinct.size()).successCount(success)
+                .failCount(failures.size()).failures(failures)
+                .build();
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public AdminWalletDTO setFrozen(Long userId, boolean frozen, String reason, Long adminId) {
+        BusinessException.throwIf(userId == null, ResultCode.BAD_REQUEST, "userId 不能为空");
+        String memo = trimTo(reason, 80);
+        BusinessException.throwIf(memo == null, ResultCode.BAD_REQUEST, "冻结/解冻事由必填（会进审计与操作日志）");
+        UserWallet row = walletMapper.selectById(userId);
+        if (row == null) {
+            if (!frozen) {
+                // 从没开过户的对象谈不上解冻：不给他造一行，免得冻结功能变成造行入口
+                throw new BusinessException(ResultCode.NOT_FOUND, "该用户还没有钱包行，无从解冻");
+            }
+            // 冻一个没开过户的号也是合法风控：惰性建一行零余额再拨开关
+            walletMapper.insertIfAbsent(userId);
+            row = walletMapper.selectById(userId);
+        }
+        int target = frozen ? 1 : 0;
+        if (!Integer.valueOf(target).equals(row.getFrozen())) {
+            walletMapper.update(null, Wrappers.<UserWallet>lambdaUpdate()
+                    .set(UserWallet::getFrozen, target)
+                    .set(UserWallet::getUpdateTime, LocalDateTime.now())
+                    .eq(UserWallet::getUserId, userId));
+        }
+        log.info("[钱包{}] userId={}, 操作人={}, 事由={}", frozen ? "冻结" : "解冻", userId, adminId, memo);
+        return detail(userId);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public AdminWalletTxFlagDTO markTransactionFlag(Long txId, int status, String reason, Long adminId) {
+        BusinessException.throwIf(txId == null, ResultCode.BAD_REQUEST, "txId 不能为空");
+        BusinessException.throwIf(status < WalletTxFlag.STATUS_NONE || status > WalletTxFlag.STATUS_CONFIRMED,
+                ResultCode.BAD_REQUEST, "标记状态只认 0 撤销 / 1 疑似 / 2 已核实");
+        BusinessException.throwIf(status != WalletTxFlag.STATUS_NONE && trimTo(reason, 80) == null,
+                ResultCode.BAD_REQUEST, "打标记必须写事由（后来人要知道当初为什么标）");
+        // 标记指向不存在的流水就是指纹对不上，宁报错不建孤儿行
+        BusinessException.throwIf(transactionMapper.selectById(txId) == null,
+                ResultCode.NOT_FOUND, "流水不存在，不能落标记");
+        String memo = trimTo(reason, FLAG_REASON_MAX);
+        WalletTxFlag flag = txFlagMapper.selectOne(Wrappers.<WalletTxFlag>lambdaQuery()
+                .eq(WalletTxFlag::getTxId, txId));
+        if (flag == null) {
+            flag = new WalletTxFlag();
+            flag.setTxId(txId);
+            flag.setStatus(status);
+            flag.setReason(memo);
+            flag.setOperatorId(adminId);
+            txFlagMapper.insert(flag);
+        } else {
+            // 重复标记走 UPDATE：一行一笔由 uk_tx_id 兜底，撤销是改回 0 而不是删行（谁撤的也要能追问）
+            txFlagMapper.update(null, Wrappers.<WalletTxFlag>lambdaUpdate()
+                    .set(WalletTxFlag::getStatus, status)
+                    .set(WalletTxFlag::getReason, memo)
+                    .set(WalletTxFlag::getOperatorId, adminId)
+                    .set(WalletTxFlag::getUpdateTime, LocalDateTime.now())
+                    .eq(WalletTxFlag::getTxId, txId));
+        }
+        log.info("[流水标记] txId={}, status={}, 操作人={}, 事由={}", txId, status, adminId, memo);
+        return toFlagView(txFlagMapper.selectOne(Wrappers.<WalletTxFlag>lambdaQuery()
+                .eq(WalletTxFlag::getTxId, txId)));
+    }
+
+    @Override
+    public List<AdminWalletTxDTO> listTransactionsForExport(AdminWalletTxQueryDTO query, int limit) {
+        // 与 pageTransactions 同一套筛选条件；导出走游标式分批，不走 OFFSET 深翻
+        LambdaQueryWrapper<WalletTransaction> wrapper = Wrappers.<WalletTransaction>lambdaQuery()
+                .eq(query.getUserId() != null, WalletTransaction::getUserId, query.getUserId())
+                .eq(!TextUtil.isBlank(query.getType()), WalletTransaction::getType, trimTo(query.getType(), 16))
+                .lt(Boolean.TRUE.equals(query.getMinusOnly()), WalletTransaction::getAmount, 0L)
+                .ge(query.getStartTime() != null, WalletTransaction::getCreateTime, query.getStartTime())
+                .le(query.getEndTime() != null, WalletTransaction::getCreateTime, query.getEndTime())
+                .like(query.getKeyword() != null, WalletTransaction::getRemark, trimTo(query.getKeyword(), KEYWORD_MAX))
+                .orderByDesc(WalletTransaction::getId);
+        int cap = Math.min(Math.max(1, limit), 50000);
+        List<WalletTransaction> rows = transactionMapper.selectList(wrapper.last("LIMIT " + cap));
+        if (rows.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, String> names = nicknamesOf(rows.stream().map(WalletTransaction::getUserId).distinct().toList());
+        List<AdminWalletTxDTO> result = new ArrayList<>(rows.size());
+        for (WalletTransaction tx : rows) {
+            result.add(toTxView(tx, names.get(tx.getUserId())));
+        }
+        fillFlags(result);
+        return result;
+    }
+
     /* ==================== 内部工具 ==================== */
+
+    /** 按当页 txId 一次 in 批补异常标记（V1.0.11）：没标过的行保持 null，不为它多开一次回表 */
+    private void fillFlags(List<AdminWalletTxDTO> records) {
+        List<Long> txIds = records.stream().map(AdminWalletTxDTO::getTxId).toList();
+        if (txIds.isEmpty()) {
+            return;
+        }
+        Map<Long, WalletTxFlag> flags = txFlagMapper.selectList(Wrappers.<WalletTxFlag>lambdaQuery()
+                        .in(WalletTxFlag::getTxId, txIds)).stream()
+                .collect(Collectors.toMap(WalletTxFlag::getTxId, Function.identity(), (a, b) -> a));
+        for (AdminWalletTxDTO tx : records) {
+            WalletTxFlag flag = flags.get(tx.getTxId());
+            if (flag != null && !Integer.valueOf(WalletTxFlag.STATUS_NONE).equals(flag.getStatus())) {
+                tx.setFlagStatus(flag.getStatus());
+                tx.setFlagReason(flag.getReason());
+            }
+        }
+    }
+
+    private AdminWalletTxFlagDTO toFlagView(WalletTxFlag flag) {
+        if (flag == null) {
+            return null;
+        }
+        return AdminWalletTxFlagDTO.builder()
+                .id(flag.getId())
+                .txId(flag.getTxId())
+                .status(flag.getStatus())
+                .reason(flag.getReason())
+                .operatorId(flag.getOperatorId())
+                .createTime(flag.getCreateTime())
+                .updateTime(flag.getUpdateTime())
+                .build();
+    }
 
     /** 档案装配：{@code recent} 为空即列表行 */
     private AdminWalletDTO toView(UserWallet row, String nickname, List<AdminWalletTxDTO> recent) {
@@ -255,6 +423,7 @@ public class WalletAdminSpiImpl implements AdminWalletSpi {
                 .totalRecharged(row.getTotalRecharged() == null ? 0L : row.getTotalRecharged())
                 .totalConsumed(row.getTotalConsumed() == null ? 0L : row.getTotalConsumed())
                 .signLastDate(row.getSignLastDate())
+                .frozen(row.getFrozen() == null ? 0 : row.getFrozen())
                 .createTime(row.getCreateTime())
                 .updateTime(row.getUpdateTime())
                 .recentTransactions(recent)

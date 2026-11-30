@@ -2,6 +2,7 @@ package com.im.admin.controller;
 
 import cn.dev33.satoken.annotation.SaCheckLogin;
 import cn.dev33.satoken.annotation.SaCheckPermission;
+import com.im.admin.audit.AdminOperation;
 import com.im.admin.service.AdminArticleService;
 import com.im.common.api.PageResult;
 import com.im.common.api.Result;
@@ -58,6 +59,7 @@ public class AdminArticleController {
 
     @Operation(summary = "代写文章",
             description = "publishNow=true 直接发布（官方内容免审），false 落待审走审核；作者缺省记为操作者本人")
+    @AdminOperation(module = "article", action = "代写文章", targetExpr = "#dto.title")
     @PostMapping
     public Result<AdminArticleDTO> create(@RequestBody AdminArticleDTO dto,
                                           @Parameter(description = "是否直接发布") @RequestParam(value = "publishNow", defaultValue = "false") boolean publishNow) {
@@ -65,6 +67,7 @@ public class AdminArticleController {
     }
 
     @Operation(summary = "编辑文章", description = "改标题/摘要/正文/封面；不动状态（状态走审核与上下架）")
+    @AdminOperation(module = "article", action = "编辑文章", targetExpr = "#id")
     @PutMapping("/{id}")
     public Result<AdminArticleDTO> update(@Parameter(description = "文章 ID") @PathVariable("id") Long id,
                                           @RequestBody AdminArticleDTO dto) {
@@ -73,6 +76,7 @@ public class AdminArticleController {
     }
 
     @Operation(summary = "审核通过", description = "待审(1)→已发布(2) 并盖发布时间；必须带 reason 进审计日志")
+    @AdminOperation(module = "article", action = "审核通过", targetExpr = "#id")
     @PostMapping("/{id}/approve")
     public Result<AdminArticleDTO> approve(@Parameter(description = "文章 ID") @PathVariable("id") Long id,
                                            @Parameter(description = "审核备注") @RequestParam(value = "reason", required = false) String reason) {
@@ -80,6 +84,7 @@ public class AdminArticleController {
     }
 
     @Operation(summary = "审核驳回", description = "待审(1)→驳回(3) 并写 rejectReason，作者可见后可改后重提")
+    @AdminOperation(module = "article", action = "审核驳回", targetExpr = "#id")
     @PostMapping("/{id}/reject")
     public Result<AdminArticleDTO> reject(@Parameter(description = "文章 ID") @PathVariable("id") Long id,
                                           @Parameter(description = "驳回事由") @RequestParam(value = "reason", required = false) String reason) {
@@ -87,6 +92,7 @@ public class AdminArticleController {
     }
 
     @Operation(summary = "下架文章", description = "已发布(2)→已下架(4)，广场不再展示但记录保留；带 reason 进审计日志")
+    @AdminOperation(module = "article", action = "下架文章", targetExpr = "#id")
     @PostMapping("/{id}/offline")
     public Result<AdminArticleDTO> offline(@Parameter(description = "文章 ID") @PathVariable("id") Long id,
                                            @Parameter(description = "下架事由") @RequestParam(value = "reason", required = false) String reason) {
@@ -94,12 +100,14 @@ public class AdminArticleController {
     }
 
     @Operation(summary = "恢复上架", description = "已下架(4)→已发布(2)；幂等")
+    @AdminOperation(module = "article", action = "恢复上架", targetExpr = "#id")
     @PostMapping("/{id}/online")
     public Result<AdminArticleDTO> online(@Parameter(description = "文章 ID") @PathVariable("id") Long id) {
         return Result.ok(adminArticleService.setOffline(id, false, SecurityUtil.getUserId(), null), "文章已恢复上架");
     }
 
     @Operation(summary = "删除文章", description = "逻辑删除（deleted=1），作者本人删与管理员删同一落点；幂等")
+    @AdminOperation(module = "article", action = "删除文章", targetExpr = "#id")
     @DeleteMapping("/{id}")
     public Result<Void> delete(@Parameter(description = "文章 ID") @PathVariable("id") Long id) {
         adminArticleService.delete(id, SecurityUtil.getUserId());

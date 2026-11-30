@@ -5,6 +5,7 @@ import cn.dev33.satoken.annotation.SaCheckPermission;
 import com.im.admin.dto.req.AnnouncementQuery;
 import com.im.admin.dto.req.AnnouncementSaveRequest;
 import com.im.admin.dto.vo.AnnouncementVO;
+import com.im.admin.audit.AdminOperation;
 import com.im.admin.service.AnnouncementService;
 import com.im.common.api.PageResult;
 import com.im.common.api.Result;
@@ -67,6 +68,7 @@ public class AdminAnnouncementController {
             description = "publishNow=false 只存草稿；true 时同一个调用里落库为已发布并向全部在线连接广播一帧 "
                     + "notify(action=announce)。标题与正文都先过后台自己的敏感词库，"
                     + "否则「把敏感词写进公告」就成了绕过过滤器的正门")
+    @AdminOperation(module = "announce", action = "新建公告", targetExpr = "#request.title")
     @PostMapping
     public Result<AnnouncementVO> create(@RequestBody @Valid AnnouncementSaveRequest request) {
         AnnouncementVO vo = announcementService.save(request, SecurityUtil.getUserId());
@@ -75,6 +77,7 @@ public class AdminAnnouncementController {
 
     @Operation(summary = "编辑公告", description = "仅草稿可编辑：改一条已广播出去的正文，"
             + "等于让在线的人看旧文本、之后登录的人看新文本，两批人都会以为自己是「看到公告的那个人」")
+    @AdminOperation(module = "announce", action = "编辑草稿", targetExpr = "#id")
     @PutMapping("/{id}")
     public Result<AnnouncementVO> update(@Parameter(description = "公告 ID") @PathVariable("id") Long id,
                                          @RequestBody @Valid AnnouncementSaveRequest request) {
@@ -84,6 +87,7 @@ public class AdminAnnouncementController {
     @Operation(summary = "发布草稿",
             description = "草稿 → 已发布。先落库再广播：广播失败只记日志、状态仍是已发布，"
                     + "离线与之后登录的用户靠补拉拿到")
+    @AdminOperation(module = "announce", action = "发布公告", critical = true, targetExpr = "#id")
     @PostMapping("/{id}/publish")
     public Result<AnnouncementVO> publish(@Parameter(description = "公告 ID") @PathVariable("id") Long id) {
         return Result.ok(announcementService.publish(id, SecurityUtil.getUserId()), "已发布并广播");
@@ -91,6 +95,7 @@ public class AdminAnnouncementController {
 
     @Operation(summary = "撤回公告",
             description = "已发布 → 已撤回，之后的补拉不再返回它；<b>已经弹出去的那条通知收不回来</b>（已知边界）")
+    @AdminOperation(module = "announce", action = "撤回公告", critical = true, targetExpr = "#id")
     @PostMapping("/{id}/revoke")
     public Result<AnnouncementVO> revoke(@Parameter(description = "公告 ID") @PathVariable("id") Long id) {
         return Result.ok(announcementService.revoke(id, SecurityUtil.getUserId()),
@@ -99,6 +104,7 @@ public class AdminAnnouncementController {
 
     @Operation(summary = "删除草稿", description = "仅草稿可删。已发布与已撤回的行留下，"
             + "它们是「什么时候说过什么话」的台账")
+    @AdminOperation(module = "announce", action = "删除草稿", targetExpr = "#id")
     @DeleteMapping("/{id}")
     public Result<Void> delete(@Parameter(description = "公告 ID") @PathVariable("id") Long id) {
         announcementService.delete(id, SecurityUtil.getUserId());

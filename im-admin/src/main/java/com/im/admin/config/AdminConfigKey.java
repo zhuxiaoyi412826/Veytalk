@@ -74,8 +74,9 @@ public enum AdminConfigKey {
             null, null),
     ACCOUNT_DEVICE_LIMIT_WEB("account.device-limit-web", Group.ACCOUNT, Type.NUMBER,
             "浏览器端同时在线台数",
-            "数的不是标签页而是一个浏览器实例（同一 Chrome 开十个页签只算 1）。"
-                    + "默认 3 是为了让 Chrome / Edge / 另外的电脑能共存；调成 1 则第二个浏览器登录会顶掉第一个。",
+            "数的不是标签页而是一个浏览器实例（同一 Chrome 开十个页签只算 1，所以填 1 不会把自己顶下线）。"
+                    + "默认 1 = 换一个浏览器或换一台电脑登录，旧的那台就被顶下线；"
+                    + "想让 Chrome / Edge 共存再调大。",
             1L, 20L),
     ACCOUNT_DEVICE_LIMIT_PC("account.device-limit-pc", Group.ACCOUNT, Type.NUMBER,
             "桌面端（Electron）同时在线台数",

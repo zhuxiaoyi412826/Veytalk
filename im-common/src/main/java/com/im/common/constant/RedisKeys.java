@@ -173,6 +173,31 @@ public final class RedisKeys {
     }
 
     /**
+     * 手机开播（WHIP / MediaMTX）单流占用锁：im:live:pub:{roomId} -> path（{@code live/{roomId}_{streamKey}}）。
+     *
+     * <p>MediaMTX 推流鉴权放行前用 SETNX 抢这把锁，保证同一房间同时只有一个推流端（第二路直接拒），
+     * 抢不到就是「已有推流」。TTL 用心跳超时量级兜底：进程崩了没释放，锁也会自动过期，
+     * 不会把房间永久锁死。<b>零 DDL</b>：与心跳/门禁/PK 同构，只存 Redis。
+     */
+    public static final String LIVE_MEDIA_PUBLISHER = PREFIX + "live:pub:";
+
+    /**
+     * 手机开播当前推流者的 MediaMTX 路径：im:live:client:{roomId} -> path（{@code live/{roomId}_{streamKey}}）。
+     *
+     * <p>用途：主播主动结束时，后端拿这个 path 去 MediaMTX 列 {@code /v3/webrtcsessions/list} 找到对应会话再踢流。
+     * TTL 覆盖一场直播时长。
+     */
+    public static final String LIVE_MEDIA_CLIENT = PREFIX + "live:client:";
+
+    public static String liveMediaPublisher(Long roomId) {
+        return LIVE_MEDIA_PUBLISHER + roomId;
+    }
+
+    public static String liveMediaClient(Long roomId) {
+        return LIVE_MEDIA_CLIENT + roomId;
+    }
+
+    /**
      * 主播的弹幕禁言名单：im:live:mute:{anchorId} -> Hash（field=userId，value=禁言详情 JSON）。
      *
      * <p><b>按 anchorId 而不是 roomId 组织</b>：房间行是「一场直播」（每次开播新建一行），

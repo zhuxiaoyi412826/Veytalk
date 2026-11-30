@@ -6,6 +6,7 @@ import com.im.admin.dto.req.ReleaseQuery;
 import com.im.admin.dto.req.ReleaseSaveRequest;
 import com.im.admin.dto.vo.ReleaseVO;
 import com.im.admin.enums.ReleasePlatform;
+import com.im.admin.audit.AdminOperation;
 import com.im.admin.service.ClientReleaseService;
 import com.im.common.api.PageResult;
 import com.im.common.api.Result;
@@ -81,6 +82,7 @@ public class AdminReleaseController {
 
     @Operation(summary = "新建版本", description = "先经分片上传拿到 fileId 再登记；"
             + "enableNow=true 时同一事务内完成启用互斥（同平台原启用行自动停用）")
+    @AdminOperation(module = "release", action = "新建版本", targetExpr = "#request.version")
     @PostMapping
     public Result<ReleaseVO> create(@RequestBody @Valid ReleaseSaveRequest request) {
         ReleaseVO vo = clientReleaseService.create(request, SecurityUtil.getUserId());
@@ -89,6 +91,7 @@ public class AdminReleaseController {
 
     @Operation(summary = "编辑版本", description = "可改版本号/更新说明/换安装包；平台不可改"
             + "（改平台等于删旧建新）。启用中的行允许换包——发现坏包立刻换，不用先停用")
+    @AdminOperation(module = "release", action = "编辑版本", targetExpr = "#id")
     @PutMapping("/{id}")
     public Result<ReleaseVO> update(@Parameter(description = "版本 ID") @PathVariable("id") Long id,
                                     @RequestBody @Valid ReleaseSaveRequest request) {
@@ -97,6 +100,7 @@ public class AdminReleaseController {
 
     @Operation(summary = "启用版本", description = "同平台同时只有一个启用行：本行立起来之前，"
             + "原启用行在同一个事务里被自动停用，官网下载页不会出现空窗")
+    @AdminOperation(module = "release", action = "启用版本", critical = true, targetExpr = "#id")
     @PostMapping("/{id}/enable")
     public Result<ReleaseVO> enable(@Parameter(description = "版本 ID") @PathVariable("id") Long id) {
         return Result.ok(clientReleaseService.enable(id, SecurityUtil.getUserId()),
@@ -104,6 +108,7 @@ public class AdminReleaseController {
     }
 
     @Operation(summary = "停用版本", description = "官网该平台下载卡即刻消失，是「下线一个坏包」的止损动作")
+    @AdminOperation(module = "release", action = "停用版本", critical = true, targetExpr = "#id")
     @PostMapping("/{id}/disable")
     public Result<ReleaseVO> disable(@Parameter(description = "版本 ID") @PathVariable("id") Long id) {
         return Result.ok(clientReleaseService.disable(id, SecurityUtil.getUserId()), "已停用");
@@ -111,6 +116,7 @@ public class AdminReleaseController {
 
     @Operation(summary = "删除版本", description = "仅停用态可删；物理删行但不删存储字节"
             + "（同 MD5 对象可能被别的行秒传复用）")
+    @AdminOperation(module = "release", action = "删除版本", critical = true, targetExpr = "#id")
     @DeleteMapping("/{id}")
     public Result<Void> delete(@Parameter(description = "版本 ID") @PathVariable("id") Long id) {
         clientReleaseService.delete(id, SecurityUtil.getUserId());

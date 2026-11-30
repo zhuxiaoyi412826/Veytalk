@@ -200,11 +200,39 @@ export default defineConfig(({ mode, command }) => {
         ws: true,
         changeOrigin: true
       },
-      // 直播 HLS 流媒体：观众播放地址走同源 /hls（后端 play-base-url=/hls），dev server 代理到
-      // 本机 8088 的 live-media-server.js。播放地址因此永远跟随前端访问地址（https://IP:5173），
-      // DHCP 换 IP 无需改任何配置，且与页面同源、复用 dev server 的 https 证书，不触发 mixed content。
-      // 前缀用 /hls 而非 /live——/live 是前端路由（直播页），代理它会劫持页面导航。
-      // 连不上时报的也是连不上 8088，并且指向媒体服务而不是 ImApplication，不会误导人重启后端
+      // MediaMTX HLS 代理（手机开播 camera 房）：/hls/live/{roomId}_{streamKey}/...
+      // 直转 MediaMTX 8888，绕过 8088（8088 的静态文件服务没有这些文件）。
+      // rewrite 剥去 /hls 前缀：/hls/live/... → /live/...（MediaMTX 路径）。
+      // proxyRes 里重写 Location 和 Set-Cookie 的 /live/ → /hls/live/，保证
+      // cookieCheck 重定向和 session 均命中本代理。
+      '/hls/live': {
+        target: 'http://localhost:8888',
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/hls/, ''),
+        configure(proxy) {
+          proxy.on('proxyRes', (proxyRes) => {
+            if (proxyRes.headers.location && proxyRes.headers.location.startsWith('/live/')) {
+              proxyRes.headers.location = '/hls' + proxyRes.headers.location
+            }
+            if (proxyRes.headers['set-cookie']) {
+              proxyRes.headers['set-cookie'] = (
+                Array.isArray(proxyRes.headers['set-cookie']) ? proxyRes.headers['set-cookie'] : [proxyRes.headers['set-cookie']]
+              ).map((c) => c.replace(/Path=\/live(\/|;)/, 'Path=/hls/live$1'))
+            }
+          })
+          proxy.on('error', (err, _req, res) => {
+            if (!res || typeof res.writeHead !== 'function' || res.headersSent || res.writableEnded) return
+            res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' })
+            res.end(JSON.stringify({
+              code: 502,
+              message: `MediaMTX 未就绪：连不上 http://localhost:8888（${err.code || err.message}）。请确认 MediaMTX 已启动。`,
+              data: null, success: false, traceId: '', timestamp: Date.now()
+            }))
+          })
+        }
+      },
+      // 直播 HLS 流媒体（桌面 screen 模式静态文件）：观众播放地址走同源 /hls，dev server 代理到
+      // 本机 8088 的 live-media-server.js。播放地址因此永远跟随前端访问地址，DHCP 换 IP 无需改任何配置。
       '/hls': devProxy('http://localhost:8088', '请检查直播媒体服务 live-media-server.js 是否已启动')
     }
   },

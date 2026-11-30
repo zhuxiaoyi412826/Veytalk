@@ -624,7 +624,8 @@ im:
     # 每类设备同时允许几台，键为 DeviceType 码；表里没写到的类型按 default-device-limit
     device-limit:
       # 一个浏览器实例（同一 Chrome 的十个页签共用一个设备位，只算 1 台）
-      web: 3
+      # 1 = 换一个浏览器或换一台电脑就必须重新登录，旧的会被顶下线（用户明确要求的口径）
+      web: 1
       pc: 1
       android: 1
       ios: 1
@@ -998,6 +999,21 @@ im:
       retention-days: ${IM_LIVE_REPLAY_RETENTION_DAYS:1}
       # 上报时长的上限（小时）：分片数与时长都由推流端上报，服务端无中立数据源可校对，只能夹量级
       max-duration-hours: 12
+    # ↓ 手机开播（方案 B：WHIP / WebRTC，媒体服务器为 MediaMTX）。控制面依旧不碰媒体字节：App 把 WebRTC
+    #   推到 MediaMTX 的 /live/{roomId}_{streamKey}/whip（信令 8889、媒体 8189/udp），MediaMTX 转封装成 HLS
+    #   （8888），观众端仍走既有签名 HLS。★ 本块只配后端；mediamtx.yml（8889/8189udp/8888/candidate、
+    #   authHTTPAddress 指向本机 /api/live/mtx/auth）与 Nginx 反代由运维按对接文档完成，两边 secret / play-prefix / 路径逐字对齐。
+    # 手机开播总开关：关掉则 start 不对 camera 房下发 whipUrl（App 提示「后端未下发推流地址」）
+    mtx-enabled: ${IM_LIVE_MTX_ENABLED:true}
+    # WHIP 信令基址（含 MediaMTX path 前缀段）：拼成 {base}/{roomId}_{streamKey}/whip。留空不下发 whipUrl
+    mtx-whip-base: ${IM_LIVE_MTX_WHIP_BASE:http://10.84.51.197:8889/live}
+    # MediaMTX 管理 API 基址（仅内网、能踢流，绝不能暴露公网）：关播时列 webrtcsessions 再 DELETE。留空不踢流
+    mtx-api-base: ${IM_LIVE_MTX_API_BASE:http://127.0.0.1:9997}
+    # MediaMTX 鉴权接口校验密钥：拼在 authHTTPAddress 的 ?secret= 上，与 mediamtx.yml 逐字一致。留空=不校验（本机自测）
+    mtx-hook-secret: ${IM_LIVE_MTX_HOOK_SECRET:415eee97229514d30b69902dc7bf20619f3557a605f29af1}
+    # 手机开播播放地址相对前缀：签的是 {mtx-play-prefix}{roomId}_{streamKey}/index.m3u8，★ 必须与 Nginx 反代到
+    # MediaMTX HLS(8888) 的 location 前缀、以及 mtx-whip-base 末段逐字一致，否则观众 404
+    mtx-play-prefix: ${IM_LIVE_MTX_PLAY_PREFIX:live/}
 
   # --------------------------------------------------------------------------
   # 日志落地：目录、保留天数、体积护栏与慢 SQL 阈值

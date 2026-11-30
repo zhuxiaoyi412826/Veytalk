@@ -58,6 +58,10 @@ public class SaTokenConfigure implements WebMvcConfigurer {
             // 群机器人 Webhook：外部系统无登录态回调，凭 URL 里的 token 认证（能力 URL 模式），
             // 安全性靠 token 不可猜 + 按 IP 的 @RateLimit + 机器人启用状态三重门控
             "/api/robot/webhook/**",
+            // 手机开播（WHIP / MediaMTX）的推流鉴权回调：MediaMTX 机器对机器匿名 POST，本就没有主播登录态，
+            // 与群机器人 webhook 同构——安全不靠登录态而靠本机 127.0.0.1 回环 + 回调 URL 上的 secret（见 LiveMediaAuthService），
+            // 运维侧再叠一层「仅 MediaMTX 内网可达」。这对路径必须整体放行，否则 MediaMTX 鉴权全被 401、推流建不起来
+            "/api/live/mtx/**",
             // 法定文本公示：只读的两条，逐路径列出（详见类注释），写的那两条留在拦截器里面
             "/api/agreement/list",
             "/api/agreement/view/**",

@@ -13,6 +13,28 @@ docker compose build im-server && docker compose up -d im-server
 docker compose restart im-server   
 docker compose restart nginx
 
+netsh advfirewall firewall add rule name="MediaMTX WHIP 8889" dir=in action=allow protocol=TCP localport=8889
+netsh advfirewall firewall add rule name="MediaMTX HLS 8888" dir=in action=allow protocol=TCP localport=8888
+netsh advfirewall firewall add rule name="MediaMTX WebRTC UDP 8189" dir=in action=allow protocol=UDP localport=8189
+mediamtx
+# 启动（走计划任务，后台运行，推荐）
+schtasks /run /tn MediaMTX
+
+# 关闭（计划任务 /end 有时不杀子进程，稳妥用 Stop-Process）
+schtasks /end /tn MediaMTX
+Stop-Process -Name mediamtx -Force -ErrorAction SilentlyContinue
+
+# 重启（先停后起）
+Stop-Process -Name mediamtx -Force -ErrorAction SilentlyContinue
+Start-Sleep -Seconds 2
+schtasks /run /tn MediaMTX
+
+# 查状态
+schtasks /query /tn MediaMTX /fo LIST
+Get-Process mediamtx -ErrorAction SilentlyContinue | Select-Object Name,Id
+
+cd D:\software\Githup\mediamtx_v1.21.4_windows_amd64  前端启动
+.\mediamtx.exe .\mediamtx.yml
 
 electron 打包桌面端 安装版和非安装版
 cd d:\daima\Lianshi\spring-boot-duomokuia\im-ui

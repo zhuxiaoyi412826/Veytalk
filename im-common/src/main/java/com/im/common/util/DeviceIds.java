@@ -41,6 +41,16 @@ public final class DeviceIds {
     /** 设备名的列宽，客户端上送的 {@code X-Device-Name} 按此截断 */
     public static final int MAX_NAME_LENGTH = 50;
 
+    /**
+     * User-Agent 的列宽（{@code im_user_device} 与 {@code im_login_log} 都是 VARCHAR(255)）。
+     *
+     * <p>★ 不能复用 {@link #MAX_NAME_LENGTH}：UA 里真正有用的 {@code Edg/} / {@code Chrome/} 标记
+     * 普遍出现在第 85 个字符之后，截到 50 就只剩「Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWeb」，
+     * {@code DeviceServiceImpl.uaHint} 只能认出操作系统——两台电脑都被叫作「Windows」，
+     * 顶号通知就分不出是谁了（本轮实测踩到）。
+     */
+    public static final int MAX_UA_LENGTH = 255;
+
     private DeviceIds() {
     }
 
@@ -127,11 +137,24 @@ public final class DeviceIds {
     /**
      * 清洗设备名称：去控制字符、压掉多余空白、按列宽截断。
      *
-     * <p>这个值会原样出现在被踢端的提示文案里（「你的账号在 <b>xxx</b> 登录」），
-     * 是一个完全由客户端决定的字符串，所以既要防注入到日志（换行伪造日志行），
-     * 也要防一句超长文案把弹窗撑破。
+     * <p>这个值会原样出现在被踢端的提示详情与「登录设备」列表里，是一个完全由客户端决定的字符串，
+     * 所以既要防注入到日志（换行伪造日志行），也要防一句超长文案把弹窗撑破。
      */
     public static String sanitizeName(String raw) {
+        return sanitize(raw, MAX_NAME_LENGTH);
+    }
+
+    /**
+     * 清洗 User-Agent：与 {@link #sanitizeName} 同一套控制字符处理，但按 UA 列宽截断。
+     *
+     * <p>单独开一个方法就是为了把「截到 50 会砍掉浏览器标记」这件事写在一处：
+     * 两个上限看着像同一类字段，实际差着一截关键信息。
+     */
+    public static String sanitizeUserAgent(String raw) {
+        return sanitize(raw, MAX_UA_LENGTH);
+    }
+
+    private static String sanitize(String raw, int max) {
         if (raw == null) {
             return null;
         }
@@ -140,7 +163,7 @@ public final class DeviceIds {
         if (cleaned.isEmpty()) {
             return null;
         }
-        return cleaned.length() > MAX_NAME_LENGTH ? cleaned.substring(0, MAX_NAME_LENGTH) : cleaned;
+        return cleaned.length() > max ? cleaned.substring(0, max) : cleaned;
     }
 
     private static String sanitizeInstance(String raw) {

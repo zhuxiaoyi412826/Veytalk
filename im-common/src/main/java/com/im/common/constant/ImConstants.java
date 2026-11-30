@@ -330,6 +330,20 @@ public final class ImConstants {
     public static final String PERM_SYSTEM_TAG_MANAGE = "system:tag:manage";
 
     /**
+     * 后台操作审计（V1.0.12，权限点 135）：审计日志的检索、详情与哈希链验真。
+     *
+     * <p>单点即可：审计页只有读端点（page / detail / verify），不存在需要再拆的写动作——
+     * 审计表本身无任何更新/删除入口，「谁能删审计」这个题被设计消灭了。
+     * 也不并入伞权限 {@code system:manage}：Sa-Token 字符串精确匹配，伞权限通配不到本点；
+     * 且审计是对管理员本人的追责面，默认只绑 admin 角色（绑定 6035），moderator/operator 想看得单独配。
+     *
+     * <p>种子在 {@code sql/versions/V1.0.12__admin_operation_audit.sql}（全新库走 {@code sql/im_data.sql}），
+     * <b>跑完必须点名 DEL {@code im:auth:perm:*} 与 {@code im:auth:role:*}</b>（禁 FLUSHDB），
+     * 否则菜单最长 30 分钟不显示，页面表现与「脚本没跑」一模一样。
+     */
+    public static final String PERM_SYSTEM_AUDIT = "system:audit";
+
+    /**
      * 三级缓存 key 前缀：拼业务主键，如 {@code user:brief:123}。
      *
      * <p>读方（UserQuerySpiImpl / GroupSpiImpl）与失效方（UserServiceImpl /

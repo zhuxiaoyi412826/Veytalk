@@ -611,7 +611,7 @@ cd ..\electron; npm install; npm run build
 
 > ℹ️ **同一个账号开两个浏览器标签页不会互相顶下线**：它们共用 localStorage 里的同一个实例 ID，
 > 属于同一个设备位（`web:<uid>`），只算 1 台。真正的顶号从 1.0.9 起回归，但条件是
-> 「同端台数超过 `im.account.device-limit.web`（默认 3）」，届时按登录时间从旧到新淘汰，
+> 「同端台数超过 `im.account.device-limit.web`（默认 1，即只允许一个浏览器实例）」，届时按登录时间从旧到新淘汰，
 > 被踢的一方会收到 WS `kickout` 报文并看到「设备 / IP / 时间」，不是莫名的「登录失效」。
 > 想同时挂 alice 和 bob，请用**两个不同的浏览器**或一个正常窗口 + 一个隐身窗口
 > （隐身窗是另一份 localStorage，因此算另一个设备位）。

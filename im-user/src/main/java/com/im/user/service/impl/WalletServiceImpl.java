@@ -35,6 +35,11 @@ import java.util.List;
  *
  * <p>{@code balanceAfter} 采用「UPDATE 生效后同事务内回读一次」的取法：本事务能读到自己刚写入的值，
  * 简单可靠，代价是多一次单行主键查询，可接受。
+ *
+ * <p>冻结总闸（V1.0.11）：{@link #credit}/{@link #deduct}/{@link #debit} 入口先查
+ * {@code im_user_wallet.frozen}，冻住即抛 {@code WALLET_FROZEN}（13015）。拦截放在动钱的
+ * service 而不是各自的 controller：后台 adjust、送礼扣款、红包退款回流等路径全从这三个
+ * 方法穿过，一处拦截即处处拦截；后台解冻前谁都不能动账（风控优先的取舍，见方案决策 5）。
  */
 @Slf4j
 @Service
@@ -90,6 +95,7 @@ public class WalletServiceImpl implements WalletService {
     public void credit(Long userId, long amount, String type, Long refId, String remark) {
         BusinessException.throwIf(userId == null, ResultCode.BAD_REQUEST, "userId 不能为空");
         BusinessException.throwIf(amount <= 0, ResultCode.BAD_REQUEST, "入账额必须为正数");
+        checkFrozen(userId);
         walletMapper.insertIfAbsent(userId);
         // 充值单独走 recharge 以累计 total_recharged；其余入账类型（签到赠送、后台调整等）只加余额
         if (ImConstants.WALLET_TX_RECHARGE.equals(type)) {
@@ -105,6 +111,7 @@ public class WalletServiceImpl implements WalletService {
     public void deduct(Long userId, long amount, String type, Long refId, String remark) {
         BusinessException.throwIf(userId == null, ResultCode.BAD_REQUEST, "userId 不能为空");
         BusinessException.throwIf(amount <= 0, ResultCode.BAD_REQUEST, "扣款额必须为正数");
+        checkFrozen(userId);
         walletMapper.insertIfAbsent(userId);
         int rows = walletMapper.deduct(userId, amount);
         BusinessException.throwIf(rows == 0, ResultCode.WALLET_BALANCE_NOT_ENOUGH);
@@ -116,6 +123,7 @@ public class WalletServiceImpl implements WalletService {
     public void debit(Long userId, long amount, String type, Long refId, String remark) {
         BusinessException.throwIf(userId == null, ResultCode.BAD_REQUEST, "userId 不能为空");
         BusinessException.throwIf(amount <= 0, ResultCode.BAD_REQUEST, "转出额必须为正数");
+        checkFrozen(userId);
         walletMapper.insertIfAbsent(userId);
         int rows = walletMapper.debitBalance(userId, amount);
         BusinessException.throwIf(rows == 0, ResultCode.WALLET_BALANCE_NOT_ENOUGH);
@@ -129,6 +137,8 @@ public class WalletServiceImpl implements WalletService {
         BusinessException.throwIf(
                 amount < wallet.getRechargeMin() || amount > wallet.getRechargeMax(),
                 ResultCode.RECHARGE_AMOUNT_INVALID);
+        // 早拒：冻住的账户不该先走支付通道再被 credit 拦下（真实回调场景会留下「收了钱没入账」的对账尾巴）
+        checkFrozen(userId);
         PaymentSpi payment = paymentSpiProvider.getIfAvailable();
         BusinessException.throwUnless(payment != null && payment.available(), ResultCode.PAYMENT_UNAVAILABLE);
         // 支付通道只负责收款/授权并返回应到账额，入账与流水统一交给钱包侧，避免真实回调与业务侧重复加钱
@@ -174,6 +184,12 @@ public class WalletServiceImpl implements WalletService {
             return null;
         }
         return toBrief(gift);
+    }
+
+    /** 冻结判据（V1.0.11）：单行主键读，低频金流入口可接受；行不存在视作未冻结（后续惰性建行）。 */
+    private void checkFrozen(Long userId) {
+        BusinessException.throwIf(Integer.valueOf(1).equals(walletMapper.selectFrozen(userId)),
+                ResultCode.WALLET_FROZEN);
     }
 
     /** 余额 UPDATE 生效后同事务回读一次，写一条带余额快照的账本流水。amount 有符号（支出为负）。 */

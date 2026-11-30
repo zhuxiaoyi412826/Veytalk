@@ -29,6 +29,11 @@ public class AdminUserDTO implements Serializable {
     @Serial
     private static final long serialVersionUID = 1L;
 
+    /** 违规标记位：昵称违规，已被重置为随机用户名 */
+    public static final int VIOLATION_NICKNAME = 1;
+    /** 违规标记位：头像违规，已被清除 */
+    public static final int VIOLATION_AVATAR = 2;
+
     /** 用户 ID */
     private Long userId;
 
@@ -67,4 +72,18 @@ public class AdminUserDTO implements Serializable {
 
     /** 是否超级管理员：后台据此拒绝「封掉同行」这类自伤操作 */
     private Boolean admin;
+
+    /**
+     * 违规标记位（bit0=1 昵称违规已重置、bit1=2 头像违规已清除，0 无标记）。
+     *
+     * <p>位标记而不是枚举：用户只重设昵称时清 bit0、头像的 bit1 保留，
+     * 两件事各自解除互不牵连（见 {@code im_user.violation_type} 列注释）。
+     */
+    private Integer violationType;
+
+    /** 违规标记事由（管理员填写，随 notify 帧送达用户本人）；无标记时为空 */
+    private String violationReason;
+
+    /** 最近一次违规标记时间；展示口径以 {@link #violationType} 为准 */
+    private LocalDateTime violationTime;
 }

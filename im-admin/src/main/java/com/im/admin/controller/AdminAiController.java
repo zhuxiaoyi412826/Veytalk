@@ -2,6 +2,7 @@ package com.im.admin.controller;
 
 import cn.dev33.satoken.annotation.SaCheckLogin;
 import cn.dev33.satoken.annotation.SaCheckPermission;
+import com.im.admin.audit.AdminOperation;
 import com.im.admin.service.AdminAiService;
 import com.im.common.api.PageResult;
 import com.im.common.api.Result;
@@ -70,6 +71,7 @@ public class AdminAiController {
     @Operation(summary = "封禁 AI 功能",
             description = "只停这个账号调用付费模型的能力，不影响登录与聊天；即时生效。"
                     + "幂等：已封禁再调只更新原因。reason 会展示给被封者（文案见 10008）")
+    @AdminOperation(module = "ai", action = "封禁 AI", critical = true, targetExpr = "#userId")
     @PostMapping("/{userId}/ban")
     public Result<Void> ban(@Parameter(description = "用户 ID") @PathVariable("userId") Long userId,
                             @Parameter(description = "封禁原因，留空用默认文案")
@@ -80,6 +82,7 @@ public class AdminAiController {
 
     @Operation(summary = "解除 AI 封禁",
             description = "即时恢复调用；幂等：没封过直接返回成功")
+    @AdminOperation(module = "ai", action = "解除 AI 封禁", critical = true, targetExpr = "#userId")
     @PostMapping("/{userId}/unban")
     public Result<Void> unban(@Parameter(description = "用户 ID") @PathVariable("userId") Long userId) {
         adminAiService.unban(userId);

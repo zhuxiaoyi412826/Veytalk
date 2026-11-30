@@ -99,17 +99,18 @@ public final class SecurityUtil {
     }
 
     /**
-     * 取当前请求的 User-Agent（截到 {@value DeviceIds#MAX_NAME_LENGTH} 内）。
+     * 取当前请求的 User-Agent（截到 {@value DeviceIds#MAX_UA_LENGTH} 内）。
      *
-     * <p>与下线留痕、异常登录提示同用一份截断口径：它是完全由客户端决定的字符串，
-     * 不截断就会撞列宽报错，也会在提示里塞进一句几 KB 的垃圾。
+     * <p>它只用于「把一台机器认出来」（兜底推设备名）与登录留痕，不参与任何判定；
+     * 不截断就会撞列宽报错，也会在提示里塞进一句几 KB 的垃圾。★ 不能用
+     * {@link DeviceIds#MAX_NAME_LENGTH} 截：浏览器标记在 50 字符之后，会被砍没。
      */
     public static String getUserAgent() {
         HttpServletRequest request = getRequest();
         if (request == null) {
             return null;
         }
-        return DeviceIds.sanitizeName(request.getHeader("User-Agent"));
+        return DeviceIds.sanitizeUserAgent(request.getHeader("User-Agent"));
     }
 
     /**

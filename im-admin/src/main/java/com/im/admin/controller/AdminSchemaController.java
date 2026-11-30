@@ -6,6 +6,7 @@ import com.im.admin.dto.vo.SchemaLogVO;
 import com.im.admin.dto.vo.SchemaOverviewVO;
 import com.im.admin.dto.vo.SchemaScriptVO;
 import com.im.admin.dto.vo.SchemaVersionVO;
+import com.im.admin.audit.AdminOperation;
 import com.im.admin.service.SchemaMigrationService;
 import com.im.common.api.Result;
 import com.im.common.constant.ImConstants;
@@ -72,6 +73,7 @@ public class AdminSchemaController {
     @Operation(summary = "应用版本",
             description = "逐条执行 V<版本>__*.sql；须按版本号升序、半途失败记 FAILED 台账并要求人工修补后重放；"
                     + "DDL 不可回卷，执行前先备份是页面前置确认弹框的职责")
+    @AdminOperation(module = "schema", action = "应用版本", critical = true, targetExpr = "#version")
     @PostMapping("/apply")
     public Result<SchemaVersionVO> apply(@Parameter(description = "版本号，如 1.0.6") @RequestParam("version") String version) {
         return Result.ok(schemaMigrationService.apply(version.trim(), SecurityUtil.getUserId()),
@@ -81,6 +83,7 @@ public class AdminSchemaController {
     @Operation(summary = "一键回滚",
             description = "执行该版本的 U 脚本；仅允许回滚最近一次已应用版本（LIFO），基线行无 U 脚本不可回滚；"
                     + "结构可还原、数据不可恢复，执行前先备份")
+    @AdminOperation(module = "schema", action = "回滚版本", critical = true, targetExpr = "#version")
     @PostMapping("/rollback")
     public Result<SchemaVersionVO> rollback(@Parameter(description = "版本号") @RequestParam("version") String version) {
         return Result.ok(schemaMigrationService.rollback(version.trim(), SecurityUtil.getUserId()),

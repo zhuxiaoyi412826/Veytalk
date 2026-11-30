@@ -1,6 +1,7 @@
 package com.im.admin.controller;
 
 import cn.dev33.satoken.annotation.SaCheckLogin;
+import com.im.admin.audit.AdminOperation;
 import com.im.admin.service.AdminWorkService;
 import com.im.admin.service.WorkAuthGuard;
 import com.im.common.api.Result;
@@ -57,6 +58,7 @@ public class AdminWorkCategoryController {
 
     @Operation(summary = "新增分类",
             description = "name 必填（<b>同板块</b>未删除行内不允许同名）；sort 为空则排到最后；新分类默认启用。板块由 URL 决定，不可指定")
+    @AdminOperation(module = "work", action = "新增分类", targetExpr = "#type + ':' + #name")
     @PostMapping
     public Result<AdminWorkCategoryDTO> create(@Parameter(description = "板块：image / music / novel") @PathVariable("type") String type,
                                               @Parameter(description = "分类名称") @RequestParam("name") String name,
@@ -67,6 +69,7 @@ public class AdminWorkCategoryController {
 
     @Operation(summary = "修改分类",
             description = "改名 / 调序 / 启停；参数不传表示该项不改。<b>不允许改板块归属</b>，且会校验该分类确实属于 URL 声明的板块")
+    @AdminOperation(module = "work", action = "修改分类", targetExpr = "#type + ':' + #id")
     @PutMapping("/{id}")
     public Result<AdminWorkCategoryDTO> update(@Parameter(description = "板块：image / music / novel") @PathVariable("type") String type,
                                                @Parameter(description = "分类 ID") @PathVariable("id") Long id,
@@ -79,6 +82,7 @@ public class AdminWorkCategoryController {
 
     @Operation(summary = "删除分类",
             description = "逻辑删除：仅从该板块字典隐身，<b>不动任何已发布作品的 category 文本</b>；幂等")
+    @AdminOperation(module = "work", action = "删除分类", targetExpr = "#type + ':' + #id")
     @DeleteMapping("/{id}")
     public Result<Void> delete(@Parameter(description = "板块：image / music / novel") @PathVariable("type") String type,
                                @Parameter(description = "分类 ID") @PathVariable("id") Long id) {

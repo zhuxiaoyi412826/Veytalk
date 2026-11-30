@@ -1,4 +1,6 @@
 import http from './request'
+import axios from 'axios'
+import { getToken, getTokenName } from '@/utils/token'
 
 /**
  * 管理后台的接口封装：看板、用户管理、举报工单、角色分配，以及三期的
@@ -103,6 +105,12 @@ import http from './request'
  *  与 /api/report/config 同一做法）：同一份枚举开两个端点，两份就会开始漂移。
  *  跑完 V1.0.7 必须清一次 im:auth:perm:*，否则已登录的 admin 三屏全是 1003。
  *
+ * 1.0.10 用户详情弹窗（零 DDL 之外的 im_user 三列由 V1.0.10 提供，但<b>不加权限点</b>所以不必清 Redis）：
+ *  - /api/admin/user/{id}/login-records  GET，limit 可选（服务端夹 50）
+ *  - /api/admin/user/{id}/profile        PUT，body { account, phone, avatar }，null 字段不改、空串=解绑/清除
+ *  - /api/admin/user/{id}/violation      POST，body { scope, reason }：昵称重置随机用户名/头像清除+推 notify 帧
+ *  积分继续走 wallet adjust（system:wallet），没有因为详情弹窗顺手能调就把两道门合一道。
+ *
  * disable 的 reason 用 params 而不是 data 传：后端没写 @RequestBody，
  * 发一个 JSON body 过去它会当成「reason 为空」而打回「请填写禁用事由」，
  * 而前端看到的是一句看不出问题的 400 提示。
@@ -134,6 +142,37 @@ export function disableUser(userId, reason, minutes) {
 
 export function enableUser(userId) {
   return http.post(`/admin/user/${userId}/enable`)
+}
+
+/* ==================== 用户详情弹窗与违规处置（1.0.10，仍挂 system:user:manage） ====================
+ *
+ * 三个端点都复用既有的「管人」权限点，没另开 RBAC 权限位（也就不需要清 im:auth:* 缓存）。
+ * 登录记录只到 IP 不到城市（服务端没有归属地库，后端不会编城市名）。
+ * 代改资料与违规标记的入参都是 <b>@RequestBody JSON</b>（与 disableUser 的 @RequestParam 相反），
+ * 所以这里用第二个参数传 body 而不是 params。积分调整不在本组——它继续走上面的
+ * adjustWalletBalance（system:wallet），管钱与管人刻意拆开做风险隔离。
+ */
+
+/** 历史登录记录：时间倒序，limit 默认 20、服务端夹到 50；返回行含 event/eventDesc/deviceType/deviceTypeDesc/deviceName/ip/detail/createTime */
+export function fetchUserLoginRecords(userId, limit) {
+  return http.get(`/admin/user/${userId}/login-records`, { params: { limit } })
+}
+
+/**
+ * 代改用户资料（账号/手机号/头像）：<b>不传的字段保持 null 即不改动</b>；
+ * 空串对手机号=解绑、头像=清除。不含昵称（昵称只走违规标记链路，代填等于绕过敏感词校验）。
+ * 返回处置后的最新档案，调用方就地刷新详情，不必再拉一次。
+ */
+export function updateUserProfile(userId, { account, phone, avatar } = {}) {
+  return http.put(`/admin/user/${userId}/profile`, { account, phone, avatar })
+}
+
+/**
+ * 违规标记：昵称重置为随机用户名（1）/ 头像清除（2）/ 两者（3），事由随 notify 帧送达本人。
+ * 解除由用户本人重设资料触发，后台没有撤销标记的端点（能一键恢复违规原文的话「不保留」就白说了）。
+ */
+export function markUserViolation(userId, scope, reason) {
+  return http.post(`/admin/user/${userId}/violation`, { scope, reason })
 }
 
 export function fetchReportPage(params) {
@@ -585,6 +624,48 @@ export function setGiftStatus(giftId, onShelf) {
 /** 送礼流水（只读账本）：每行带双方昵称与房间标题，房间已清理则标题为 null */
 export function fetchGiftRecordPage(params) {
   return http.get('/admin/wallet/gift-record/page', { params })
+}
+
+/* ==================== 资金运营台（V1.0.11，沿用权限点 system:wallet） ==================== */
+
+/**
+ * 批量调整余额：userIds 是逗号分隔串（后端去重、单批上限 200）。
+ *
+ * 每人一个独立事务，失败不整批回滚——响应 AdminBatchAdjustResultDTO 里
+ * successCount / failureCount / failures（"userId: 原因"），前端把失败行摊开给人看。
+ */
+export function adminWalletBatchAdjust(userIds, delta, reason) {
+  return http.post('/admin/wallet/batch-adjust', null, { params: { userIds, delta, reason } })
+}
+
+/** 冻结/解冻钱包总闸：on=true 冻结后充值、送礼、转账、后台调账全被 13015 拦下；reason 必填 */
+export function adminWalletSetFrozen(userId, on, reason) {
+  return http.post(`/admin/wallet/${userId}/frozen`, null, { params: { on, reason } })
+}
+
+/** 流水异常标记：status 0撤销 / 1疑似异常 / 2已核实（非撤销时 reason 必填），upsert 到 im_wallet_tx_flag */
+export function adminWalletTxFlag(txId, status, reason) {
+  return http.post(`/admin/wallet/tx/${txId}/flag`, null, { params: { status, reason } })
+}
+
+/**
+ * CSV 导出账本流水：走裸 axios 拿原始响应——拦截器会把 blob 拆包，而这里需要
+ * 两样拦截器给不了的东西：响应头 X-Export-Truncated（撞 5 万行上限的截断告知），
+ * 以及「HTTP 200 + JSON 错误体」的识别（后端业务失败同样回 200，responseType=blob
+ * 时 axios 不拆 JSON，不判就会把错误 JSON 存成 .csv 文件）。上限内浏览器侧内存可接受。
+ */
+export async function adminWalletTxExport(params) {
+  const resp = await axios.get('/api/admin/wallet/tx/export', {
+    params,
+    responseType: 'blob',
+    timeout: 120000,
+    headers: { [getTokenName()]: getToken() }
+  })
+  const blob = resp.data
+  if (blob && typeof blob.type === 'string' && blob.type.includes('application/json')) {
+    throw new Error('导出失败：服务端返回了错误信息')
+  }
+  return { blob, truncated: resp.headers['x-export-truncated'] === '1' }
 }
 
 /* ==================== AI 面试记录（四期第五批，权限点 system:interview） ==================== */
@@ -1042,4 +1123,25 @@ export function onlineMomentComment(id) {
 /** 删除评论：连带删它下面的全部回复，评论数按本次真正删掉的行数回退 */
 export function deleteMomentComment(id) {
   return http.delete(`/admin/moment/comment/${id}`)
+}
+
+/* ==================== 操作审计（V1.0.12，权限点 135 system:audit） ==================
+ *
+ * 后端只有读与验链，没有任何删除/修改端点；id 是雪花，按字符串流转（同其余模块）。
+ * verify 用 POST 而不是 GET：重算整条链是 O(n) 哈希计算，不能让浏览器预取/探活误触。
+ */
+
+/** 审计翻页：入参 adminId / module / action / result / startTime / endTime / keyword / current / size */
+export function fetchAdminAuditPage(params) {
+  return http.get('/admin/audit/page', { params })
+}
+
+/** 审计详情：单行全字段（含 prevHash / rowHash 原文）；不存在回 1004 */
+export function fetchAdminAuditDetail(id) {
+  return http.get(`/admin/audit/detail/${id}`)
+}
+
+/** 哈希链验真：返回 AuditVerifyVO（ok / total / checked / brokenSeq / brokenType / message） */
+export function verifyAdminAuditChain() {
+  return http.post('/admin/audit/verify')
 }

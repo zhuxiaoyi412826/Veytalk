@@ -37,6 +37,17 @@ public class LiveUrlSigner {
         return sign(roomId + "/" + streamKey + "/" + PLAYLIST);
     }
 
+    /**
+     * 手机开播（WHIP / MediaMTX）的播放地址（带签名）：MediaMTX 把 WHIP 推流转封装成 HLS，其路径名与推流
+     * 路径一致，为 {@code {prefix}{roomId}_{streamKey}}，清单固定是 {@code index.m3u8}，即
+     * {@code live/{roomId}_{streamKey}/index.m3u8}。{@code prefix} 取自配置，必须与 Nginx 反代到 MediaMTX
+     * HLS（8888）的 location 前缀、以及 {@code mtx-whip-base} 末段逐字一致（签名按 path 算，前缀对不上全线 403）。
+     */
+    public String mtxPlayUrl(Long roomId, String streamKey, String prefix) {
+        String head = prefix == null ? "" : prefix;
+        return sign(head + roomId + "_" + streamKey + "/" + PLAYLIST);
+    }
+
     /** 本场的回放地址（带签名），{@code {playBaseUrl}/{roomId}/replay/index.m3u8?expire=&sign=} */
     public String replayUrl(Long roomId) {
         return sign(roomId + REPLAY_SUFFIX);

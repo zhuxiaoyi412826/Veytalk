@@ -6,9 +6,14 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.im.common.api.PageResult;
 import com.im.common.api.ResultCode;
 import com.im.common.constant.ImConstants;
+import com.im.common.cache.ThreeLevelCache;
+import com.im.common.domain.AdminLoginRecordDTO;
 import com.im.common.domain.AdminUserDTO;
+import com.im.common.domain.AdminUserEditDTO;
 import com.im.common.domain.AdminUserQueryDTO;
 import com.im.common.domain.AdminRoleDTO;
+import com.im.common.domain.WsPacket;
+import com.im.common.enums.WsMessageType;
 import com.im.common.exception.BusinessException;
 import com.im.common.spi.AdminUserSpi;
 import com.im.common.spi.OnlineStatusSpi;
@@ -24,6 +29,7 @@ import com.im.user.mapper.UserMapper;
 import com.im.user.mapper.UserRoleMapper;
 import com.im.user.mapper.UserWalletMapper;
 import com.im.user.service.AuthService;
+import com.im.user.service.DeviceService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
@@ -35,10 +41,13 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -105,6 +114,17 @@ public class AdminUserSpiImpl implements AdminUserSpi {
     private final PermissionProvider permissionProvider;
     /** 禁用要顺带踢掉长连接；im-websocket 未装配时禁用本身仍然生效（下次登录自然进不去） */
     private final ObjectProvider<PushSpi> pushSpiProvider;
+    /** 代改资料要失效用户简报缓存（{@code im:user:brief:*}），与 {@code UserServiceImpl} 同口径 */
+    private final ThreeLevelCache cache;
+    /** 「历史登录」弹窗复用用户侧的登录记录查询（同源、同事件/设备文案口径） */
+    private final DeviceService deviceService;
+
+    /** 登录记录上限，与用户侧 {@code /api/device/records} 同口径；调用方传的 limit 不可信 */
+    private static final int LOGIN_RECORD_MAX = 50;
+    /** 账号格式：与注册同款（字母开头 4-32 位字母数字下划线） */
+    private static final Pattern ACCOUNT_PATTERN = Pattern.compile("^[A-Za-z][A-Za-z0-9_]{3,31}$");
+    /** 手机号格式：与注册同款（空串解绑由调用前判分支处理，不走此正则） */
+    private static final Pattern PHONE_PATTERN = Pattern.compile("^1[3-9]\\d{9}$");
 
     @Override
     public PageResult<AdminUserDTO> pageUsers(AdminUserQueryDTO query) {
@@ -279,6 +299,165 @@ public class AdminUserSpiImpl implements AdminUserSpi {
         return text.toString();
     }
 
+    /* ==================== 登录历史 / 代改资料 / 违规标记（1.0.10） ==================== */
+
+    @Override
+    public List<AdminLoginRecordDTO> listLoginRecords(Long userId, int limit) {
+        if (userId == null) {
+            return List.of();
+        }
+        // 在本类再夹一次上限：前端弹窗传的 limit 不可信，与用户侧登录记录同源同口径
+        int size = Math.min(LOGIN_RECORD_MAX, Math.max(1, limit));
+        return deviceService.listRecords(userId, size).stream()
+                .map(row -> AdminLoginRecordDTO.builder()
+                        .id(row.getId())
+                        .event(row.getEvent())
+                        .eventDesc(row.getEventDesc())
+                        .deviceType(row.getDeviceType())
+                        .deviceTypeDesc(row.getDeviceTypeDesc())
+                        .deviceName(row.getDeviceName())
+                        .ip(row.getIp())
+                        .detail(row.getDetail())
+                        .createTime(row.getCreateTime())
+                        .build())
+                .toList();
+    }
+
+    @Override
+    public AdminUserDTO updateProfileByAdmin(Long userId, AdminUserEditDTO edit, Long operatorId) {
+        BusinessException.throwIf(userId == null, ResultCode.BAD_REQUEST, "缺少用户 ID");
+        if (edit == null) {
+            return detail(userId);
+        }
+        User user = userMapper.selectById(userId);
+        if (user == null) {
+            return null;
+        }
+        var update = Wrappers.<User>lambdaUpdate().eq(User::getId, userId);
+        boolean changed = false;
+
+        // 账号：null 不改；改则同注册口径校验格式且全局唯一（排除自己），否则等于把撞名的号塞进去
+        if (edit.getAccount() != null) {
+            String account = edit.getAccount().trim();
+            BusinessException.throwUnless(ACCOUNT_PATTERN.matcher(account).matches(), ResultCode.BAD_REQUEST,
+                    "账号需以字母开头，由 4-32 位字母、数字或下划线组成");
+            BusinessException.throwIf(existOtherUsername(userId, account), ResultCode.USER_ALREADY_EXISTS);
+            update.set(User::getUsername, account);
+            changed = true;
+        }
+        // 手机号：null 不改；空串解绑（set null）；否则合法且唯一。后台读到的恒为脱敏号，改的是全号
+        if (edit.getPhone() != null) {
+            String phone = edit.getPhone().trim();
+            if (phone.isEmpty()) {
+                update.set(User::getPhone, null);
+            } else {
+                BusinessException.throwUnless(PHONE_PATTERN.matcher(phone).matches(), ResultCode.BAD_REQUEST,
+                        "手机号格式不正确");
+                BusinessException.throwIf(existOtherPhone(userId, phone), ResultCode.USER_PHONE_EXISTS);
+                update.set(User::getPhone, phone);
+            }
+            changed = true;
+        }
+        // 头像：null 不改；空串清除；非空是后台上传接口回来的受控地址，按列宽夹长度
+        if (edit.getAvatar() != null) {
+            String avatar = edit.getAvatar().trim();
+            update.set(User::getAvatar, avatar.isEmpty() ? null : TextUtil.sanitize(avatar, 512));
+            changed = true;
+        }
+        if (!changed) {
+            return detail(userId);
+        }
+        userMapper.update(null, update);
+        // 不失效简报缓存，全站几十处昵称/头像最长 30 分钟还拿旧值
+        cache.evict(ImConstants.CACHE_USER_BRIEF_PREFIX + userId);
+        log.info("[管理后台] 代改用户资料: userId={}, 原账号={}, 新账号={}, 改手机={}, 改头像={}, operator={}",
+                userId, user.getUsername(), edit.getAccount(),
+                edit.getPhone() != null, edit.getAvatar() != null, operatorId);
+        return detail(userId);
+    }
+
+    @Override
+    public AdminUserDTO markViolation(Long userId, int scope, String reason, Long operatorId) {
+        BusinessException.throwIf(userId == null, ResultCode.BAD_REQUEST, "缺少用户 ID");
+        // 范围只能落在昵称/头像两个位上，越界说明调用方拼错了参数，宁拒不做部分生效
+        int legal = AdminUserDTO.VIOLATION_NICKNAME | AdminUserDTO.VIOLATION_AVATAR;
+        BusinessException.throwIf(scope <= 0 || (scope & ~legal) != 0, ResultCode.BAD_REQUEST, "非法的违规范围");
+        // 事由必填：它要送达用户本人，空事由等于「平台说你违规但不告诉你为什么」
+        BusinessException.throwIf(TextUtil.isBlank(reason), ResultCode.BAD_REQUEST, "违规事由不能为空");
+        User user = userMapper.selectById(userId);
+        if (user == null) {
+            return null;
+        }
+        String trimmedReason = TextUtil.sanitize(reason.trim(), 200);
+        boolean hitNickname = (scope & AdminUserDTO.VIOLATION_NICKNAME) != 0;
+        boolean hitAvatar = (scope & AdminUserDTO.VIOLATION_AVATAR) != 0;
+
+        var update = Wrappers.<User>lambdaUpdate().eq(User::getId, userId)
+                // 按位或上本次范围：重复标记是覆盖事由与时间、并累加范围（昵称+头像可分次标）
+                .set(User::getViolationType, (user.getViolationType() == null ? 0 : user.getViolationType()) | scope)
+                .set(User::getViolationReason, trimmedReason)
+                .set(User::getViolationTime, LocalDateTime.now());
+        // 「以随机用户名代替」：真实改写 nickname，不保留违规原文；随机名避开与现有昵称撞车
+        String randomNickname = hitNickname ? randomNickname() : null;
+        if (hitNickname) {
+            update.set(User::getNickname, randomNickname);
+        }
+        if (hitAvatar) {
+            update.set(User::getAvatar, null);
+        }
+        userMapper.update(null, update);
+        cache.evict(ImConstants.CACHE_USER_BRIEF_PREFIX + userId);
+        log.info("[管理后台] 用户违规标记: userId={}, 账号={}, scope={}, operator={}, 事由={}",
+                userId, user.getUsername(), scope, operatorId, trimmedReason);
+        pushViolationNotice(userId, scope, trimmedReason, hitNickname ? randomNickname : null, hitAvatar);
+        return detail(userId);
+    }
+
+    /** 随机用户名：「用户」+ 4 位数字，与现有昵称撞车就重摇（最多几次，概率上几乎不会连续命中） */
+    private String randomNickname() {
+        for (int i = 0; i < 5; i++) {
+            String name = "用户" + ThreadLocalRandom.current().nextInt(1000, 10000);
+            if (!userMapper.exists(Wrappers.<User>lambdaQuery().eq(User::getNickname, name))) {
+                return name;
+            }
+        }
+        return "用户" + ThreadLocalRandom.current().nextInt(1000, 10000);
+    }
+
+    /**
+     * 把资料违规处置结果推给本人（notify 帧，前端 dispatch.js 按 bizType=profile-violation 分发）。
+     *
+     * <p>用户不在线时静默：他下次登录从资料页横幅（读档案接口的 violation 字段）也能看到，
+     * 这一帧只负责「在线即告」，不能因为它反推处置本身失败。
+     */
+    private void pushViolationNotice(Long userId, int scope, String reason, String nickname, boolean avatarCleared) {
+        PushSpi pushSpi = pushSpiProvider.getIfAvailable();
+        if (pushSpi == null) {
+            return;
+        }
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("bizType", "profile-violation");
+        data.put("violationType", scope);
+        data.put("reason", reason);
+        data.put("nickname", nickname);
+        data.put("avatarCleared", avatarCleared);
+        try {
+            pushSpi.pushToUser(userId, WsPacket.of(WsMessageType.NOTIFY, data));
+        } catch (Exception e) {
+            log.warn("[管理后台] 违规通知推送失败: userId={}, err={}", userId, e.getMessage());
+        }
+    }
+
+    private boolean existOtherUsername(Long userId, String username) {
+        return userMapper.exists(Wrappers.<User>lambdaQuery()
+                .eq(User::getUsername, username).ne(User::getId, userId));
+    }
+
+    private boolean existOtherPhone(Long userId, String phone) {
+        return userMapper.exists(Wrappers.<User>lambdaQuery()
+                .eq(User::getPhone, phone).ne(User::getId, userId));
+    }
+
     @Override
     public List<AdminRoleDTO> listRoles() {
         // 只给启用且未删除的角色：BaseEntity 上的 @TableLogic 已自动过滤 deleted，这里只再筛 status=1
@@ -433,6 +612,9 @@ public class AdminUserSpiImpl implements AdminUserSpi {
                     .balance(balances.get(user.getId()))
                     .createTime(user.getCreateTime())
                     .admin(adminIds.contains(user.getId()))
+                    .violationType(user.getViolationType() == null ? 0 : user.getViolationType())
+                    .violationReason(user.getViolationReason())
+                    .violationTime(user.getViolationTime())
                     .build());
         }
         return rows;

@@ -28,7 +28,7 @@ const DEVICE_ID = 'web'
  * 安装实例 ID（本机这一台浏览器 / 这一台桌面机）。
  *
  * 存 localStorage 而不是每次随机：随机值会让同一个浏览器的每个页签、每次刷新都算一台新设备，
- * 「浏览器只允许 3 台」立刻变成「刷新三次就被自己顶下线」。
+ * 「浏览器只允许 1 台」（后端 im.account.device-limit.web 的默认）立刻变成「刷新一次就被自己顶下线」。
  * 也不跟着 token 一起清（clearToken 不删它）：登出不等于换了机器。
  */
 const DEVICE_UID_KEY = 'im_device_uid'

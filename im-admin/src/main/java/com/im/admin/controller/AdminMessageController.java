@@ -2,6 +2,7 @@ package com.im.admin.controller;
 
 import cn.dev33.satoken.annotation.SaCheckLogin;
 import cn.dev33.satoken.annotation.SaCheckPermission;
+import com.im.admin.audit.AdminOperation;
 import com.im.admin.service.AdminMessageService;
 import com.im.common.api.PageResult;
 import com.im.common.api.Result;
@@ -85,6 +86,7 @@ public class AdminMessageController {
             description = "无视时限与发送者身份，但转账 / 红包（撤回等于抹掉收款凭证）与系统通知仍被拒绝；"
                     + "已撤回过的幂等返回当前档案。撤回后双方在会话里看到「平台管理员撤回了一条消息」，"
                     + "这条消息的 extra 里落下 recalledByAdmin 标记（<b>不下发给任何客户端</b>）")
+    @AdminOperation(module = "message", action = "强制撤回", critical = true, targetExpr = "#messageId")
     @PostMapping("/{messageId}/recall")
     public Result<AdminMessageDTO> recall(@Parameter(description = "消息 ID") @PathVariable("messageId") Long messageId) {
         return Result.ok(adminMessageService.forceRecall(messageId, SecurityUtil.getUserId()), "消息已强制撤回");

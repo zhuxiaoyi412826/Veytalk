@@ -466,6 +466,35 @@ function handleNotify(data, { conversation, friend, group, auth }) {
     return
   }
 
+  /**
+   * 资料违规处置（1.0.10）：管理员标记后后端已把昵称重置成随机用户名 / 头像清除，
+   * 这一帧只是告知结果。必须重拉一次 /auth/me：本地 userInfo 还留着违规前的旧昵称，
+   * 不刷新的话界面上「被重置了」和「还是原来那个名字」会同时存在。
+   * 点通知直达个人资料页——解除的唯一路径就是用户自己重新设置，把入口放在最近的地方。
+   */
+  if (data.bizType === 'profile-violation') {
+    const scope = Number(data.violationType || 0)
+    const parts = []
+    if (scope & 1) {
+      parts.push(`昵称已重置为「${data.nickname || '随机用户名'}」`)
+    }
+    // avatarCleared 与 bit1 是同一件事的两种写法，认任一即可，防后端字段演进漏判
+    if ((scope & 2) || data.avatarCleared) {
+      parts.push('头像已清除')
+    }
+    const message = `${data.reason || '资料内容违规'}。${parts.join('、') || '资料已被重置'}，重新设置后自动解除限制`
+    ElNotification({
+      title: '资料已被管理员重置',
+      message,
+      type: 'warning',
+      duration: 0,
+      onClick: () => router.push({ name: 'profile' })
+    })
+    notifySystem('资料已被管理员重置', message, { tag: 'profile-violation', onOpen: () => router.push({ name: 'profile' }) })
+    auth.loadCurrentUser()
+    return
+  }
+
   // 全服公告：判重、通知、待确认列表都在 stores/announce 里（补拉那一路共用同一个集合），
   // 这一层只负责把 WS 那一帧交过去，不在这里自己记「弹过没有」——两处各记一份必然漂移
   if (data.action === 'announce') {

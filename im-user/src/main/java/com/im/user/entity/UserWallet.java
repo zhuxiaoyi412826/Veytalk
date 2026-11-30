@@ -41,4 +41,11 @@ public class UserWallet extends BaseEntity {
 
     /** 最近签到自然日，按天去重；未签到为 null */
     private LocalDate signLastDate;
+
+    /**
+     * 冻结总闸（V1.0.11）：0 正常 1 冻结。拦的是用户侧全部金流（credit/deduct/debit/recharge
+     * 入口统一抛 WALLET_FROZEN），后台 adjust 走同一路径也受控；字段名未用 is 前缀，
+     * 避开 Lombok 布尔 getter 与 MyBatis 映射的老坑（这里是包装类数值列，非 boolean）。
+     */
+    private Integer frozen;
 }

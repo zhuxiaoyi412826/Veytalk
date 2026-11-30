@@ -55,7 +55,7 @@
         </el-menu-item>
         <el-menu-item v-if="auth.can('system:wallet')" index="wallet" :route="{ name: 'wallet' }">
           <el-icon><Wallet /></el-icon>
-          <span>钱包与礼物</span>
+          <span>资金管理</span>
         </el-menu-item>
         <el-menu-item v-if="auth.can('system:interview')" index="interviews" :route="{ name: 'interviews' }">
           <el-icon><Reading /></el-icon>
@@ -111,6 +111,13 @@
         <el-menu-item v-if="hasMobileAny" index="mobile" :route="{ name: 'mobile' }">
           <el-icon><Iphone /></el-icon>
           <span>移动端</span>
+        </el-menu-item>
+        <!-- 操作审计（V1.0.12 / 权限点 135）：只读 + 验链，没有任何删除入口；
+             种子只绑 admin，放在 SQL 版本之前——它管的是「管理员干了什么」，
+             而 SQL 版本是全后台唯一能直接改库结构的屏，永远保持最后 -->
+        <el-menu-item v-if="auth.can('system:audit')" index="audit" :route="{ name: 'audit' }">
+          <el-icon><View /></el-icon>
+          <span>操作审计</span>
         </el-menu-item>
         <!-- SQL 版本管理：全后台唯一按钮直接改库结构的一页，永远放菜单最后一项 -->
         <el-menu-item v-if="auth.can('system:schema:manage')" index="schema" :route="{ name: 'schema' }">

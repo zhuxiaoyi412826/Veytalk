@@ -124,7 +124,7 @@ const routes = [
         path: 'wallet',
         name: 'wallet',
         component: () => import('@/views/WalletView.vue'),
-        meta: { title: '钱包与礼物', perm: 'system:wallet' }
+        meta: { title: '资金管理', perm: 'system:wallet' }
       },
       {
         path: 'interviews',
@@ -213,6 +213,14 @@ const routes = [
         meta: { title: '移动端', perms: ['system:release', 'system:video:manage', 'system:feedback'] }
       },
       {
+        // 操作审计（台账 1.0.12）：权限点 135，只读 + 验链，无任何删除入口；
+        // 种子只绑 admin——它是「对着管理员的屏」，默认不给 moderator/operator 看
+        path: 'audit',
+        name: 'audit',
+        component: () => import('@/views/AuditView.vue'),
+        meta: { title: '操作审计', perm: 'system:audit' }
+      },
+      {
         // SQL 版本管理（台账 1.0.5）：权限点 128，全后台唯一能直接改库结构的页面，
         // 种子只授 admin；与应用/回滚按钮的二次确认一起构成「人点按钮才动库」的闸门
         path: 'schema',
@@ -294,6 +302,7 @@ router.beforeEach(async (to) => {
       'agreements',
       'releases',
       'feedbacks',
+      'audit',
       'schema'
     ].find((name) => {
       const target = routes[1].children.find((child) => child.name === name)

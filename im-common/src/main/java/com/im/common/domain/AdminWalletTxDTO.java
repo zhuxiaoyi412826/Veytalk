@@ -56,6 +56,17 @@ public class AdminWalletTxDTO implements Serializable {
     /** 备注（充值到账/送礼/后台调整事由） */
     private String remark;
 
+    /**
+     * 异常标记状态（V1.0.11 附表 {@code im_wallet_tx_flag}）：null 未标 1 疑似异常 2 已核实。
+     *
+     * <p>它不在账本表上：账本「只增不改」是铁律，而「疑似异常」是人的主观结论，
+     * 所以另走附表，由实现方批量补进流水页（无标记的行保持 null，不多一次回表）。
+     */
+    private Integer flagStatus;
+
+    /** 标记事由（随 flagStatus 一起补，未标记为 null） */
+    private String flagReason;
+
     /** 流水时间 */
     private LocalDateTime createTime;
 }

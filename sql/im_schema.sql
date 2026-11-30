@@ -29,9 +29,11 @@ USE `im_db`;
 -- 重复执行时按依赖倒序清理，保证脚本幂等
 -- ★ 加表必须回头补这里：本块的 DROP 与后面的 CREATE 条数要相等，少一条就会在重跑时
 --   撞「表已存在」中断，库变成半新半旧（先例：im_live_room 漏在其中一次）。
---   开头这两张是 V1.0.9 登录设备与流水，最后建、最先删；
---   紧接着的十六张是 V1.0.7 交友域。
+--   开头这张是 V1.0.12 管理员操作审计（二十一节）；紧接着两张是 V1.0.9 登录设备与流水
+--   （二十节）——最后建、最先删；再往后的十六张是 V1.0.7 交友域；im_wallet_tx_flag
+--   是 V1.0.11 资金运营台的流水标记附表（十一节），跟着钱包那族删。
 SET FOREIGN_KEY_CHECKS = 0;
+DROP TABLE IF EXISTS `im_admin_operation_log`;
 DROP TABLE IF EXISTS `im_login_log`;
 DROP TABLE IF EXISTS `im_user_device`;
 DROP TABLE IF EXISTS `im_icebreaker`;
@@ -62,6 +64,7 @@ DROP TABLE IF EXISTS `im_config`;
 DROP TABLE IF EXISTS `im_report`;
 DROP TABLE IF EXISTS `im_live_room`;
 DROP TABLE IF EXISTS `im_gift_record`;
+DROP TABLE IF EXISTS `im_wallet_tx_flag`;
 DROP TABLE IF EXISTS `im_wallet_transaction`;
 DROP TABLE IF EXISTS `im_gift`;
 DROP TABLE IF EXISTS `im_user_wallet`;
@@ -120,6 +123,9 @@ CREATE TABLE `im_user`
     `email`           VARCHAR(64)           DEFAULT NULL COMMENT '邮箱',
     `status`          TINYINT      NOT NULL DEFAULT 1 COMMENT '状态：1 正常 0 禁用',
     `disable_until`   DATETIME              DEFAULT NULL COMMENT '封禁到期时间：NULL 为永久（或未被封禁），仅 status=0 时有意义；到期由定时任务自动解封',
+    `violation_type`  TINYINT      NOT NULL DEFAULT 0 COMMENT '违规标记位：bit0(1) 昵称违规已重置为随机用户名 bit1(2) 头像违规已清除；0=无标记，用户重新设置对应资料后自动清位',
+    `violation_reason` VARCHAR(200)         DEFAULT NULL COMMENT '违规标记事由（后台管理员填写，随 notify 帧送达用户本人）',
+    `violation_time`  DATETIME              DEFAULT NULL COMMENT '最近一次违规标记时间；violation_type=0 时为本版遗留值，展示以 type 为准',
     `last_login_time` DATETIME              DEFAULT NULL COMMENT '最近登录时间',
     `last_login_ip`   VARCHAR(64)           DEFAULT NULL COMMENT '最近登录 IP',
     `create_time`     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
@@ -961,6 +967,9 @@ CREATE TABLE `im_user_wallet`
     `total_recharged` BIGINT   NOT NULL DEFAULT 0 COMMENT '累计充值到账',
     `total_consumed`  BIGINT   NOT NULL DEFAULT 0 COMMENT '累计消费（送礼等）',
     `sign_last_date`  DATE              DEFAULT NULL COMMENT '最近签到自然日，按天去重',
+    -- 冻结总闸（V1.0.11）：拦的是用户侧金流（credit/debit/recharge 统一抛 13004），
+    -- 后台 adjust 走同一路径也受控——风控优先，解冻前谁都不能动账
+    `frozen`          TINYINT  NOT NULL DEFAULT 0 COMMENT '冻结：0 正常 1 冻结（用户侧金流 credit/debit/recharge 全拦，后台 adjust 同受控）',
     `create_time`     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     `update_time`     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
     `deleted`         TINYINT  NOT NULL DEFAULT 0 COMMENT '逻辑删除：0 未删除 1 已删除',
@@ -1004,6 +1013,23 @@ CREATE TABLE `im_wallet_transaction`
     KEY `idx_user_time` (`user_id`, `create_time`)
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4 COMMENT ='钱包账本流水（只增不改）';
+
+-- 流水异常标记（V1.0.11）：账本「只增不改」是铁律，而「疑似异常」是人的主观结论，
+-- 不该写进账本本体——所以另建这张附表承载，可改写的是本表的 status，流水行一个字不动。
+-- uk_tx_id 既兜「一行一笔」，也是服务重复标记时 upsert 的依赖。
+CREATE TABLE `im_wallet_tx_flag`
+(
+    `id`          BIGINT      NOT NULL COMMENT '主键（雪花）',
+    `tx_id`       BIGINT      NOT NULL COMMENT '被标记的流水 ID（= im_wallet_transaction.id，只引用不改账本）',
+    `status`      TINYINT     NOT NULL DEFAULT 1 COMMENT '标记状态：0 未标 1 疑似异常 2 已核实',
+    `reason`      VARCHAR(255)         DEFAULT NULL COMMENT '事由（人工判定结论，随 status 一起改写）',
+    `operator_id` BIGINT               DEFAULT NULL COMMENT '最近一次标记的管理员 ID（= im_user.id）',
+    `create_time` DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '首次标记时间',
+    `update_time` DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '最近一次改写时间',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_tx_id` (`tx_id`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='钱包流水异常标记（账本只增不改的旁支附表：一行一笔可标记流水，改的是本表 status）';
 
 -- 送礼流水：一行一笔送礼，冗余礼物名/图标/成交单价，礼物后续下架或改价也不影响历史展示与对账。
 CREATE TABLE `im_gift_record`
@@ -1908,3 +1934,47 @@ CREATE TABLE `im_login_log`
     KEY `idx_create_time` (`create_time`)
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4 COMMENT ='登录与设备变动流水（账号安全留痕，只 INSERT 不更新；超保留期由定时任务物理删除）';
+
+-- =====================================================================================
+--  二十一、管理员操作审计（im-admin）
+--
+--  本节与 sql/versions/V1.0.12__admin_operation_audit.sql 逐字同构：这里靠文件头的 DROP 块
+--  保证幂等，那里靠 CREATE TABLE IF NOT EXISTS（存量库走后台「SQL 版本」页应用它）。
+--
+--  此前多处注释写着「一期没有操作审计表」，本节就是补上的那张：管理员在后台做的每个
+--  写动作（调余额、封号、改角色、强关播、应用/回滚 SQL…）留一行证据，出事后能回答
+--  「谁、什么时候、对谁、做了什么」。防篡改靠仅追加 + SHA256 哈希链：每行存上一行的
+--  row_hash，任何人回头改了某行的 params，从该行起整条链的 hash 全部对不上，
+--  /api/admin/audit/verify 按 seq 重算即可报出首个断点。后端只给 INSERT / SELECT / 验真，
+--  不提供任何更新与删除端点；seq 自增是全库「主键不用自增」约定的唯一例外（链序须等于
+--  物理插入序，雪花并发会乱序自断链）。
+-- =====================================================================================
+
+CREATE TABLE `im_admin_operation_log`
+(
+    `id`          BIGINT      NOT NULL COMMENT '主键（雪花，仅作唯一标识；链序看 seq）',
+    `seq`         BIGINT      NOT NULL AUTO_INCREMENT COMMENT '链序号（全库唯一自增例外：哈希链要求链序=物理插入序，雪花并发会乱序自断链；不对外当业务编号用）',
+    `admin_id`    BIGINT      NOT NULL COMMENT '操作人用户 ID（= im_user.id，后台账号）',
+    `admin_name`  VARCHAR(64)          DEFAULT NULL COMMENT '冗余：操作时管理员账号名/昵称（账号后续注销或删除后仍可追责）',
+    `module`      VARCHAR(32) NOT NULL COMMENT '模块：wallet / user / role / report / live / moment / dating / group / message / config / announcement / agreement / release / schema / feedback',
+    `action`      VARCHAR(64) NOT NULL COMMENT '动作（@AdminOperation 注解声明，如 adjust / batch-adjust / frozen / ban / role-reset）',
+    `target`      VARCHAR(128)         DEFAULT NULL COMMENT '对象标识（userId / roomId / msgId 等，批量操作逗号拼接）',
+    `method`      VARCHAR(8)           DEFAULT NULL COMMENT 'HTTP 方法（仅写端点入审计：POST / PUT / DELETE）',
+    `uri`         VARCHAR(255)         DEFAULT NULL COMMENT '请求 URI（不含查询串）',
+    `params`      TEXT                 DEFAULT NULL COMMENT '脱敏后的请求参数 JSON（password/token/idCard 等打码，超长截断）',
+    `result`      TINYINT     NOT NULL DEFAULT 1 COMMENT '结果：1 成功 0 失败（业务异常或 Result.code 非成功即 0）',
+    `error_msg`   VARCHAR(512)         DEFAULT NULL COMMENT '失败原因（异常消息或 Result.msg，截断）',
+    `cost_ms`     INT                  DEFAULT NULL COMMENT '接口耗时（毫秒）',
+    `client_ip`   VARCHAR(64)          DEFAULT NULL COMMENT '客户端 IP（IPv6 最长 45 字符，留 64）',
+    `user_agent`  VARCHAR(255)         DEFAULT NULL COMMENT 'User-Agent（洗成单行并截断）',
+    `critical`    TINYINT     NOT NULL DEFAULT 0 COMMENT '高危：1 是（审计写失败则中止本次操作，fail-closed）0 否（fail-open，仅记 ERROR 告警）',
+    `prev_hash`   CHAR(64)    NOT NULL DEFAULT '' COMMENT '上一行的 row_hash；链首行为 64 个 0 的创世值（service 单例锁串行取上一行）',
+    `row_hash`    CHAR(64)    NOT NULL COMMENT 'SHA256(prev_hash ‖ module ‖ action ‖ admin_id ‖ target ‖ params ‖ result ‖ create_time 秒级 epoch)',
+    `create_time` DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '操作时间',
+    PRIMARY KEY (`id`),
+    -- AUTO_INCREMENT 列必须落在某个键的首列，这条 UNIQUE 同时就是验链的范围扫索引（不再单设 idx_seq）
+    UNIQUE KEY `uk_seq` (`seq`),
+    KEY `idx_admin_time` (`admin_id`, `create_time`),
+    KEY `idx_module_action` (`module`, `action`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='管理员操作审计日志（仅追加：SHA256 哈希链防篡改，后端无更新/删除端点，verify 接口重算链）';

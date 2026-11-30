@@ -60,6 +60,19 @@ public class AdminUserVO implements Serializable {
     @Schema(description = "是否管理员账号")
     private Boolean admin;
 
+    /**
+     * 违规标记位（bit0=1 昵称已被重置为随机用户名、bit1=2 头像已被清除，0/空 无标记）。
+     * 解除由用户本人重设资料触发，后台没有撤销标记的端点（见 AdminUserSpi#markViolation 注释）。
+     */
+    @Schema(description = "违规标记位：1 昵称已重置 2 头像已清除 3 两者；0 或空表示无标记")
+    private Integer violationType;
+
+    @Schema(description = "违规标记事由（管理员填写，已送达用户本人）")
+    private String violationReason;
+
+    @Schema(description = "最近一次违规标记时间")
+    private LocalDateTime violationTime;
+
     @Schema(description = "当前未处置的被举报次数（含待处理与已受理）")
     private Long pendingReportCount;
 }
