@@ -28,6 +28,7 @@
   - [1.0.10 im_user 新增违规标记三列（后台用户详情弹窗与违规重置，2026-11-29）](#1010-im_user-新增违规标记三列后台用户详情弹窗与违规重置2026-11-29)
   - [1.0.11 im_user_wallet 补 frozen 列 + 新增 im_wallet_tx_flag（资金管理运营台，2026-11-29）](#1011-im_user_wallet-补-frozen-列--新增-im_wallet_tx_flag资金管理运营台2026-11-29)
   - [1.0.12 新增 im_admin_operation_log 与权限点 135（管理员操作审计留痕，2026-11-29）](#1012-新增-im_admin_operation_log-与权限点-135管理员操作审计留痕2026-11-29)
+  - [1.0.13 新增 im_system_alert（应用内系统告警引擎，日志管理企业化增强，2026-11-30）](#1013-新增-im_system_alert应用内系统告警引擎日志管理企业化增强2026-11-30)
   - [1.0.1 模板（下一条照抄这个）](#101-模板下一条照抄这个)
 - [六、两类环境的执行方式](#六两类环境的执行方式)
 - [七、改完 SQL 必须清的 Redis 缓存](#七改完-sql-必须清的-redis-缓存)
@@ -459,7 +460,7 @@ SELECT id, code, version, status FROM im_agreement WHERE id BETWEEN 1301 AND 130
 - **★ 修改**：无（不动任何既有表、列与索引）
 - **是否并回全量脚本**：`im_schema.sql` ☑ 前置 DROP 块第 **35** 行 + 新增第二十一节第 **1917–1958** 行（表体逐字同 V 脚本，仅少 IF NOT EXISTS）；
   `im_data.sql` ☑ 权限 INSERT 第 **193** 行（135）+ admin 绑定第 **232** 行（6035）；两行都落在清理段 `id < 10000` 既有区间内，无需补 DELETE 行
-- **需清的 Redis 键**：`im:auth:perm:1`、`im:auth:role:1`（admin userId=1 点名 DEL，禁止 FLUSHDB；由助手代做）
+- **需清的 Redis 键**：`im:auth:perm:1000`、`im:auth:role:1000`（★ 键名里的数字是 **admin 登录用户的 userId**，本库种子是 1000；`1` 是 admin **角色** id，不是用户 id；点名 DEL，禁止 FLUSHDB；由助手代做）
 - **回滚方式**：页面点 U1.0.12（第 1 段落 `im_admin_operation_log_bak_20261129` 前像备份——审计是证据不许直接蒸发 → 第 2 段 `DROP TABLE` → 第 3 段删种子 135/6035）。
   ★ 备份表只在回滚时存在，故意不并回 `im_schema.sql`（先例 `im_user_violation_bak_20261129`）；回滚后必须同步退回不含 audit 包的 jar，否则 critical 接口 fail-closed 拒绝服务
 - **验证 SQL**：`SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='im_db' AND TABLE_NAME='im_admin_operation_log';` 期望 **19**；
@@ -467,6 +468,52 @@ SELECT id, code, version, status FROM im_agreement WHERE id BETWEEN 1301 AND 130
 
 > **★ 上线顺序铁律：先应用 SQL，再重启后端，再点名清权限缓存**。表没建而后端先升，切面写审计会撞 Table doesn't exist；
 > 种子清了但没清 Redis，最长 30 分钟后台看不到「操作审计」菜单（库里加了权限、缓存还是旧快照的经典假 bug）。im-admin-ui 需重新 build。
+
+---
+
+### 1.0.13 新增 im_system_alert（应用内系统告警引擎，日志管理企业化增强，2026-11-30）
+
+- **背景**：日志管理企业化增强要落「应用内告警引擎」——定时扫描 `error.log`/`warn.log` 尾窗与日志目录磁盘水位，
+  命中阈值（错误率突增 / 登录异常风暴 / 转码连续失败 / 磁盘水位）就落一条系统告警，监控页展示 + 管理员 ack。
+  按 SPI 例外口径「系统级运维管理」直接落 im-admin，不经 SPI；不依赖外部 Alertmanager。
+- **脚本文件**：`sql/versions/V1.0.13__system_alert.sql` + `U1.0.13__system_alert.sql`
+- **★ 清除**：无（V 脚本不删任何数据）
+- **★ 增加**：表 `im_system_alert`（13 列，PK id 雪花 + idx_dedup_time(dedup_key,last_time) + idx_type_time(type,last_time) + idx_status(status)，无 deleted）；
+  **无权限点、无种子**——监控告警端点（`/api/admin/monitor/alerts`、`/alert/{id}/ack`、`/log-disk`）复用既有 `system:monitor`（PERM_SYSTEM_MONITOR）
+- **★ 修改**：无（不动任何既有表、列与索引）
+- **是否并回全量脚本**：`im_schema.sql` ☑ 前置 DROP 块第 **36** 行 + 新增第二十二节（`im_system_alert` 建表）第 **1997** 行起（表体逐字同 V 脚本，仅少 IF NOT EXISTS）；
+  `im_data.sql` ☑ **无需改动**（本表不涉及种子/权限）
+- **需清的 Redis 键**：无（本版不改 RBAC 种子，监控端点权限点早已存在）
+- **回滚方式**：页面点 U1.0.13（`DROP TABLE im_system_alert`）。告警是**可再生的运维事实**，删表后下一轮扫描命中会重新落库，
+  故**不做前像备份**（与审计表 `im_admin_operation_log` 的「证据不许蒸发」定性不同）；回滚后须退回不含 alert 包的 jar 或置 `im.admin.alert-enabled=false`，
+  否则定时扫描写告警会撞 Table doesn't exist（扫描器已 catch 兜底不崩线程，但每轮刷 ERROR 日志）
+- **验证 SQL**：`SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='im_db' AND TABLE_NAME='im_system_alert';` 期望 **13**；
+  `SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='im_db' AND TABLE_NAME='im_system_alert' GROUP BY INDEX_NAME;` 期望 PRIMARY / idx_dedup_time / idx_type_time / idx_status 四组
+
+> **★ 上线顺序：先应用 SQL，再重启后端**（`mvn -DskipTests install` 后重启，im-common 本轮有改动）。表没建而 AlertScanner 先跑，落告警会撞 Table doesn't exist。
+> 本版无 RBAC 种子，不用清鉴权缓存。im-admin-ui 需重新 build（监控页新增告警列表/磁盘水位，日志页新增全链路面板）。
+
+---
+
+### 1.0.14 AI 充值套餐 + im_ai_usage 增 token 三列（面试纯积分制与大模型消耗统计，2026-11-30）
+
+- **背景**：AI 面试由「免费体验额度（文字 10 条 / 电话视频 3 分钟）」改为**纯积分制**（一律扣钱包积分、admin 同扣、首次使用须先充值），
+  并给后台加「大模型 token 消耗统计」与「充值套餐」运营能力；需一张套餐档位表承载充值入口、三列 token 承载消耗观测。
+- **脚本文件**：`sql/versions/V1.0.14__ai_points.sql` + `U1.0.14__ai_points.sql`
+- **★ 清除**：无（V 脚本不删数据；`im_data.sql` 新增的 `DELETE FROM im_ai_package WHERE id BETWEEN 1000 AND 1099` 属幂等重建种子，非真删业务）
+- **★ 增加**：表 `im_ai_package`（11 列，PK id 雪花/种子固定 1001~1004 + `idx_status_sort(status,sort)` + `deleted` 逻辑删除）；4 条种子 id 1001~1004；
+  `im_ai_usage` 三列 `prompt_tokens` / `completion_tokens` / `total_tokens`（`BIGINT NULL DEFAULT NULL`，`AFTER duration_ms` 区段）
+- **★ 修改**：`im_wallet_transaction.type` 仅新增取值 `ai_text`/`ai_voice`/`ai_video`——列本就 `VARCHAR(16)`，**零 DDL**；两处列 COMMENT 只影响全新建库
+- **是否并回全量脚本**：`im_schema.sql` ☑ `im_ai_usage` 建表第 **699** 行（token 三列第 **706~707** 行）+ 新表 `im_ai_package` 第 **1062** 行；
+  `im_data.sql` ☑ 清理段 `im_ai_package` DELETE + 钱包种子后 INSERT 四档（id 1001~1004）
+- **需清的 Redis 键**：无（复用既有权限点 `system:wallet` 与 `system:ai:guard`，不新增 RBAC 种子）
+- **回滚方式**：页面点 U1.0.14（`DROP TABLE IF EXISTS im_ai_package` → 守卫式 `ALTER ... DROP COLUMN` 三列）。
+  账本里 `type=recharge`/`refId=packageId` 的历史流水保留（账本只增不改）；token 列是纯新增观测维度，删列后须同步退回不含该统计的后端 jar，否则后台「大模型消耗」聚合报 Unknown column
+- **验证 SQL**：`SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='im_db' AND TABLE_NAME='im_ai_usage' AND COLUMN_NAME IN ('prompt_tokens','completion_tokens','total_tokens');` 期望 **3**；
+  `SELECT COUNT(*) FROM im_ai_package;` 期望 **4**
+
+> **★ 上线顺序：先跑 V1.0.14，再重启后端**（实体先认识新列/新表会报 Unknown column / Table doesn't exist）。
+> 本轮改了 im-common，需 `mvn -DskipTests install` 后重启；im-ui 与 im-admin-ui 均需重新 build。本版无 RBAC 种子，不用清鉴权缓存。
 
 ---
 

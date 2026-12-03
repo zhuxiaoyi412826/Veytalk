@@ -333,6 +333,9 @@ public class RuntimeConfigService {
             case LINKMIC_MAX_SLOTS -> () -> imProperties.getLinkmic().getMaxSlots();
             case AI_GUARD_ENABLED -> () -> imProperties.getAiGuard().isEnabled();
             case AI_GUARD_TRIAL_SECONDS -> () -> imProperties.getAiGuard().getTrialSeconds();
+            case AI_GUARD_TEXT_POINTS -> () -> imProperties.getAiGuard().getTextPoints();
+            case AI_GUARD_VOICE_POINTS_PER_MINUTE -> () -> imProperties.getAiGuard().getVoicePointsPerMinute();
+            case AI_GUARD_VIDEO_POINTS_PER_MINUTE -> () -> imProperties.getAiGuard().getVideoPointsPerMinute();
         };
     }
 
@@ -408,6 +411,12 @@ public class RuntimeConfigService {
             case AI_GUARD_ENABLED -> value -> imProperties.getAiGuard().setEnabled((Boolean) value);
             case AI_GUARD_TRIAL_SECONDS ->
                     value -> imProperties.getAiGuard().setTrialSeconds(number(key, value).longValue());
+            case AI_GUARD_TEXT_POINTS ->
+                    value -> imProperties.getAiGuard().setTextPoints(number(key, value).longValue());
+            case AI_GUARD_VOICE_POINTS_PER_MINUTE ->
+                    value -> imProperties.getAiGuard().setVoicePointsPerMinute(number(key, value).longValue());
+            case AI_GUARD_VIDEO_POINTS_PER_MINUTE ->
+                    value -> imProperties.getAiGuard().setVideoPointsPerMinute(number(key, value).longValue());
         };
     }
 

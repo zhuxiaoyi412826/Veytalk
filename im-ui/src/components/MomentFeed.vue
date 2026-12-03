@@ -267,7 +267,7 @@
       </div>
 
       <input ref="imageInput" type="file" accept="image/*" multiple hidden @change="onPickImages" />
-      <input ref="videoInput" type="file" accept="video/*" hidden @change="onPickVideo" />
+      <input ref="videoInput" type="file" accept="video/*,.mp4,.mov,.m4v,.mkv,.avi,.flv,.wmv,.webm,.3gp,.mpg,.mpeg,.ts,.m2ts,.ogv" hidden @change="onPickVideo" />
 
       <div class="publish__field">
         <span class="publish__label">谁可以看</span>

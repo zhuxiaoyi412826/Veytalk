@@ -67,8 +67,13 @@ public enum FileBizType {
      * 直播页视频板块的视频（短视频信息流）。与 {@link #CHAT_FILE} 分开：聊天视频只有同会话成员
      * 可见，而信息流视频天然面向所有登录用户，故单列一种类型，由 {@link #isPublic()} 让
      * {@code FileServiceImpl#canAccess} 免会话校验直接放行下载。
+     *
+     * <p>扩展名刻意放得宽（m4v/3gp/mpg/mpeg/ogv/ts/m2ts 等）：手机拍摄与电脑上传产出的容器五花八门，
+     * 少放一种就是让用户先转格式才能发；这些非浏览器通用的容器由上传后的服务端 ffmpeg
+     * 统一转成 H.264+AAC mp4（见 {@code im.file.transcode} 与 {@code VideoTranscodeService}）。
      */
-    VIDEO("video", Set.of("mp4", "avi", "mov", "mkv", "webm", "flv", "wmv")),
+    VIDEO("video", Set.of("mp4", "avi", "mov", "mkv", "webm", "flv", "wmv",
+            "m4v", "3gp", "3g2", "mpg", "mpeg", "ogv", "ts", "m2ts")),
 
     /**
      * 视频板块封面图。图片之所以也要公开，与 {@link #VIDEO} 同理：信息流卡片要在 {@code <img>}
@@ -183,7 +188,8 @@ public enum FileBizType {
      * 这是动态里的一段随手拍，受众恒为作者的好友与配对对象。
      * 开 {@link #isPublic()} 的理由同 {@link #MOMENT_IMAGE}：渲染方是别人，鉴权在业务侧。
      */
-    MOMENT_VIDEO("moment_video", Set.of("mp4", "avi", "mov", "mkv", "webm", "flv", "wmv")),
+    MOMENT_VIDEO("moment_video", Set.of("mp4", "avi", "mov", "mkv", "webm", "flv", "wmv",
+            "m4v", "3gp", "3g2", "mpg", "mpeg", "ogv", "ts", "m2ts")),
 
     /**
      * 客户端安装包（后台「客户端版本管理」上传的安装包）。官网下载页递给匿名访客的就是

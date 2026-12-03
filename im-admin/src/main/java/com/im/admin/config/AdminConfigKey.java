@@ -245,12 +245,25 @@ public enum AdminConfigKey {
                     + "想一刀切停用非 admin 的付费 AI 能力，应该把下面的预算调成 0，而不是关这里。",
             null, null),
     AI_GUARD_TRIAL_SECONDS("ai-guard.trial-seconds", Group.AI_GUARD, Type.NUMBER,
-            "非 admin 累计体验预算（秒）",
-            "付费模型调用（面试对话/语音转文字/朗读/聊天转文字）按实际耗时扣这一份累计预算，"
-                    + "默认 180 秒即「3 分钟体验」；admin 角色永远豁免。花完即拒（10007），"
-                    + "封禁个体去 AI 用量管控页。调成 0 = 对所有非 admin 停用。"
-                    + "上调直接放大账单上限，下调不会追扣已经花出去的部分。",
-            0L, 864000L);
+            "聊天转文字累计预算（秒）",
+            "仅作用于聊天语音转文字（message_to_text）：按实际模型调用耗时扣这一份累计预算，"
+                    + "默认 180 秒；admin 永远豁免。面试已改为纯积分制（见下面三项单价），不再从这里扣。"
+                    + "调成 0 = 对所有非 admin 停用聊天转文字。",
+            0L, 864000L),
+    AI_GUARD_TEXT_POINTS("ai-guard.text-points", Group.AI_GUARD, Type.NUMBER,
+            "面试文字每条扣分",
+            "纯积分制（V1.0.14）：面试里每发一条文字（含按住说话转文字后发送）扣这么多积分，默认 10。"
+                    + "扣费走用户钱包，余额不足即拒（10010）；admin 同样扣。调成 0 = 文字免费但仍需钱包有积分（不拦）。",
+            0L, 100000L),
+    AI_GUARD_VOICE_POINTS_PER_MINUTE("ai-guard.voice-points-per-minute", Group.AI_GUARD, Type.NUMBER,
+            "面试电话每分钟扣分",
+            "纯积分制：电话通话按墙上分钟数向上取整（61 秒算 2 分钟）× 本单价扣分，默认 100/分钟。"
+                    + "开通话前先校验余额 ≥ 一分钟单价，到点自动挂断；admin 同样扣。",
+            0L, 100000L),
+    AI_GUARD_VIDEO_POINTS_PER_MINUTE("ai-guard.video-points-per-minute", Group.AI_GUARD, Type.NUMBER,
+            "面试视频每分钟扣分",
+            "纯积分制：视频通话按分钟向上取整 × 本单价扣分，默认 500/分钟。计费与拦截口径同电话。",
+            0L, 100000L);
 
     /** 值类型：决定服务端怎么校验这一串字符，也决定前端用开关还是数字框 */
     public enum Type {

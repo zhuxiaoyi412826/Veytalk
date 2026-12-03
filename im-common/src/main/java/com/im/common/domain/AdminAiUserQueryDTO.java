@@ -7,6 +7,7 @@ import lombok.NoArgsConstructor;
 
 import java.io.Serial;
 import java.io.Serializable;
+import java.time.LocalDateTime;
 
 /**
  * AI 用量按人聚合的查询条件（im-admin 组装、im-ai 执行）。
@@ -31,6 +32,15 @@ public class AdminAiUserQueryDTO implements Serializable {
 
     /** 只看已被封禁 AI 功能的账号 */
     private Boolean bannedOnly;
+
+    /** 时间区间下界（含，按 create_time），null 不限（V1.0.14） */
+    private LocalDateTime startTime;
+
+    /** 时间区间上界（含，按 create_time），null 不限（V1.0.14） */
+    private LocalDateTime endTime;
+
+    /** 倒序口径（V1.0.14）："tokens" 按总 token 倒序，其余/ null 按累计耗时倒序 */
+    private String sortBy;
 
     /** 页码，从 1 开始 */
     private long current;

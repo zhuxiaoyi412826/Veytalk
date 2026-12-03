@@ -1,5 +1,6 @@
 package com.im.admin.service;
 
+import com.im.admin.audit.AdminReadAuditRecorder;
 import com.im.common.api.PageResult;
 import com.im.common.api.ResultCode;
 import com.im.common.domain.AdminModerationLogDTO;
@@ -38,6 +39,8 @@ public class AdminModerationService {
 
     private final ObjectProvider<AdminModerationSpi> moderationSpiProvider;
     private final ObjectProvider<FileStorageSpi> fileStorageSpiProvider;
+    /** 看被拦下的证据图 = 触碰隐私正文，补一行只读留痕（与看日志同性质，fail-open） */
+    private final AdminReadAuditRecorder readAuditor;
 
     public PageResult<AdminModerationLogDTO> page(AdminModerationQueryDTO query) {
         return requireSpi().pageLogs(query);
@@ -58,6 +61,8 @@ public class AdminModerationService {
             throw new BusinessException(ResultCode.NOT_FOUND.getCode(),
                     "该记录没有隔离区图片（隔离区开关关掉 / 图超过上限 / 副本上传失败 / 未跑迁移脚本）");
         }
+        // 取到图元数据（即要吐正文）才留痕；无图抛异常的路径在上面已出去，不记
+        readAuditor.record("log", "查看审核图片", "moderation:" + logId, logId);
         return file;
     }
 

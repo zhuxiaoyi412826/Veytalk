@@ -50,6 +50,9 @@ public class SensitiveMasker {
         if (text == null) {
             text = String.valueOf(value);
         }
+        // 值级兜底：按字段名遮完后，对成品文本再扫一遍「长得像手机/身份证/银行卡/邮箱」的数字串，
+        // 专治「换了个字段名却装着 PII」。只遮数字形态，不动上面已按字段名遮好的密码（此时已是 ***）。
+        text = PiiScrubber.scrub(text);
         return text.length() > maxLength
                 ? text.substring(0, maxLength) + "...(truncated," + text.length() + ")"
                 : text;

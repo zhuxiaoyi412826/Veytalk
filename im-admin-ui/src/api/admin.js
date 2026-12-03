@@ -389,6 +389,31 @@ export function fetchMonitorSlow() {
   return http.get('/admin/monitor/slow')
 }
 
+/** 错误聚合：读 error.log 尾部按归一签名聚类，同因异常归一簇，按命中条数倒序（被动查看，不判定不通知） */
+export function fetchErrorClusters() {
+  return http.get('/admin/monitor/error-clusters')
+}
+
+/** 系统告警翻页：type / status 可空过滤，缺省按最近命中时刻倒序（只看未确认传 status=FIRING） */
+export function fetchAlerts(params) {
+  return http.get('/admin/monitor/alerts', { params })
+}
+
+/** 未确认（FIRING）告警条数：监控页红点用，比翻整页便宜 */
+export function fetchAlertsFiringCount() {
+  return http.get('/admin/monitor/alerts/firing-count')
+}
+
+/** 确认一条 FIRING 告警（置 ACK，记确认人/时刻）；已处置或非 FIRING 后端拒绝 */
+export function ackAlert(id) {
+  return http.post('/admin/monitor/alert/' + id + '/ack')
+}
+
+/** 日志磁盘水位：总占用对照 im.log.total-size-cap 的占比与分档明细（后端短 TTL 缓存） */
+export function fetchLogDisk() {
+  return http.get('/admin/monitor/log-disk')
+}
+
 /* ==================== 日志管理（三期） ==================== */
 
 /** 七个逻辑档的存在性、大小与最后修改时间；前端只认 key，永远不传路径 */
@@ -415,9 +440,41 @@ export function fetchLogArchives(key) {
   return http.get('/admin/log/archives', { params: { key } })
 }
 
+/** traceId 全链路检索：traceId 与 userId 至少一个（都在时 AND 收窄），跨五档按行首时间戳升序归并；
+ * 带 date 则扫该天归档分段；每档只扫尾部 trace-scan-lines 行，总数超上限后端截断并回 truncated */
+export function fetchLogTrace(traceId, userId, date, scanLines) {
+  return http.get('/admin/log/trace', {
+    params: {
+      traceId: traceId || undefined,
+      userId: userId || undefined,
+      date: date || undefined,
+      scanLines: scanLines || undefined
+    }
+  })
+}
+
 /** 审核命中流水分页（im_moderation_log，五期·路线 2）：userId / scene / hitClass / startTime / endTime 都可空 */
 export function fetchModerationLogs(params) {
   return http.get('/admin/log/moderation/page', { params })
+}
+
+/* ==================== 中间件运行体检（Redis / MySQL 实时查询，非日志文件） ==================
+ *
+ * 数据来自应用<b>已有的连接</b>：Redis 走 Lettuce（INFO / CONFIG GET / SLOWLOG GET），MySQL 走
+ * JDBC（SHOW GLOBAL VARIABLES / STATUS / SHOW FULL PROCESSLIST，log_output 含 TABLE 时再读 mysql.slow_log）。
+ * 之所以不读它们的服务器日志文件：MySQL/Redis 在独立容器里，应用容器看不到那些文件，而读文件要引路径参数
+ * （越权面）还得区分 dev/prod 落盘位置——运行时查询这条路零 DDL、零文件依赖。权限沿用日志页的 system:log。
+ * 两个面板都是「点一次查一次」的手动刷新，不常驻轮询（SLOWLOG/PROCESSLIST 每次都真打一趟中间件）。
+ */
+
+/** Redis 运行体检：返回 RedisRuntimeVO（available / note / info / config / slowCommands），取不到不报错只标 available=false */
+export function fetchMiddlewareRedis() {
+  return http.get('/admin/log/redis')
+}
+
+/** MySQL 运行体检：返回 MySqlRuntimeVO（available / note / variables / status / slowLogReadable / slowQueries / processList / processTruncated） */
+export function fetchMiddlewareMysql() {
+  return http.get('/admin/log/mysql')
 }
 
 /* ==================== 系统配置（四期） ==================== */
@@ -668,6 +725,39 @@ export async function adminWalletTxExport(params) {
   return { blob, truncated: resp.headers['x-export-truncated'] === '1' }
 }
 
+/* ==================== AI 积分与充值套餐（V1.0.14，沿用权限点 system:wallet） ==================
+ *
+ * AI 积分使用按人聚合钱包里 type∈{ai_text,ai_voice,ai_video} 的扣分流水（数据在 im-user 账本），
+ * 与「大模型消耗」（token 口径，数据在 im-ai 的 im_ai_usage）是两个视角：这里看「扣了多少钱」。
+ * 时间入参同样 yyyy-MM-ddTHH:mm:ss（后端 @DateTimeFormat 定的），不传即全历史。
+ * 套餐三个写动作走 @RequestBody / @RequestParam，saveRechargePackage 传 body、setRechargePackageStatus 传 query。
+ */
+
+/** AI 积分使用（按人聚合，总扣分倒序）：params startTime / endTime / current / size */
+export function fetchWalletAiPage(params) {
+  return http.get('/admin/wallet/ai', { params })
+}
+
+/** AI 积分使用概览：全站总扣分/今日/三类/流水条数/扣费人数 + 全站充值与余额合计 */
+export function fetchWalletAiOverview() {
+  return http.get('/admin/wallet/ai/overview')
+}
+
+/** 充值套餐列表（含已下架），按 sort 升序 */
+export function fetchRechargePackages() {
+  return http.get('/admin/wallet/package')
+}
+
+/** 新增 / 修改充值套餐：dto { id?, name, price, points, bonus, tag, sort, status }；id 为空则新增 */
+export function saveRechargePackage(dto) {
+  return http.post('/admin/wallet/package', dto)
+}
+
+/** 套餐上 / 下架：只改 status，onShelf 走 query */
+export function setRechargePackageStatus(packageId, onShelf) {
+  return http.post(`/admin/wallet/package/${packageId}/status`, null, { params: { onShelf } })
+}
+
 /* ==================== AI 面试记录（四期第五批，权限点 system:interview） ==================== */
 
 /** 场次台账：进行中的恒排最前；列表行不带问答与事件正文，细节在单场档案里 */
@@ -713,6 +803,14 @@ export function banAiUser(userId, reason) {
 /** 解除 AI 封禁，幂等：没封过也回成功 */
 export function unbanAiUser(userId) {
   return http.post(`/admin/ai/${userId}/unban`)
+}
+
+/**
+ * 大模型 token 消耗统计（V1.0.14）：一次回总量 + 分场景 + 按人倒序（前 10）。
+ * params: startTime / endTime（yyyy-MM-ddTHH:mm:ss，不传即全历史）、scene / userId 可选。
+ */
+export function fetchAiTokens(params) {
+  return http.get('/admin/ai/tokens', { params })
 }
 
 /* ==================== 群组管理（四期第五批，权限点 system:group:manage） ==================== */

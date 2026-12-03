@@ -46,6 +46,9 @@ public class AdminAiUserDTO implements Serializable {
     /** 今日（数据库时钟口径）耗时（毫秒，含失败，看活跃度用） */
     private Long todayMs;
 
+    /** 累计总 token（V1.0.14 大模型消耗聚合，只含成功且有 usage 的调用） */
+    private Long totalTokens;
+
     /** 最近一次调用时间 */
     private LocalDateTime lastUsedTime;
 

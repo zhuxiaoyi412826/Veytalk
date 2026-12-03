@@ -29,10 +29,11 @@ USE `im_db`;
 -- 重复执行时按依赖倒序清理，保证脚本幂等
 -- ★ 加表必须回头补这里：本块的 DROP 与后面的 CREATE 条数要相等，少一条就会在重跑时
 --   撞「表已存在」中断，库变成半新半旧（先例：im_live_room 漏在其中一次）。
---   开头这张是 V1.0.12 管理员操作审计（二十一节）；紧接着两张是 V1.0.9 登录设备与流水
+--   开头这张是 V1.0.13 系统告警（二十二节）；紧接着是 V1.0.12 管理员操作审计（二十一节）；再往后两张是 V1.0.9 登录设备与流水
 --   （二十节）——最后建、最先删；再往后的十六张是 V1.0.7 交友域；im_wallet_tx_flag
 --   是 V1.0.11 资金运营台的流水标记附表（十一节），跟着钱包那族删。
 SET FOREIGN_KEY_CHECKS = 0;
+DROP TABLE IF EXISTS `im_system_alert`;
 DROP TABLE IF EXISTS `im_admin_operation_log`;
 DROP TABLE IF EXISTS `im_login_log`;
 DROP TABLE IF EXISTS `im_user_device`;
@@ -701,6 +702,10 @@ CREATE TABLE `im_ai_usage`
     `user_id`     BIGINT       NOT NULL COMMENT '发起人用户 ID',
     `scene`       VARCHAR(32)  NOT NULL COMMENT '计费场景：interview_chat 面试对话 / interview_asr 面试语音转文字 / interview_tts 文字合成朗读 / message_to_text 聊天语音转文字',
     `duration_ms` BIGINT       NOT NULL DEFAULT 0 COMMENT '模型调用实际耗时（毫秒，服务端单调时钟）：护栏的计费口径',
+    -- 大模型 token 消耗（V1.0.14）：纯新增观测维度，供后台「大模型消耗」聚合；厂商未回 usage 时后端写 0，不影响 duration_ms 计费口径
+    `prompt_tokens`     BIGINT  NULL DEFAULT NULL COMMENT '本次调用输入 token（厂商 usage.prompt_tokens，缺省写 0）',
+    `completion_tokens` BIGINT  NULL DEFAULT NULL COMMENT '本次调用输出 token（厂商 usage.completion_tokens，缺省写 0）',
+    `total_tokens`      BIGINT  NULL DEFAULT NULL COMMENT '本次调用总 token（prompt+completion，厂商给了就直接取，缺省写 0）',
     `success`     TINYINT      NOT NULL DEFAULT 1 COMMENT '是否成功：1 成功（扣预算） 0 失败（只留痕不扣）',
     `error_msg`   VARCHAR(255)          DEFAULT NULL COMMENT '失败原因摘要（成功为空），写入前截到 255',
     `create_time` DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '调用完成时间',
@@ -1002,7 +1007,7 @@ CREATE TABLE `im_wallet_transaction`
 (
     `id`            BIGINT      NOT NULL COMMENT '流水 ID（雪花）',
     `user_id`       BIGINT      NOT NULL COMMENT '钱包归属用户 ID',
-    `type`          VARCHAR(16) NOT NULL COMMENT '类型：recharge 充值 / gift 送礼 / checkin 签到 / adjust 后台调整 / transfer 转账 / packet 红包 / refund 红包过期退回',
+    `type`          VARCHAR(16) NOT NULL COMMENT '类型：recharge 充值 / gift 送礼 / checkin 签到 / adjust 后台调整 / transfer 转账 / packet 红包 / refund 红包过期退回 / ai_text 面试文字扣费 / ai_voice 面试语音扣费 / ai_video 面试视频扣费',
     `amount`        BIGINT      NOT NULL COMMENT '变动额（有符号，支出为负）',
     `balance_after` BIGINT      NOT NULL COMMENT '交易后余额快照',
     `ref_id`        BIGINT               DEFAULT NULL COMMENT '关联业务 ID（语义随 type 变：送礼存记录/房间 ID，transfer 存对方用户 ID，packet/refund 存红包 ID）',
@@ -1051,6 +1056,26 @@ CREATE TABLE `im_gift_record`
     KEY `idx_receiver_time` (`receiver_id`, `create_time`)
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4 COMMENT ='送礼流水（账本性质，只增不改）';
+
+-- AI 充值套餐档位（V1.0.14，归 im-user · 会员体系）：选套餐→模拟支付（MockPaymentSpi）→按 points+bonus 到账。
+-- price 单位「分」仅展示、非真实收款；下架仅前台隐藏，历史流水不受影响（账本只增不改）。
+CREATE TABLE `im_ai_package`
+(
+    `id`          BIGINT      NOT NULL COMMENT '主键（种子固定 1001~1004，后台新增走雪花）',
+    `name`        VARCHAR(64) NOT NULL COMMENT '套餐名（体验包/标准包/尊享包/豪华包）',
+    `price`       BIGINT      NOT NULL DEFAULT 0 COMMENT '展示价格，单位分（模拟支付仅展示，非真实收款）',
+    `points`      BIGINT      NOT NULL COMMENT '基础到账积分',
+    `bonus`       BIGINT      NOT NULL DEFAULT 0 COMMENT '额外赠送积分，实际入账 = points + bonus',
+    `tag`         VARCHAR(32)          DEFAULT NULL COMMENT '角标文案（如「最划算」），空则不显示',
+    `sort`        INT         NOT NULL DEFAULT 0 COMMENT '升序展示',
+    `status`      TINYINT     NOT NULL DEFAULT 1 COMMENT '状态：1 上架 0 下架（下架仅前台隐藏，历史流水不受影响）',
+    `create_time` DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `update_time` DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    `deleted`     TINYINT     NOT NULL DEFAULT 0 COMMENT '逻辑删除：0 未删除 1 已删除',
+    PRIMARY KEY (`id`),
+    KEY `idx_status_sort` (`status`, `sort`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='AI 充值套餐档位（会员体系：选套餐→模拟支付→按 points+bonus 到账，只增不删、下架即隐藏）';
 
 -- =====================================================================================
 --  十二、举报工单（im-admin）
@@ -1978,3 +2003,40 @@ CREATE TABLE `im_admin_operation_log`
     KEY `idx_module_action` (`module`, `action`)
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4 COMMENT ='管理员操作审计日志（仅追加：SHA256 哈希链防篡改，后端无更新/删除端点，verify 接口重算链）';
+
+-- =====================================================================================
+--  二十二、应用内系统告警（im-admin）
+--
+--  本节与 sql/versions/V1.0.13__system_alert.sql 逐字同构：这里靠文件头的 DROP 块
+--  保证幂等，那里靠 CREATE TABLE IF NOT EXISTS（存量库走后台「SQL 版本」页应用它）。
+--
+--  日志管理企业化增强的告警引擎落库处：定时扫描（AlertScanner）读 error.log/warn.log 尾窗
+--  与日志目录磁盘水位，命中阈值就经 SystemAlertService.raise 落一行；一条 = 一类持续告警的
+--  当前态。去重冷却：同 dedup_key 距 last_time 未过 im.admin.alert-cooldown-seconds 时只
+--  UPDATE last_time/occur_count/severity 不新插，让一行代表一段持续故障期而不是每扫一次刷一行。
+--  status 本期只自动落 FIRING、只手动 ACK（点确认记 ack_by/ack_time），RESOLVED 为预留态。
+--  本表无权限点、无种子（监控端点复用 system:monitor），是可再生的运维事实——回滚直接 DROP 不前像备份。
+-- =====================================================================================
+
+CREATE TABLE `im_system_alert`
+(
+    `id`          BIGINT      NOT NULL COMMENT '主键（雪花）',
+    `type`        VARCHAR(32) NOT NULL COMMENT '告警类型：ERROR_SPIKE / LOGIN_ANOMALY / TRANSCODE_FAIL / DISK_WATERMARK',
+    `severity`    VARCHAR(16) NOT NULL DEFAULT 'WARN' COMMENT '严重级别：INFO / WARN / CRITICAL（持续期内只升不降）',
+    `title`       VARCHAR(255)         DEFAULT NULL COMMENT '人看标题（如「错误率突增：最近 60s 新增 34 条 ERROR」）',
+    `detail`      TEXT                 DEFAULT NULL COMMENT '结构化明细 JSON（阈值/实际值/样本签名/目录占比等），供页面展开',
+    `dedup_key`   VARCHAR(128)         DEFAULT NULL COMMENT '去重键：同类型 + 稳定子维度（如磁盘档位），冷却窗内命中只更新本行',
+    `status`      VARCHAR(16) NOT NULL DEFAULT 'FIRING' COMMENT '状态：FIRING 触发中 / ACK 已确认 / RESOLVED 已恢复（本期仅 FIRING↔ACK）',
+    `occur_count` INT         NOT NULL DEFAULT 1 COMMENT '本行代表的持续期内累计命中次数（冷却窗内累加）',
+    `first_time`  DATETIME    NOT NULL COMMENT '首次触发时刻',
+    `last_time`   DATETIME    NOT NULL COMMENT '最近一次命中时刻，去重冷却窗据此判定',
+    `ack_by`      BIGINT               DEFAULT NULL COMMENT '确认人 adminId（未确认为 NULL）',
+    `ack_time`    DATETIME             DEFAULT NULL COMMENT '确认时刻',
+    `create_time` DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '落库时刻',
+    PRIMARY KEY (`id`),
+    -- 去重冷却的热查询：WHERE dedup_key=? AND last_time>=? ORDER BY last_time DESC LIMIT 1
+    KEY `idx_dedup_time` (`dedup_key`, `last_time`),
+    KEY `idx_type_time` (`type`, `last_time`),
+    KEY `idx_status` (`status`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='应用内系统告警（日志管理企业化增强：定时扫描判定落库，监控页展示 + 管理员 ack，去重冷却一行代表一段持续期）';

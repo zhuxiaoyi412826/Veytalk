@@ -7,6 +7,7 @@ import lombok.NoArgsConstructor;
 
 import java.io.Serial;
 import java.io.Serializable;
+import java.time.LocalDateTime;
 
 /**
  * AI 调用明细的查询条件（im-admin 组装、im-ai 执行）。
@@ -32,6 +33,12 @@ public class AdminAiUsageQueryDTO implements Serializable {
 
     /** 只看成功（true）或只看失败（false），null 不过滤 */
     private Boolean success;
+
+    /** 时间区间下界（含，按 create_time），null 不限（V1.0.14） */
+    private LocalDateTime startTime;
+
+    /** 时间区间上界（含，按 create_time），null 不限（V1.0.14） */
+    private LocalDateTime endTime;
 
     /** 页码，从 1 开始 */
     private long current;

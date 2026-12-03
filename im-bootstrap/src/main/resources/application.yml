@@ -405,6 +405,29 @@ im:
       session-ttl-seconds: 86400
       # 单文件最多分片数，防御性上限
       max-chunks: 100000
+    # 视频上传后服务端异步转码（把 HEVC/.mkv/.avi/.wmv 等归一成浏览器通用的 H.264+AAC faststart MP4）。
+    # 手机拍摄默认 H.265/HEVC、桌面浏览器多不能解视频轨（表现为「有声音没画面」），故上传后补一次 ffmpeg。
+    # ★ 依赖镜像/本机装有 ffmpeg+ffprobe；缺失时探测失败会放弃转码并保留原片（fail-safe），不报错、不阻断上传或启动。
+    transcode:
+      enabled: ${IM_TRANSCODE_ENABLED:true}
+      # 留空即用系统 PATH 上的 ffmpeg/ffprobe；裸机自装或镜像内路径不同时可显式指定
+      ffmpeg-path: ${IM_FFMPEG_PATH:}
+      ffprobe-path: ${IM_FFPROBE_PATH:}
+      # 并发转码路数，libx264 软编 CPU 密集，默认 1 避免打满机器拖慢接口
+      concurrency: 1
+      # 单个 ffmpeg/ffprobe 进程最长耗时（秒），超时杀进程、放弃转码、保留原片
+      timeout-seconds: 900
+      # 输出高度上限（超出按比例缩），0 表示不缩放
+      max-height: 1080
+      crf: 23
+      preset: veryfast
+      # true 只换元数据指向、原片留作孤儿（安全）；false 尝试删原对象
+      keep-original: true
+      tmp-dir: ${IM_TRANSCODE_TMP_DIR:${user.home}/im-transcode-tmp}
+      # 启动时回填存量：把已传坏的 HEVC 存量逐条重探、需要才补转（已是 H.264+mp4 幂等跳过）。
+      # 默认关：回填每轮重启都会对存量做一次下载+探测，库大时白耗 I/O；修存量那一次启动临时设
+      # IM_TRANSCODE_BACKFILL_ON_START=true 跑完即恢复（新上传视频的转码不受本项影响）
+      backfill-on-start: ${IM_TRANSCODE_BACKFILL_ON_START:false}
 
   # ---------------------------------------------------------------------------
   # 图片内容审核（鉴黄 + 血腥 / 暴力）
@@ -610,6 +633,23 @@ im:
     max-duration-seconds: 3600
 
   # ---------------------------------------------------------------------------
+  # 多人会议（直播板块，9 人全 mesh WebRTC）
+  #
+  # 独立会议房间：不落库、零 DDL，实时态全在 Redis（im:mtg:*），进程重启靠 TTL 收敛。
+  # ICE 清单直接复用 call 的 STUN/TURN 配置（buildIceServers 现签）。强降级口径：
+  # 全员恒传音频，仅 floor（发言人）与屏幕共享者开视频轨。键名对应 ImProperties.Meeting。
+  # ---------------------------------------------------------------------------
+  meeting:
+    # 总开关：关闭后 /api/meeting/config 回 enabled=false，前端发起入口禁用且 WS 信令静默丢弃
+    enabled: ${IM_MEETING_ENABLED:true}
+    # 含主持人在内的房间人数上限，服务端硬夹 [2,9]（mesh 每人 N-1 路上行，9 是家用带宽极限）
+    max-slots: ${IM_MEETING_MAX_SLOTS:9}
+    # 预留：会议无邀请态，此值与建房 REST 超时无关，仅与其他媒体段保持形状对齐
+    request-timeout-seconds: 60
+    # 单场会议最大时长（秒），超时服务端定时清扫下发 end（max-duration）并散会
+    max-duration-seconds: ${IM_MEETING_MAX_DURATION_SECONDS:3600}
+
+  # ---------------------------------------------------------------------------
   # 账号与多端登录（1.0.9 同端顶号）
   #
   # 一个账号可以在 PC / 手机 / 浏览器 / 小程序 各占一位同时在线，只有同一类设备超过下面
@@ -636,6 +676,31 @@ im:
     login-log-keep-days: 180
     # 设备管理页最多列几台已登记设备（防养号脚本把上千行塞进用户屏幕）
     device-list-max: 50
+
+  # ---------------------------------------------------------------------------
+  # AI 用量护栏（im-ai 的 AiGuardService）：面试额度与聊天转文字预算
+  #
+  # 面试额度拆两份独立池（都按账号终身累计、admin 豁免）：文字发送条数、电话/视频共用的
+  # 实时体验时长。旧的累计模型耗时预算（trial-seconds）现在只服务聊天语音转文字。
+  # 每一项都是每次调用现取的，后台「系统配置 · AI 护栏」改了立刻生效，不必重启；
+  # 这里的值只是后台没覆盖时的默认。键名对应 ImProperties.AiGuard。
+  # ---------------------------------------------------------------------------
+  ai-guard:
+    # 护栏总开关（应急旋钮）：关掉后所有账号不限额度也不查封禁，只剩接口限流兜底
+    enabled: ${IM_AI_GUARD_ENABLED:true}
+    # 聊天语音转文字（message_to_text）的累计模型耗时预算（秒）；面试不再从这里扣
+    trial-seconds: ${IM_AI_GUARD_TRIAL_SECONDS:180}
+    # 面试文字发送累计条数上限（键盘 + 按住说话），默认 10 条；0 = 对所有非 admin 停用
+    trial-text-messages: ${IM_AI_GUARD_TRIAL_TEXT_MESSAGES:10}
+    # 面试电话 + 视频共用的累计实时体验时长（秒），默认 180 即「3 分钟」；0 = 停用
+    trial-realtime-seconds: ${IM_AI_GUARD_TRIAL_REALTIME_SECONDS:180}
+    # 纯积分制三档单价（V1.0.14，面试 AI 一律扣钱包积分；trial-* 两键保留仅为旧配置不报错，不再门控额度）
+    # 文字每条扣分，默认 10
+    text-points: ${IM_AI_GUARD_TEXT_POINTS:10}
+    # 电话面试每分钟扣分（按通话墙上分钟向上取整），默认 100
+    voice-points-per-minute: ${IM_AI_GUARD_VOICE_POINTS_PER_MINUTE:100}
+    # 视频面试每分钟扣分（按通话墙上分钟向上取整），默认 500
+    video-points-per-minute: ${IM_AI_GUARD_VIDEO_POINTS_PER_MINUTE:500}
 
   # ---------------------------------------------------------------------------
   # 管理后台（im-admin）：举报受理闸门与看板缓存
@@ -683,6 +748,42 @@ im:
     # 日志管理页单次 tail 行数上限（三期）：文件最大 50MB，只允许尾读；
     # 后台不提供日志下载端点（那是一条把含手机号的文件外带出境的路）
     log-tail-max-lines: 2000
+
+    # ==================== 全链路检索 / 错误聚合 / 应用内告警 / 磁盘水位（三期补强）====================
+    # 全链路 traceId 检索：单个日志档一次扫描的行数上限（跨 info/warn/error/slowSql/slowApi 逐档扫尾窗）。
+    # 太小会漏掉较早的 span，太大一次请求要把几个 50MB 文件的尾部读进内存；5000 是「尾窗足够串起一次请求」的经验值。
+    trace-scan-lines: ${IM_ADMIN_TRACE_SCAN_LINES:5000}
+    # 全链路检索合并后的返回总条数上限，超限在 VO 里 truncated=true 明说，不让页面无限长
+    trace-max-lines: ${IM_ADMIN_TRACE_MAX_LINES:2000}
+    # 错误聚合：读 error.log 尾部做聚类时的扫描行数上限（同 trace-scan-lines 的尾窗理由）
+    error-cluster-scan-lines: ${IM_ADMIN_ERROR_CLUSTER_SCAN_LINES:5000}
+    # 应用内告警引擎总开关：关掉后 AlertScanner 不再扫描判定，已落库的历史告警仍可查（应急止噪用）
+    alert-enabled: ${IM_ADMIN_ALERT_ENABLED:true}
+    # 告警扫描周期（秒）。太短空转耗 I/O，太长故障发生后要等很久才出告警；60 秒是「分钟内可见」的折中
+    alert-scan-seconds: ${IM_ADMIN_ALERT_SCAN_SECONDS:60}
+    # 错误率突增阈值：单个扫描窗口内 error.log 新增行数超过它就发 ERROR_SPIKE 告警
+    error-rate-threshold: ${IM_ADMIN_ERROR_RATE_THRESHOLD:20}
+    # 登录异常风暴阈值：窗口内 warn.log 命中登录失效/code=1002 的次数超过它就发 LOGIN_ANOMALY
+    login-anomaly-threshold: ${IM_ADMIN_LOGIN_ANOMALY_THRESHOLD:30}
+    # 转码连续失败阈值：warn.log 内转码失败关键字连续达到 N 条发 TRANSCODE_FAIL（ffmpeg 缺失/成片失败的前兆）
+    transcode-fail-threshold: ${IM_ADMIN_TRANSCODE_FAIL_THRESHOLD:5}
+    # 同一 dedupKey 的冷却秒数：窗口内重复命中只更新 last_time/occur_count 不新插，防告警刷屏
+    alert-cooldown-seconds: ${IM_ADMIN_ALERT_COOLDOWN_SECONDS:600}
+    # 日志目录磁盘水位：占用达到 totalSizeCap 的这个百分比发 WARN
+    disk-warn-percent: ${IM_ADMIN_DISK_WARN_PERCENT:80}
+    # 磁盘水位临界百分比：超过它把 DISK_WATERMARK 升级为 CRITICAL（写满前最后的告警机会）
+    disk-critical-percent: ${IM_ADMIN_DISK_CRITICAL_PERCENT:95}
+
+    # ==================== 中间件运行体检（Redis / MySQL 实时查询，走应用已有连接，非读日志文件）====================
+    # Redis SLOWLOG GET 一次取的条目数上限：慢命令日志只在内存里滚动 slowlog-max-len 条，取多了拖慢这次后台请求；
+    # 20 条够看清「现在谁在把 Redis 拖住」，要更多靠调这个值重启，不在页面给输入口（防拿它扫全量）
+    redis-slowlog-count: ${IM_ADMIN_REDIS_SLOWLOG_COUNT:20}
+    # MySQL 慢查询表 mysql.slow_log 一次回读的行数上限（仅当服务端 log_output 含 TABLE 时可读）；
+    # 该表可能是全库最大的一张，必须 LIMIT 夹死。FILE 输出的慢日志走不到这条 SQL，由应用自身 SQL/slow-sql.log 档覆盖
+    mysql-slow-log-limit: ${IM_ADMIN_MYSQL_SLOW_LOG_LIMIT:50}
+    # MySQL SHOW FULL PROCESSLIST 展示行数上限：processlist 是瞬时快照，连接风暴时能刷出上千行，
+    # 截断只留前 N 行并在前端说明「已截断」，不把整张活动连接表塞进一个后台响应
+    mysql-processlist-limit: ${IM_ADMIN_MYSQL_PROCESSLIST_LIMIT:200}
 
   cors:
     # 前端 vite 开发服务器与预览服务器。http 与 https 两种方案都要放行：
@@ -1036,6 +1137,11 @@ im:
     total-size-cap: 5GB
     # 错误档留更久：量最小、复盘时最想翻
     error-max-history: 60
+    # JSON 机读通道（三期补强）：此布尔只声明期望态，不驱动实际行为——logback 早于 Spring 容器初始化，
+    # 是否双写 json/app.log 只由是否激活 json profile 决定（logback-spring.xml 的 <springProfile name="json">）。
+    # 无 json profile = 不双写、零额外磁盘；启用靠 SPRING_PROFILES_ACTIVE=prod,json，而非改这个值。
+    json:
+      enabled: ${IM_LOG_JSON_ENABLED:false}
 
 # ==============================================================================
 # 日志级别

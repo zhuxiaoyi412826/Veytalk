@@ -11,6 +11,8 @@ import com.im.ai.service.AiGuardService;
 import com.im.common.api.PageResult;
 import com.im.common.config.ImProperties;
 import com.im.common.domain.AdminAiOverviewDTO;
+import com.im.common.domain.AdminAiTokenQueryDTO;
+import com.im.common.domain.AdminAiTokenStatsDTO;
 import com.im.common.domain.AdminAiUsageDTO;
 import com.im.common.domain.AdminAiUsageQueryDTO;
 import com.im.common.domain.AdminAiUserDTO;
@@ -64,6 +66,8 @@ public class AiGuardAdminSpiImpl implements AdminAiGuardSpi {
                         "COALESCE(SUM(CASE WHEN create_time >= CURDATE() THEN 1 ELSE 0 END), 0) AS todayCalls",
                         "COALESCE(SUM(CASE WHEN success = 1 THEN duration_ms ELSE 0 END), 0) AS totalMs",
                         "COALESCE(SUM(CASE WHEN create_time >= CURDATE() THEN duration_ms ELSE 0 END), 0) AS todayMs",
+                        "COALESCE(SUM(total_tokens), 0) AS totalTokens",
+                        "COALESCE(SUM(CASE WHEN create_time >= CURDATE() THEN total_tokens ELSE 0 END), 0) AS todayTokens",
                         "COUNT(DISTINCT user_id) AS activeUsers",
                         "COALESCE(COUNT(DISTINCT CASE WHEN create_time >= CURDATE() THEN user_id END), 0) AS todayActiveUsers")));
         ImProperties.AiGuard config = imProperties.getAiGuard();
@@ -74,6 +78,8 @@ public class AiGuardAdminSpiImpl implements AdminAiGuardSpi {
                 .todayCalls(asLong(row.get("todayCalls")))
                 .totalMs(asLong(row.get("totalMs")))
                 .todayMs(asLong(row.get("todayMs")))
+                .totalTokens(asLong(row.get("totalTokens")))
+                .todayTokens(asLong(row.get("todayTokens")))
                 .activeUsers(asLong(row.get("activeUsers")))
                 .todayActiveUsers(asLong(row.get("todayActiveUsers")))
                 .bannedUsers(guardMapper.selectCount(Wrappers.<AiGuard>lambdaQuery()
@@ -98,7 +104,8 @@ public class AiGuardAdminSpiImpl implements AdminAiGuardSpi {
         }
         // 聚合翻页走手写 SQL：往实体映射会把没有对应字段的聚合别名静默丢成 0
         Page<Map<String, Object>> page = new Page<>(current, size);
-        IPage<Map<String, Object>> result = usageMapper.pageUserAgg(page, query.getUserId(), bannedIds);
+        IPage<Map<String, Object>> result = usageMapper.pageUserAgg(page, query.getUserId(), bannedIds,
+                query.getStartTime(), query.getEndTime(), trimTo(query.getSortBy(), 16));
         List<Map<String, Object>> rows = result.getRecords();
         if (rows.isEmpty()) {
             return PageResult.empty(current, size);
@@ -129,6 +136,7 @@ public class AiGuardAdminSpiImpl implements AdminAiGuardSpi {
                     .successCalls(asLong(row.get("success_calls")))
                     .totalMs(usedMs)
                     .todayMs(asLong(row.get("today_ms")))
+                    .totalTokens(asLong(row.get("total_tokens")))
                     .lastUsedTime(asDateTime(row.get("last_used_time")))
                     .budgetMs(budgetMs)
                     .remainingMs(unlimited ? -1L : Math.max(0L, budgetMs - usedMs))
@@ -153,6 +161,8 @@ public class AiGuardAdminSpiImpl implements AdminAiGuardSpi {
                         .eq(scene != null, AiUsage::getScene, scene)
                         .eq(query.getSuccess() != null, AiUsage::getSuccess,
                                 query.getSuccess() != null && query.getSuccess() ? 1 : 0)
+                        .ge(query.getStartTime() != null, AiUsage::getCreateTime, query.getStartTime())
+                        .le(query.getEndTime() != null, AiUsage::getCreateTime, query.getEndTime())
                         .orderByDesc(AiUsage::getCreateTime)
                         .orderByDesc(AiUsage::getId));
         List<AiUsage> rows = page.getRecords();
@@ -174,6 +184,9 @@ public class AiGuardAdminSpiImpl implements AdminAiGuardSpi {
                     .userName(displayOf(briefs.get(row.getUserId())))
                     .scene(row.getScene())
                     .durationMs(row.getDurationMs())
+                    .promptTokens(row.getPromptTokens())
+                    .completionTokens(row.getCompletionTokens())
+                    .totalTokens(row.getTotalTokens())
                     .success(row.getSuccess())
                     .errorMsg(row.getErrorMsg())
                     .createTime(row.getCreateTime())
@@ -226,13 +239,97 @@ public class AiGuardAdminSpiImpl implements AdminAiGuardSpi {
         log.info("[AI 护栏] 解封 userId={}, operator={}", userId, operatorId);
     }
 
+    @Override
+    public AdminAiTokenStatsDTO tokenStats(AdminAiTokenQueryDTO query) {
+        String scene = query == null ? null : trimTo(query.getScene(), 40);
+        Long userId = query == null ? null : query.getUserId();
+        LocalDateTime startTime = query == null ? null : query.getStartTime();
+        LocalDateTime endTime = query == null ? null : query.getEndTime();
+        // 总量一行聚合（命中区间的调用数 + 三项 token + 去重人数）
+        Map<String, Object> total = firstMap(usageMapper.selectMaps(tokenScope(Wrappers.<AiUsage>query()
+                .select("COUNT(*) AS totalCalls",
+                        "COALESCE(SUM(prompt_tokens), 0) AS totalPromptTokens",
+                        "COALESCE(SUM(completion_tokens), 0) AS totalCompletionTokens",
+                        "COALESCE(SUM(total_tokens), 0) AS totalTokens",
+                        "COUNT(DISTINCT user_id) AS activeUsers"), scene, userId, startTime, endTime)));
+        // 分场景：GROUP BY scene，总 token 倒序（同一次扫描，不叠下推 LIMIT）
+        List<Map<String, Object>> sceneRows = usageMapper.selectMaps(tokenScope(Wrappers.<AiUsage>query()
+                .select("scene",
+                        "COUNT(*) AS calls",
+                        "COALESCE(SUM(prompt_tokens), 0) AS promptTokens",
+                        "COALESCE(SUM(completion_tokens), 0) AS completionTokens",
+                        "COALESCE(SUM(total_tokens), 0) AS totalTokens")
+                .groupBy("scene").orderByDesc("totalTokens"), scene, userId, startTime, endTime));
+        // 按人：只在未限定单个人时取榜（限定单人时榜无意义），总 token 倒序取前若干名
+        List<Map<String, Object>> userRows = userId != null ? List.of()
+                : usageMapper.selectMaps(tokenScope(Wrappers.<AiUsage>query()
+                        .select("user_id",
+                                "COUNT(*) AS calls",
+                                "COALESCE(SUM(prompt_tokens), 0) AS promptTokens",
+                                "COALESCE(SUM(completion_tokens), 0) AS completionTokens",
+                                "COALESCE(SUM(total_tokens), 0) AS totalTokens")
+                        .groupBy("user_id").orderByDesc("totalTokens")
+                        .last("LIMIT " + TOP_USERS), scene, userId, startTime, endTime));
+
+        List<AdminAiTokenStatsDTO.SceneToken> byScene = new ArrayList<>(sceneRows.size());
+        for (Map<String, Object> r : sceneRows) {
+            byScene.add(AdminAiTokenStatsDTO.SceneToken.builder()
+                    .scene((String) r.get("scene"))
+                    .calls(asLong(r.get("calls")))
+                    .promptTokens(asLong(r.get("promptTokens")))
+                    .completionTokens(asLong(r.get("completionTokens")))
+                    .totalTokens(asLong(r.get("totalTokens")))
+                    .build());
+        }
+        List<AdminAiTokenStatsDTO.UserToken> byUser = new ArrayList<>(userRows.size());
+        if (!userRows.isEmpty()) {
+            Set<Long> userIds = new HashSet<>();
+            for (Map<String, Object> r : userRows) {
+                userIds.add(asLong(r.get("user_id")));
+            }
+            Map<Long, UserBriefDTO> briefs = userQuerySpi.listByIds(userIds);
+            for (Map<String, Object> r : userRows) {
+                long uid = asLong(r.get("user_id"));
+                byUser.add(AdminAiTokenStatsDTO.UserToken.builder()
+                        .userId(uid)
+                        .userName(displayOf(briefs.get(uid)))
+                        .calls(asLong(r.get("calls")))
+                        .promptTokens(asLong(r.get("promptTokens")))
+                        .completionTokens(asLong(r.get("completionTokens")))
+                        .totalTokens(asLong(r.get("totalTokens")))
+                        .build());
+            }
+        }
+        return AdminAiTokenStatsDTO.builder()
+                .totalCalls(asLong(total.get("totalCalls")))
+                .totalPromptTokens(asLong(total.get("totalPromptTokens")))
+                .totalCompletionTokens(asLong(total.get("totalCompletionTokens")))
+                .totalTokens(asLong(total.get("totalTokens")))
+                .activeUsers(asLong(total.get("activeUsers")))
+                .byScene(byScene)
+                .byUser(byUser)
+                .build();
+    }
+
     /* ==================== 内部装配 ==================== */
+
+    /** token 统计三块查询共用的过滤条件（时间区间/场景/用户均可空） */
+    private static com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<AiUsage> tokenScope(
+            com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<AiUsage> wrapper,
+            String scene, Long userId, LocalDateTime startTime, LocalDateTime endTime) {
+        return wrapper
+                .eq(scene != null, "scene", scene)
+                .eq(userId != null, "user_id", userId)
+                .ge(startTime != null, "create_time", startTime)
+                .le(endTime != null, "create_time", endTime);
+    }
 
     /** 烧钱榜：GROUP BY user_id 按累计扣预算耗时倒序取前几名 */
     private List<AdminAiOverviewDTO.TopUser> topUsers() {
         List<Map<String, Object>> rows = usageMapper.selectMaps(Wrappers.<AiUsage>query()
                 .select("user_id",
                         "COALESCE(SUM(CASE WHEN success = 1 THEN duration_ms ELSE 0 END), 0) AS total_ms",
+                        "COALESCE(SUM(total_tokens), 0) AS total_tokens",
                         "COUNT(*) AS calls")
                 .groupBy("user_id")
                 .orderByDesc("total_ms")
@@ -252,6 +349,7 @@ public class AiGuardAdminSpiImpl implements AdminAiGuardSpi {
                     .userId(userId)
                     .userName(displayOf(briefs.get(userId)))
                     .totalMs(asLong(row.get("total_ms")))
+                    .totalTokens(asLong(row.get("total_tokens")))
                     .calls(asLong(row.get("calls")))
                     .build());
         }

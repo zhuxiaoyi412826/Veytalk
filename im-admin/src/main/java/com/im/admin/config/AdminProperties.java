@@ -98,6 +98,84 @@ public class AdminProperties {
      */
     private int logTailMaxLines = 2000;
 
+    /* ==================== 全链路检索 / 错误聚合 / 告警引擎 / 磁盘水位（三期补强） ==================== */
+
+    /**
+     * traceId 全链路检索时，<b>单个日志档</b>一次扫描的行数上限（跨 info/warn/error/slowSql/slowApi 逐档扫尾窗）。
+     *
+     * <p>太小会漏掉较早的 span，太大一次请求要把几个 50MB 文件的尾部都读进内存。5000 是
+     * 「一次请求的全部日志足以落进这个尾窗」的经验值；真要翻远古链路走归档 date 参数，不靠抬这个。
+     */
+    private int traceScanLines = 5000;
+
+    /**
+     * 全链路检索合并后的<b>返回总条数</b>上限。跨档归并排序后超过它直接截断并在 VO 里置 {@code truncated=true}，
+     * 而不是静默丢掉——「看不全」必须是明说的，否则运维会误以为一次请求就这些日志。
+     */
+    private int traceMaxLines = 2000;
+
+    /** 错误聚合读 {@code error.log} 尾部做聚类时的扫描行数上限（同样是尾窗，不做全量重扫） */
+    private int errorClusterScanLines = 5000;
+
+    /**
+     * 应用内告警引擎总开关。关掉后 {@code AlertScanner} 不再扫描判定，但已落库的历史告警仍可查——
+     * 关掉的是「继续产生新告警」，不是「假装没告过」（与 {@link #enabled} 关举报入口同一个道理）。
+     */
+    private boolean alertEnabled = true;
+
+    /**
+     * 告警扫描周期（秒）。太短空转耗 I/O（每轮都要读几个日志文件尾部），太长故障发生后要等很久才出告警。
+     * 60 秒是「分钟内一定看得见」的折中；与 {@code @Scheduled} 固定频率配合，改这个值需重启生效。
+     */
+    private int alertScanSeconds = 60;
+
+    /** 错误率突增阈值：单个扫描窗口内 {@code error.log} 新增行数超过它就发 {@code ERROR_SPIKE} */
+    private int errorRateThreshold = 20;
+
+    /** 登录异常风暴阈值：窗口内 {@code warn.log} 命中登录失效 / code=1002 的次数超过它就发 {@code LOGIN_ANOMALY} */
+    private int loginAnomalyThreshold = 30;
+
+    /** 转码连续失败阈值：{@code warn.log} 内转码失败关键字连续达到 N 条发 {@code TRANSCODE_FAIL} */
+    private int transcodeFailThreshold = 5;
+
+    /**
+     * 同一 {@code dedupKey} 的冷却秒数。窗口内重复命中只更新 {@code last_time / occur_count} 不新插一行，
+     * 防的是「一次持续故障每 60 秒刷一条同样的告警把列表淹掉」——冷却窗内合并，让一条告警代表一段持续期。
+     */
+    private int alertCooldownSeconds = 600;
+
+    /** 日志目录磁盘水位 WARN 阈值（占 {@code im.log.total-size-cap} 的百分比） */
+    private int diskWarnPercent = 80;
+
+    /** 日志目录磁盘水位 CRITICAL 阈值（占 {@code im.log.total-size-cap} 的百分比），写满前最后的告警机会 */
+    private int diskCriticalPercent = 95;
+
+    /* ==================== 中间件运行体检（Redis / MySQL 实时查询，非日志文件） ==================== */
+
+    /**
+     * Redis {@code SLOWLOG GET} 一次取的条目数上限。
+     *
+     * <p>Redis 的慢命令日志只在内存里滚动 {@code slowlog-max-len} 条，取多了既没意义又拖慢这次后台请求。
+     * 20 条够看清「现在谁在把 Redis 拖住」；要更多靠调这个值重启，不在页面上给输入口（防拿它扫全量）。
+     */
+    private int redisSlowlogCount = 20;
+
+    /**
+     * MySQL 慢查询表 {@code mysql.slow_log} 一次回读的行数上限（仅当服务端 {@code log_output} 含 TABLE 时可读）。
+     *
+     * <p>该表可能是全库最大的一张（每条慢查询一行），必须 LIMIT 夹死；FILE 输出的慢日志本就走不到这条 SQL，
+     * 由应用自身的 {@code SQL/slow-sql.log} 档覆盖。
+     */
+    private int mysqlSlowLogLimit = 50;
+
+    /**
+     * MySQL {@code SHOW FULL PROCESSLIST} 展示行数上限。
+     *
+     * <p>processlist 是瞬时快照，连接风暴时能刷出上千行；截断只留前 N 行并在前端说明「已截断」，
+     * 不把整张活动连接表塞进一个后台响应。
+     */
+    private int mysqlProcesslistLimit = 200;
+
     /* ==================== SQL 版本管理（台账 1.0.5） ==================== */
 
     /**

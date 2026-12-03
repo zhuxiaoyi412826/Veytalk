@@ -63,6 +63,16 @@ public final class FileConvert {
             Map.entry("mkv", "video/x-matroska"),
             Map.entry("flv", "video/x-flv"),
             Map.entry("wmv", "video/x-ms-wmv"),
+            // 手机与电脑常见视频容器：白名单放行后必须在这里有对应 MIME，
+            // 否则下载落 octet-stream + attachment，转码完成前的原片在浏览器里连下载框都不弹
+            Map.entry("m4v", "video/mp4"),
+            Map.entry("3gp", "video/3gpp"),
+            Map.entry("3g2", "video/3gpp2"),
+            Map.entry("mpg", "video/mpeg"),
+            Map.entry("mpeg", "video/mpeg"),
+            Map.entry("ogv", "video/ogg"),
+            Map.entry("ts", "video/mp2t"),
+            Map.entry("m2ts", "video/mp2t"),
             Map.entry("pdf", "application/pdf"),
             Map.entry("json", "application/json"),
             // md / csv / log 归到纯文本：它们本质是文本，但绝不能按 text/html 渲染
@@ -165,9 +175,10 @@ public final class FileConvert {
         return ext != null && VIDEO_EXTS.contains(ext.toLowerCase(Locale.ROOT));
     }
 
-    /** 支持 inline 播放的视频扩展名 */
+    /** 支持 inline 播放的视频扩展名，与 FileBizType 视频白名单保持同步 */
     private static final Set<String> VIDEO_EXTS = Set.of(
-            "mp4", "webm", "ogg", "mov", "avi", "mkv", "flv", "wmv");
+            "mp4", "webm", "ogg", "mov", "avi", "mkv", "flv", "wmv",
+            "m4v", "3gp", "3g2", "mpg", "mpeg", "ogv", "ts", "m2ts");
 
     /**
      * 人类可读的文件大小。

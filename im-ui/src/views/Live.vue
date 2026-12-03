@@ -66,12 +66,16 @@ import { getToken } from '@/utils/token'
 import { wsBaseURL, isElectron, livePlayBase, remapPushUrl } from '@/utils/env'
 import { useAuthStore } from '@/stores/auth'
 import { useLinkmicStore } from '@/stores/linkmic'
+import { useMeetingStore } from '@/stores/meeting'
 import { useReportStore } from '@/stores/report'
 import { useSettingsStore } from '@/stores/settings'
 import UserAvatar from '@/components/UserAvatar.vue'
 import AnchorStatsDialog from '@/components/AnchorStatsDialog.vue'
 import ArticlePanel from '@/components/ArticlePanel.vue'
 import WorkFeed from '@/components/WorkFeed.vue'
+import VideoStage from '@/components/VideoStage.vue'
+import MeetingPanel from '@/components/MeetingPanel.vue'
+import MeetingStage from '@/components/MeetingStage.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -135,12 +139,29 @@ function openReplayRoom(item) {
   router.push({ name: 'live-room', params: { roomId: String(item.id) }, query: { replay: '1' } })
 }
 
-/* ==================== 顶层板块：直播 / 视频 / 文章 / 图片 / 音乐 / 小说 ==================== */
+/* ==================== 顶层板块：直播 / 视频 / 文章 / 图片 / 音乐 / 小说 / 会议 ==================== */
 /**
  * 顶层板块：live 直播间（默认），video 短视频信息流，article 文章，
- * image / music / novel 三个作品板块（共用 WorkFeed，只在卡片与弹层上按 type 分支）。
+ * image / music / novel 三个作品板块（共用 WorkFeed，只在卡片与弹层上按 type 分支），
+ * meeting 多人会议（MeetingPanel 大厅 + MeetingStage 浮层，进行中的会议切走 tab 也不收场）。
  */
 const activeTab = ref('live')
+/** 顶层板块清单：模板渲染 tab 与脚本判定当前板块共用一份，加一个板块只改这里 */
+const LOBBY_TABS = [
+  { key: 'live', label: '直播' },
+  { key: 'video', label: '视频' },
+  { key: 'article', label: '文章' },
+  { key: 'image', label: '图片' },
+  { key: 'music', label: '音乐' },
+  { key: 'novel', label: '小说' },
+  { key: 'meeting', label: '会议' }
+]
+
+/* ---------- 会议板块 ---------- */
+// 浮层是 store 的镜子：会开着时切去其它 tab / 其它页面都不该断会（与群通话浮层同设计），
+// 所以 MeetingStage 无条件挂在模板末尾，只进 onMounted 预热一次配置——
+// 「入口显隐依赖异步配置、却只在点击里拉配置」会把功能锁死，开发指南记录过这个坑
+const meeting = useMeetingStore()
 
 /* ---------- 视频板块：抖音式信息流（左一级频道 + 顶二级分类 + 搜索 + 自适应网格） ---------- */
 const videos = ref([])
@@ -223,39 +244,28 @@ function onVideoSearch() {
   loadVideos()
 }
 
-/* ---------- 视频板块：播放区（点卡片在此内联播放） ---------- */
+/* ---------- 视频板块：全屏播放层（点卡片进入，X 返回列表） ---------- */
 const playingVideo = ref(null)
-const playerEl = ref(null)
-// mediaUrl 是响应式的：首次返回空串并触发后台取 blob，取回后本 computed 自动变成 blob 地址
-const playSrc = computed(() => (playingVideo.value ? mediaUrl(playingVideo.value.fileUrl) : ''))
+// 播第几条与是否开着都收在 stage：VideoStage 靠这两个值定位当前视频
+const stage = reactive({ visible: false, index: 0 })
+
 function openVideo(v) {
+  const at = videos.value.indexOf(v)
+  if (at < 0) {
+    return
+  }
   playingVideo.value = v
+  stage.index = at
+  stage.visible = true
   reportVideoPlay(v.id)
   // 本地展示计数 +1，省一次重拉
   v.playCount = (v.playCount || 0) + 1
 }
+
 function closePlayer() {
+  stage.visible = false
   playingVideo.value = null
 }
-/**
- * 播放区那一行元数据，末尾拼上真实分辨率。
- * 点播视频是「一行一个原文件」（上传时不转码），没有多档可切，所以这里只报数不给选择器——
- * 前端放大像素那种「假 2K」只会变糊，与直播那种真多档不是一回事。
- */
-const playingVideoMeta = computed(() => {
-  const v = playingVideo.value
-  if (!v) return ''
-  const parts = [v.uploaderName, fmtDuration(v.duration), `${v.playCount || 0} 次播放`]
-  if (v.width && v.height) parts.push(`${v.width}×${v.height}`)
-  return parts.filter(Boolean).join(' · ')
-})
-// blob 地址到位后再驱动播放：mediaUrl 异步，src 还是空时 autoplay 不会重试
-watch(playSrc, (src) => {
-  if (src && playerEl.value) {
-    playerEl.value.load?.()
-    playerEl.value.play?.().catch(() => {})
-  }
-})
 
 function coverSrc(v) {
   return v.coverUrl ? mediaUrl(v.coverUrl) : ''
@@ -482,7 +492,8 @@ async function submitUpload() {
   }
 }
 
-// 首次切到视频板块才拉列表，避免进大厅就多打一次请求
+// 首次切到视频板块才拉列表，避免进大厅就多打一次请求；会议板块同理（配置已在 onMounted 预热，
+// 这里只补一次进行中列表拉取，MeetingPanel 挂载时自己也会拉，两边不冲突都是幂等读）
 watch(activeTab, (tab) => {
   if (tab === 'video') {
     if (!videoCategoriesLoaded) {
@@ -2104,6 +2115,9 @@ onMounted(() => {
     })
   }
   syncRoute()
+  // 会议配置预热：发起按钮显隐依赖 enabled，不预热入口会自锁（store 里注释同源的那个坑）；
+  // 无 roomId 的大厅与深链进房都可能开会，预热不区分形态，load 一次幂等缓存
+  meeting.ensureConfig()
 })
 
 onBeforeUnmount(() => {
@@ -2597,16 +2611,18 @@ watch(() => route.params.roomId, () => syncRoute())
 
     <!-- ==================== 大厅形态 ==================== -->
     <div v-else class="live-lobby">
-      <!-- 顶层板块切换：直播 / 视频 / 文章 / 图片 / 音乐 / 小说 -->
+      <!-- 顶层板块切换：直播 / 视频 / 文章 / 图片 / 音乐 / 小说（抖音式文字 tab，选中加粗 + 下划线指示条） -->
       <div class="live-lobby__tabs">
-        <el-radio-group v-model="activeTab" size="large">
-          <el-radio-button value="live">直播</el-radio-button>
-          <el-radio-button value="video">视频</el-radio-button>
-          <el-radio-button value="article">文章</el-radio-button>
-          <el-radio-button value="image">图片</el-radio-button>
-          <el-radio-button value="music">音乐</el-radio-button>
-          <el-radio-button value="novel">小说</el-radio-button>
-        </el-radio-group>
+        <button
+          v-for="tab in LOBBY_TABS"
+          :key="tab.key"
+          type="button"
+          class="live-lobby__tab"
+          :class="{ 'is-active': activeTab === tab.key }"
+          @click="activeTab = tab.key"
+        >
+          {{ tab.label }}
+        </button>
       </div>
 
       <!-- ===== 直播板块（原大厅）===== -->
@@ -2770,20 +2786,7 @@ watch(() => route.params.roomId, () => syncRoute())
               >{{ cat }}</span>
             </div>
 
-            <!-- 播放区：点下方卡片在此内联播放 -->
-            <div v-if="playingVideo" class="live-video__player">
-              <div class="live-video__player-bar">
-                <UserAvatar :src="playingVideo.uploaderAvatar" :name="playingVideo.uploaderName" :size="26" />
-                <div class="live-video__player-info">
-                  <div class="live-video__player-title im-ellipsis">{{ playingVideo.title }}</div>
-                  <div class="live-video__player-meta">{{ playingVideoMeta }}</div>
-                </div>
-                <el-button text @click="closePlayer">关闭 ✕</el-button>
-              </div>
-              <video ref="playerEl" class="live-video__video" :src="playSrc" controls autoplay playsinline></video>
-            </div>
-
-            <!-- 内容网格：一行约 5 个 × 三行，列数按屏宽 auto-fill 自适应 -->
+            <!-- 内容网格：一行 5 个（宽屏），窄屏自动降列；点卡片进全屏播放层 -->
             <div v-loading="videoLoading" class="video-feed__grid">
               <div v-for="v in videos" :key="v.id" class="video-card" @click="openVideo(v)">
                 <div class="video-card__cover">
@@ -2817,6 +2820,15 @@ watch(() => route.params.roomId, () => syncRoute())
               />
             </div>
           </div>
+
+          <!-- 全屏播放层：fixed 定位不占版面流，只在开着时挂载 -->
+          <VideoStage
+            v-if="stage.visible"
+            :videos="videos"
+            :index="stage.index"
+            @update:index="(i) => (stage.index = i)"
+            @close="closePlayer"
+          />
         </div>
       </template>
 
@@ -2830,6 +2842,9 @@ watch(() => route.params.roomId, () => syncRoute())
       <WorkFeed v-else-if="activeTab === 'image'" type="image" />
       <WorkFeed v-else-if="activeTab === 'music'" type="music" />
       <WorkFeed v-else-if="activeTab === 'novel'" type="novel" />
+
+      <!-- ===== 会议板块：会议大厅形态（发起/列表/凭码加入）；进行中的舞台在末尾浮层 ===== -->
+      <MeetingPanel v-else-if="activeTab === 'meeting'" />
     </div>
 
     <!-- ==================== 主播数据面板 ==================== -->
@@ -2939,7 +2954,7 @@ watch(() => route.params.roomId, () => syncRoute())
       <el-form label-width="72px">
         <el-form-item label="视频">
           <div class="live-up__row">
-            <input ref="videoInput" type="file" accept="video/*" hidden @change="onVideoChange" />
+            <input ref="videoInput" type="file" accept="video/*,.mp4,.mov,.m4v,.mkv,.avi,.flv,.wmv,.webm,.3gp,.mpg,.mpeg,.ts,.m2ts,.ogv" hidden @change="onVideoChange" />
             <el-button @click="videoInput && videoInput.click()">{{ videoFile ? '重新选择' : '选择视频文件' }}</el-button>
             <span v-if="videoFile" class="live-up__name im-ellipsis">{{ videoFile.name }}</span>
           </div>
@@ -2979,6 +2994,11 @@ watch(() => route.params.roomId, () => syncRoute())
         <el-button type="primary" :loading="uploading" @click="submitUpload">发布</el-button>
       </template>
     </el-dialog>
+
+    <!-- 多人会议舞台：fixed 浮层，meeting.visible 即整屏覆盖。无条件挂在这里而不是会议 tab 内：
+         进行中的会议是大厅/直播间之上的独立会话，切 tab 不能把它卸掉（流在 store 里，卸了组件不会断，
+         但重挂会重建全部 <video> 丢音频出口，与群通话浮层挂 MainLayout 同一个理由） -->
+    <MeetingStage />
   </div>
 </template>
 
@@ -4034,15 +4054,16 @@ watch(() => route.params.roomId, () => syncRoute())
 .live-card {
   border-radius: 10px;
   overflow: hidden;
-  background: #fff;
+  background: var(--im-panel, #fff);
   border: 1px solid var(--im-border, #e4e7ed);
   cursor: pointer;
-  transition: transform 0.15s, box-shadow 0.15s;
+  transition: transform 0.15s, box-shadow 0.15s, border-color 0.15s;
 }
 
 .live-card:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.1);
+  transform: translateY(-3px);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.14);
+  border-color: rgba(254, 44, 85, 0.35);
 }
 
 .live-card--ended {
@@ -4066,6 +4087,13 @@ watch(() => route.params.roomId, () => syncRoute())
   width: 100%;
   height: 100%;
   object-fit: cover;
+  transition: transform 0.25s ease, filter 0.2s ease;
+}
+
+.live-card:hover .live-card__cover img {
+  /* 悬停轻放大并提亮，与视频卡片同一手感：直播封面大多是抽帧，偏暗居多 */
+  transform: scale(1.04);
+  filter: brightness(1.08);
 }
 
 .live-card__placeholder {
@@ -4201,6 +4229,7 @@ watch(() => route.params.roomId, () => syncRoute())
 .live-card__title {
   font-size: 14px;
   font-weight: 600;
+  color: var(--im-text, #303133);
   margin-bottom: 6px;
 }
 
@@ -4209,7 +4238,7 @@ watch(() => route.params.roomId, () => syncRoute())
   align-items: center;
   gap: 6px;
   font-size: 12px;
-  color: #909399;
+  color: var(--im-text-secondary, #909399);
 }
 
 .live-card__source {
@@ -4319,11 +4348,47 @@ watch(() => route.params.roomId, () => syncRoute())
   }
 }
 
-/* ------------------------------ 顶层视频/直播双板块 ------------------------------ */
+/* ------------------------------ 顶层板块切换（抖音式） ------------------------------ */
 .live-lobby__tabs {
   display: flex;
+  align-items: center;
   justify-content: center;
+  gap: 28px;
   margin-bottom: 16px;
+  padding-bottom: 2px;
+  border-bottom: 1px solid var(--im-border, #e4e7ed);
+}
+
+.live-lobby__tab {
+  position: relative;
+  padding: 10px 2px;
+  border: 0;
+  background: none;
+  font-size: 15px;
+  color: var(--im-text-secondary, #909399);
+  cursor: pointer;
+  transition: color 0.15s;
+}
+
+.live-lobby__tab:hover {
+  color: var(--im-text, #303133);
+}
+
+.live-lobby__tab.is-active {
+  color: var(--im-text, #303133);
+  font-weight: 600;
+}
+
+.live-lobby__tab.is-active::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  transform: translateX(-50%);
+  width: 22px;
+  height: 3px;
+  border-radius: 2px;
+  background: #fe2c55;
 }
 
 /* ------------------------------ 视频板块 ------------------------------ */
@@ -4348,13 +4413,18 @@ watch(() => route.params.roomId, () => syncRoute())
   padding: 9px 14px;
   border-radius: 8px;
   font-size: 15px;
-  color: #18191c;
+  color: var(--im-text, #18191c);
   cursor: pointer;
   transition: background 0.15s, color 0.15s;
 }
 
 .video-feed__nav-item:hover {
   background: rgba(0, 0, 0, 0.05);
+}
+
+/* 深色模式下黑底上的「变亮」悬停没有意义，换成浅灰面（scoped 选择器仍带 data-v，能命中） */
+html.dark .video-feed__nav-item:hover {
+  background: var(--im-hover, #2c2d2e);
 }
 
 .video-feed__nav-item.is-active {
@@ -4390,15 +4460,15 @@ watch(() => route.params.roomId, () => syncRoute())
 .video-feed__cat {
   padding: 5px 14px;
   border-radius: 16px;
-  background: #f2f3f5;
+  background: var(--im-hover, #f2f3f5);
   font-size: 13px;
-  color: #4e5969;
+  color: var(--im-text-secondary, #4e5969);
   cursor: pointer;
   transition: background 0.15s, color 0.15s;
 }
 
 .video-feed__cat:hover {
-  background: #e5e6eb;
+  background: var(--im-active, #e5e6eb);
 }
 
 .video-feed__cat.is-active {
@@ -4406,66 +4476,37 @@ watch(() => route.params.roomId, () => syncRoute())
   color: #fff;
 }
 
-/* 内容网格：列数按屏宽 auto-fill，宽屏约 5 列；窄屏自动降列，卡片 16:9 竖排 */
+/* 内容网格：固定 5 列（≥1600px），窄屏逐级降列 —— 与抖音网页版「一行 5 个」对齐。
+   不再用 auto-fill：1920 宽屏下 auto-fill 会排出 8 列，「一行 5 个」的版式就守不住 */
 .video-feed__grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 16px 12px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 20px 14px;
   min-height: 120px;
 }
 
-.live-video__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 14px;
-  flex-wrap: wrap;
+@media (max-width: 1599px) {
+  .video-feed__grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
 }
 
-.live-video__count {
-  font-size: 13px;
-  color: #909399;
+@media (max-width: 1279px) {
+  .video-feed__grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 
-.live-video__player {
-  margin-bottom: 16px;
-  border: 1px solid var(--im-border, #e4e7ed);
-  border-radius: 8px;
-  overflow: hidden;
-  background: #000;
+@media (max-width: 900px) {
+  .video-feed__grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
-.live-video__player-bar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 12px;
-  background: #fff;
-}
-
-.live-video__player-info {
-  flex: 1;
-  min-width: 0;
-}
-
-.live-video__player-title {
-  font-size: 14px;
-  font-weight: 600;
-  color: #303133;
-}
-
-.live-video__player-meta {
-  font-size: 12px;
-  color: #909399;
-  margin-top: 2px;
-}
-
-.live-video__video {
-  display: block;
-  width: 100%;
-  max-height: 60vh;
-  background: #000;
+@media (max-width: 620px) {
+  .video-feed__grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 /* B 站风：无框卡片，封面 16:9 裁切，标题两行 */
@@ -4473,6 +4514,11 @@ watch(() => route.params.roomId, () => syncRoute())
   display: flex;
   flex-direction: column;
   cursor: pointer;
+  transition: transform 0.18s ease;
+}
+
+.video-card:hover {
+  transform: translateY(-3px);
 }
 
 .video-card__cover {
@@ -4498,6 +4544,13 @@ watch(() => route.params.roomId, () => syncRoute())
   height: 100%;
   object-fit: cover;
   display: block;
+  transition: transform 0.25s ease, filter 0.2s ease;
+}
+
+.video-card:hover .video-card__cover img {
+  /* 悬停轻放大并提亮：暗封面贴在暗背景里几乎看不出轮廓，抖音网页版就是这么补的 */
+  transform: scale(1.04);
+  filter: brightness(1.08);
 }
 
 .video-card__placeholder {
@@ -4570,7 +4623,7 @@ watch(() => route.params.roomId, () => syncRoute())
 .video-card__title {
   font-size: 14px;
   line-height: 20px;
-  color: #18191c;
+  color: var(--im-text, #18191c);
   margin-bottom: 6px;
   display: -webkit-box;
   -webkit-box-orient: vertical;

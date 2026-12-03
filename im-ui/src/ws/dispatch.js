@@ -9,6 +9,7 @@ import { useGroupStore } from '@/stores/group'
 import { useCallStore } from '@/stores/call'
 import { useGroupcallStore } from '@/stores/groupcall'
 import { useLinkmicStore } from '@/stores/linkmic'
+import { useMeetingStore } from '@/stores/meeting'
 import { useAnnounceStore } from '@/stores/announce'
 import { on, connect, send as wsSend } from './socket'
 import { summarize, useConversationStore } from '@/stores/conversation'
@@ -61,6 +62,7 @@ export function installWsDispatch() {
   const call = useCallStore()
   const groupcall = useGroupcallStore()
   const linkmic = useLinkmicStore()
+    const meeting = useMeetingStore()
   const announce = useAnnounceStore()
 
   // 点系统通知要跳到对应会话。notify 那层不认识 router（它也不该认识），
@@ -212,6 +214,12 @@ export function installWsDispatch() {
         wsSend('call', { action: 'reject', callId: data.callId, reason: 'busy-group-call' })
         return
       }
+      // 会议与通话是第四套独立的忙线键（服务端互不相认，已知取舍）：正在开会时代接 1:1 邀约，
+      // 两个全屏媒体会话会叠在一起抢同一颗摄像头
+      if (data && data.action === 'invite' && meeting.busy) {
+        wsSend('call', { action: 'reject', callId: data.callId, reason: 'busy-meeting' })
+        return
+      }
       call.onSignal(data)
     })
   )
@@ -224,12 +232,21 @@ export function installWsDispatch() {
         wsSend('groupcall', { action: 'reject', callId: data.callId, reason: 'busy-call' })
         return
       }
+      if (data && data.action === 'invite' && meeting.busy) {
+        wsSend('groupcall', { action: 'reject', callId: data.callId, reason: 'busy-meeting' })
+        return
+      }
       groupcall.onSignal(data)
     })
   )
 
   // 直播连麦信令：整帧交给连麦 store（request/accept/offer/answer/ice/leave/reject/failed，按 linkAction 裁决）
   disposers.push(on('linkmic-signal', (packet) => linkmic.onSignal(packet.data)))
+
+  // 多人会议信令：整帧交给会议 store（roster/member-join/member-leave/state/floor-changed/offer/answer/ice/end/failed）。
+  // 会议无 invite 帧（建房后凭码/列表加入，服务端不定向邀请），故本通道无需跨类型拒回分支；
+  // 反方向（我在开会时 call/groupcall 的 invite 到达）的拒回已分别在上面两个 handler 里做
+  disposers.push(on('meeting-signal', (packet) => meeting.onSignal(packet.data)))
 
   disposers.push(
     on('kickout', (packet) => {

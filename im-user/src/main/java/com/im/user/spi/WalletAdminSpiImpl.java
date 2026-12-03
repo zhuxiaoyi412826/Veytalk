@@ -5,9 +5,13 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.im.common.api.PageResult;
 import com.im.common.api.ResultCode;
+import com.im.common.config.ImProperties;
 import com.im.common.constant.ImConstants;
+import com.im.common.domain.AdminAiWalletOverviewDTO;
+import com.im.common.domain.AdminAiWalletUsageDTO;
 import com.im.common.domain.AdminBatchAdjustResultDTO;
 import com.im.common.domain.AdminGiftDTO;
+import com.im.common.domain.AdminRechargePackageDTO;
 import com.im.common.domain.AdminWalletDTO;
 import com.im.common.domain.AdminWalletOverviewDTO;
 import com.im.common.domain.AdminWalletQueryDTO;
@@ -17,11 +21,13 @@ import com.im.common.domain.AdminWalletTxQueryDTO;
 import com.im.common.exception.BusinessException;
 import com.im.common.spi.AdminWalletSpi;
 import com.im.common.util.TextUtil;
+import com.im.user.entity.AiPackage;
 import com.im.user.entity.Gift;
 import com.im.user.entity.User;
 import com.im.user.entity.UserWallet;
 import com.im.user.entity.WalletTransaction;
 import com.im.user.entity.WalletTxFlag;
+import com.im.user.mapper.AiPackageMapper;
 import com.im.user.mapper.GiftMapper;
 import com.im.user.mapper.UserMapper;
 import com.im.user.mapper.UserWalletMapper;
@@ -85,6 +91,8 @@ public class WalletAdminSpiImpl implements AdminWalletSpi {
     private final UserMapper userMapper;
     private final WalletTxFlagMapper txFlagMapper;
     private final WalletService walletService;
+    private final AiPackageMapper aiPackageMapper;
+    private final ImProperties imProperties;
 
     @Override
     public AdminWalletOverviewDTO overview() {
@@ -377,6 +385,229 @@ public class WalletAdminSpiImpl implements AdminWalletSpi {
         }
         fillFlags(result);
         return result;
+    }
+
+    /* ==================== AI 积分与套餐（V1.0.14） ==================== */
+
+    @Override
+    public PageResult<AdminAiWalletUsageDTO> aiUsagePage(LocalDateTime startTime, LocalDateTime endTime,
+                                                         long current, long size) {
+        long page = Math.max(1, current);
+        long limit = Math.min(Math.max(1, size), MAX_PAGE_SIZE);
+        // 先把三类 AI 扣分按人 GROUP BY 聚合，扣分额存负数、这里取绝对值累加
+        List<Map<String, Object>> rows = transactionMapper.selectMaps(Wrappers.<WalletTransaction>query()
+                .select("user_id AS userId",
+                        "COALESCE(SUM(CASE WHEN type = '" + ImConstants.WALLET_TX_AI_TEXT
+                                + "' THEN 1 ELSE 0 END), 0) AS textCount",
+                        "COALESCE(SUM(CASE WHEN type = '" + ImConstants.WALLET_TX_AI_VOICE
+                                + "' THEN 1 ELSE 0 END), 0) AS voiceCount",
+                        "COALESCE(SUM(CASE WHEN type = '" + ImConstants.WALLET_TX_AI_VIDEO
+                                + "' THEN 1 ELSE 0 END), 0) AS videoCount",
+                        "COALESCE(-SUM(CASE WHEN type = '" + ImConstants.WALLET_TX_AI_TEXT
+                                + "' THEN amount ELSE 0 END), 0) AS textSpent",
+                        "COALESCE(-SUM(CASE WHEN type = '" + ImConstants.WALLET_TX_AI_VOICE
+                                + "' THEN amount ELSE 0 END), 0) AS voiceSpent",
+                        "COALESCE(-SUM(CASE WHEN type = '" + ImConstants.WALLET_TX_AI_VIDEO
+                                + "' THEN amount ELSE 0 END), 0) AS videoSpent",
+                        "COALESCE(-SUM(amount), 0) AS totalSpent",
+                        "MAX(create_time) AS lastUsedTime")
+                .in("type", ImConstants.WALLET_TX_AI_TEXT, ImConstants.WALLET_TX_AI_VOICE, ImConstants.WALLET_TX_AI_VIDEO)
+                .ge(startTime != null, "create_time", startTime)
+                .le(endTime != null, "create_time", endTime)
+                .groupBy("user_id")
+                .orderByDesc("totalSpent")
+                .orderByAsc("user_id"));
+        if (rows.isEmpty()) {
+            return PageResult.empty(page, limit);
+        }
+        // 聚合行数按人收敛（远小于流水行数），内存分页即可，避免再叠一层 LIMIT OFFSET 深翻
+        int from = (int) Math.min((long) rows.size(), (page - 1) * limit);
+        int to = (int) Math.min((long) rows.size(), from + limit);
+        List<Map<String, Object>> window = rows.subList(from, to);
+        List<Long> userIds = new ArrayList<>(window.size());
+        for (Map<String, Object> row : window) {
+            long uid = asLong(row.get("userId"));
+            userIds.add(uid);
+        }
+        Map<Long, String> names = nicknamesOf(userIds);
+        Map<Long, UserWallet> wallets = walletByIds(userIds);
+        long voiceRate = Math.max(1L, imProperties.getAiGuard().getVoicePointsPerMinute());
+        long videoRate = Math.max(1L, imProperties.getAiGuard().getVideoPointsPerMinute());
+        List<AdminAiWalletUsageDTO> records = new ArrayList<>(window.size());
+        for (Map<String, Object> row : window) {
+            long uid = asLong(row.get("userId"));
+            UserWallet wallet = wallets.get(uid);
+            long voiceSpent = asLong(row.get("voiceSpent"));
+            long videoSpent = asLong(row.get("videoSpent"));
+            records.add(AdminAiWalletUsageDTO.builder()
+                    .userId(uid)
+                    .userName(names.getOrDefault(uid, DELETED_NICKNAME))
+                    .textCount(asLong(row.get("textCount")))
+                    .voiceCount(asLong(row.get("voiceCount")))
+                    .videoCount(asLong(row.get("videoCount")))
+                    .voiceMinutes(voiceSpent / voiceRate)
+                    .videoMinutes(videoSpent / videoRate)
+                    .textSpent(asLong(row.get("textSpent")))
+                    .voiceSpent(voiceSpent)
+                    .videoSpent(videoSpent)
+                    .totalSpent(asLong(row.get("totalSpent")))
+                    .balance(wallet == null || wallet.getBalance() == null ? 0L : wallet.getBalance())
+                    .rechargeTotal(wallet == null || wallet.getTotalRecharged() == null ? 0L : wallet.getTotalRecharged())
+                    .lastUsedTime(asDateTime(row.get("lastUsedTime")))
+                    .build());
+        }
+        return PageResult.of(records, rows.size(), page, limit);
+    }
+
+    @Override
+    public AdminAiWalletOverviewDTO aiOverview() {
+        LocalDateTime todayStart = LocalDate.now().atStartOfDay();
+        // 一条聚合拿全全站 AI 扣分的分类、今日、人数：type 三选一 + 负额取正
+        Map<String, Object> spend = firstMap(transactionMapper.selectMaps(Wrappers.<WalletTransaction>query()
+                .select("COALESCE(-SUM(amount), 0) AS totalSpent",
+                        "COUNT(*) AS totalTxCount",
+                        "COUNT(DISTINCT user_id) AS spendUsers",
+                        "COALESCE(-SUM(CASE WHEN type = '" + ImConstants.WALLET_TX_AI_TEXT
+                                + "' THEN amount ELSE 0 END), 0) AS textSpent",
+                        "COALESCE(-SUM(CASE WHEN type = '" + ImConstants.WALLET_TX_AI_VOICE
+                                + "' THEN amount ELSE 0 END), 0) AS voiceSpent",
+                        "COALESCE(-SUM(CASE WHEN type = '" + ImConstants.WALLET_TX_AI_VIDEO
+                                + "' THEN amount ELSE 0 END), 0) AS videoSpent")
+                .in("type", ImConstants.WALLET_TX_AI_TEXT, ImConstants.WALLET_TX_AI_VOICE, ImConstants.WALLET_TX_AI_VIDEO)));
+        Map<String, Object> today = firstMap(transactionMapper.selectMaps(Wrappers.<WalletTransaction>query()
+                .select("COALESCE(-SUM(amount), 0) AS todaySpent")
+                .in("type", ImConstants.WALLET_TX_AI_TEXT, ImConstants.WALLET_TX_AI_VOICE, ImConstants.WALLET_TX_AI_VIDEO)
+                .ge("create_time", todayStart)));
+        // 充值盘子与余额合计来自钱包主表，与 overview() 同源口径
+        Map<String, Object> walletTotals = firstMap(walletMapper.selectMaps(Wrappers.<UserWallet>query()
+                .select("COALESCE(SUM(total_recharged), 0) AS rechargeTotal",
+                        "COALESCE(SUM(balance), 0) AS balanceTotal")));
+        return AdminAiWalletOverviewDTO.builder()
+                .totalSpent(asLong(spend.get("totalSpent")))
+                .todaySpent(asLong(today.get("todaySpent")))
+                .textSpent(asLong(spend.get("textSpent")))
+                .voiceSpent(asLong(spend.get("voiceSpent")))
+                .videoSpent(asLong(spend.get("videoSpent")))
+                .totalTxCount(asLong(spend.get("totalTxCount")))
+                .spendUsers(asLong(spend.get("spendUsers")))
+                .rechargeTotal(asLong(walletTotals.get("rechargeTotal")))
+                .balanceTotal(asLong(walletTotals.get("balanceTotal")))
+                .build();
+    }
+
+    @Override
+    public List<AdminRechargePackageDTO> listPackages(boolean includeOffline) {
+        List<AiPackage> packages = aiPackageMapper.selectList(Wrappers.<AiPackage>lambdaQuery()
+                .eq(!includeOffline, AiPackage::getStatus, AiPackage.STATUS_ON)
+                .orderByAsc(AiPackage::getSort)
+                .orderByAsc(AiPackage::getId));
+        List<AdminRechargePackageDTO> result = new ArrayList<>(packages.size());
+        for (AiPackage pkg : packages) {
+            result.add(toPackageView(pkg));
+        }
+        return result;
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public AdminRechargePackageDTO savePackage(AdminRechargePackageDTO pkg) {
+        BusinessException.throwIf(pkg == null, ResultCode.BAD_REQUEST, "套餐内容不能为空");
+        String name = trimTo(pkg.getName(), 40);
+        BusinessException.throwIf(name == null, ResultCode.BAD_REQUEST, "套餐名必填");
+        long points = pkg.getPoints() == null ? 0L : pkg.getPoints();
+        long bonus = pkg.getBonus() == null ? 0L : pkg.getBonus();
+        long price = pkg.getPrice() == null ? 0L : pkg.getPrice();
+        BusinessException.throwIf(points <= 0, ResultCode.BAD_REQUEST, "到账积分必须为正数");
+        BusinessException.throwIf(bonus < 0 || price < 0, ResultCode.BAD_REQUEST, "赠送与价格不能为负");
+        int status = pkg.getStatus() == null ? AiPackage.STATUS_ON : pkg.getStatus();
+        int sort = pkg.getSort() == null ? 0 : pkg.getSort();
+        String tag = trimTo(pkg.getTag(), 20);
+        if (pkg.getId() == null) {
+            AiPackage row = new AiPackage();
+            row.setName(name);
+            row.setPrice(price);
+            row.setPoints(points);
+            row.setBonus(bonus);
+            row.setTag(tag);
+            row.setSort(sort);
+            row.setStatus(status);
+            aiPackageMapper.insert(row);
+            log.info("[套餐新增] id={}, name={}, points={}+{}", row.getId(), name, points, bonus);
+            return toPackageView(aiPackageMapper.selectById(row.getId()));
+        }
+        AiPackage existing = aiPackageMapper.selectById(pkg.getId());
+        BusinessException.throwIf(existing == null, ResultCode.NOT_FOUND, "套餐不存在");
+        aiPackageMapper.update(null, Wrappers.<AiPackage>lambdaUpdate()
+                .set(AiPackage::getName, name)
+                .set(AiPackage::getPrice, price)
+                .set(AiPackage::getPoints, points)
+                .set(AiPackage::getBonus, bonus)
+                .set(AiPackage::getTag, tag)
+                .set(AiPackage::getSort, sort)
+                .set(AiPackage::getStatus, status)
+                .set(AiPackage::getUpdateTime, LocalDateTime.now())
+                .eq(AiPackage::getId, pkg.getId()));
+        log.info("[套餐修改] id={}, name={}", pkg.getId(), name);
+        return toPackageView(aiPackageMapper.selectById(pkg.getId()));
+    }
+
+    @Override
+    public AdminRechargePackageDTO setPackageStatus(Long packageId, boolean onShelf) {
+        BusinessException.throwIf(packageId == null, ResultCode.BAD_REQUEST, "packageId 不能为空");
+        AiPackage pkg = aiPackageMapper.selectById(packageId);
+        if (pkg == null) {
+            return null;
+        }
+        int status = onShelf ? AiPackage.STATUS_ON : AiPackage.STATUS_OFF;
+        if (!Integer.valueOf(status).equals(pkg.getStatus())) {
+            aiPackageMapper.update(null, Wrappers.<AiPackage>lambdaUpdate()
+                    .set(AiPackage::getStatus, status)
+                    .set(AiPackage::getUpdateTime, LocalDateTime.now())
+                    .eq(AiPackage::getId, packageId));
+            log.info("[套餐{}] id={}, name={}", onShelf ? "上架" : "下架", packageId, pkg.getName());
+        }
+        return toPackageView(aiPackageMapper.selectById(packageId));
+    }
+
+    private AdminRechargePackageDTO toPackageView(AiPackage pkg) {
+        if (pkg == null) {
+            return null;
+        }
+        return AdminRechargePackageDTO.builder()
+                .id(pkg.getId())
+                .name(pkg.getName())
+                .price(pkg.getPrice())
+                .points(pkg.getPoints())
+                .bonus(pkg.getBonus())
+                .tag(pkg.getTag())
+                .sort(pkg.getSort())
+                .status(pkg.getStatus())
+                .createTime(pkg.getCreateTime())
+                .updateTime(pkg.getUpdateTime())
+                .build();
+    }
+
+    /** 按 ID 批取钱包行，装配 AI 积分页的余额与累计充值 */
+    private Map<Long, UserWallet> walletByIds(List<Long> userIds) {
+        if (userIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, UserWallet> result = new HashMap<>(userIds.size());
+        for (UserWallet wallet : walletMapper.selectByIds(userIds)) {
+            result.put(wallet.getUserId(), wallet);
+        }
+        return result;
+    }
+
+    /** JDBC 回读的 MAX(create_time) 可能是 LocalDateTime 也可能是 Timestamp，统一收成 LocalDateTime */
+    private static LocalDateTime asDateTime(Object value) {
+        if (value instanceof LocalDateTime time) {
+            return time;
+        }
+        if (value instanceof java.sql.Timestamp ts) {
+            return ts.toLocalDateTime();
+        }
+        return null;
     }
 
     /* ==================== 内部工具 ==================== */

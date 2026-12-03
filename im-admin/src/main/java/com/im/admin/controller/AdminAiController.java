@@ -8,6 +8,8 @@ import com.im.common.api.PageResult;
 import com.im.common.api.Result;
 import com.im.common.constant.ImConstants;
 import com.im.common.domain.AdminAiOverviewDTO;
+import com.im.common.domain.AdminAiTokenQueryDTO;
+import com.im.common.domain.AdminAiTokenStatsDTO;
 import com.im.common.domain.AdminAiUsageDTO;
 import com.im.common.domain.AdminAiUsageQueryDTO;
 import com.im.common.domain.AdminAiUserDTO;
@@ -66,6 +68,15 @@ public class AdminAiController {
     @GetMapping("/usage")
     public Result<PageResult<AdminAiUsageDTO>> pageUsage(AdminAiUsageQueryDTO query) {
         return Result.ok(adminAiService.pageUsage(query));
+    }
+
+    @Operation(summary = "大模型 token 消耗统计",
+            description = "V1.0.14：一次回总量 + 分场景 + 按人 token 倒序（前 10）。"
+                    + "startTime/endTime 按调用时间收敛（不传即全历史），scene/userId 可选精筛；"
+                    + "厂商未回 usage 的行 token 计 0，不影响调用次数口径")
+    @GetMapping("/tokens")
+    public Result<AdminAiTokenStatsDTO> tokenStats(AdminAiTokenQueryDTO query) {
+        return Result.ok(adminAiService.tokenStats(query));
     }
 
     @Operation(summary = "封禁 AI 功能",

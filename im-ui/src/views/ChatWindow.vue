@@ -877,6 +877,7 @@ import { fetchQuickReplies, replaceQuickReplies } from '@/api/conversation'
 import { fetchWallet, transfer as transferApi, sendPacket, fetchPacket, claimPacket } from '@/api/wallet'
 import { searchMessages, clearConversationMessages, flashViewMessage, toMessageText, translateMessage } from '@/api/message'
 import { transcribeAudio } from '@/api/ai'
+import { beginQuotaCall, endQuotaCall } from '@/utils/aiQuota'
 import { downloadFile, readAudioDuration, readImageSize, readVideoMetadata, isVideo, mediaUrlAsync, mediaForget } from '@/utils/media'
 import { openFilePicker } from '@/utils/picker'
 import { ocrImageText } from '@/utils/ocr'
@@ -2098,14 +2099,23 @@ async function transcribeVoiceToTextAndSend(blob) {
     return
   }
   transcribing.value = true
+  let billed = false
   try {
+    beginQuotaCall()
+    billed = true
     const text = ((await transcribeAudio(blob)) || '').trim()
+    endQuotaCall()
+    billed = false
     if (!text) {
       ElMessage.warning('没有识别到文字，请确认是否说清楚了')
       return
     }
     await chat.send(props.conversationId, { msgType: 1, content: text })
   } catch (error) {
+    // 转写本身失败（服务未配置/网络/额度尽）时补扣一次，不让在跑计数漏下去
+    if (billed) {
+      endQuotaCall()
+    }
     // 转写失败（服务未配置/网络）弹后端原因；文本发送失败（敏感词等）走业务错误文案
     if (isBusinessError(error)) {
       ElMessage.error(sendErrorText(error))

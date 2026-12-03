@@ -32,6 +32,39 @@ export function checkin() {
 }
 
 /**
+ * AI 充值套餐档位（V1.0.14）：只回上架的，按 sort 升序。
+ * 每项 { id, name, price(分), points, bonus, total(=points+bonus), tag }。
+ * @returns {Promise<Array<{ id: string, name: string, price: number, points: number, bonus: number, total: number, tag: string }>>}
+ */
+export function fetchPackages() {
+  return http.get('/wallet/packages', { silent: true })
+}
+
+/**
+ * 购买 AI 充值套餐：选套餐 → 模拟支付 → 按 total 到账（记 recharge 流水，refId=套餐 ID）。
+ * 下架/冻结套餐后端拒错。返回带最新余额的钱包概况。
+ * @param {string|number} packageId 套餐 ID
+ * @returns {Promise<{ balance: number, ... }>}
+ */
+export function buyPackage(packageId) {
+  return http.post(`/wallet/packages/${packageId}/buy`)
+}
+
+/**
+ * 积分明细：本人账本流水分页，新的在前。
+ *
+ * <p>只读、只查自己：后端按登录态取 userId，前端传不了别人的 ID（跨用户查看是后台的活）。
+ * type 为空表示全部类型，码表与后端 ImConstants.WALLET_TX_* 一致，见 Settings.vue 的 TX_TYPES。
+ * 单页上限 50 条由服务端夹住，这里传大了也不会多给。
+ *
+ * @param {{ current?: number, size?: number, type?: string }} params
+ * @returns {Promise<{ records: Array<{ txId: string, type: string, amount: number, balanceAfter: number, remark: string, createTime: string }>, total: number, current: number, size: number, pages: number }>}
+ */
+export function fetchWalletTx(params = {}) {
+  return http.get('/wallet/tx', { params, silent: true })
+}
+
+/**
  * 送礼：后端校验房间直播中 → 原子扣款 → 落流水 → 事务提交后广播飘屏。
  * @param {string|number} roomId 房间 ID
  * @param {string|number} giftId 礼物 ID

@@ -457,6 +457,56 @@ common 的 classpath 根下，打单 jar 后位于 `BOOT-INF/lib/im-common-*.jar
   Tomcat / Netty / Spring 的内部 DEBUG 一并放进来，刷屏到看不出自己的日志。
 - prod 与 dev 的差别只有两处：日志分级（prod 无 `com.im: debug`）与慢 SQL 是否同时进控制台。
 
+### 日志管理企业化增强（后台「日志管理」「监控告警」两屏）
+
+上面那套文件布局之上，`im-admin` 做了六项排障增强，全部读同一批落盘文件、不引外部依赖（除 JSON 通道的 encoder）：
+
+- **traceId 全链路检索**：每条日志 MDC 都带 `[traceId]` 与 `[uid:userId]`，`GET /api/admin/log/trace`
+  对 info/warn/error/慢SQL/慢接口 五档各取尾部 `trace-scan-lines` 行、按行首时间戳匹配后跨档归并升序，
+  命中总数超 `trace-max-lines` 截断并在响应 `truncated` 明说。**不依赖 ELK**——这是「一次请求跨了哪几档」
+  的轻量替代，深挖仍该登服务器 grep。`debug` 镜像与 `moderation` 档不纳入（后者无 traceId 语义）。
+- **错误聚合**：`GET /api/admin/monitor/error-clusters` 读 error.log 尾窗，按「异常类 FQN + 首个 `com.im.`
+  栈帧（去行号）」归一签名，message 里的纯数字/雪花 ID/十六进制串/URL 抹成占位符，使同因异常即使参数
+  不同也归一簇、按命中条数倒序。是**被动查看**（不判定不通知）。
+- **应用内告警引擎**：新表 `im_system_alert` + `AlertScanner`（`@Scheduled`，`alert-scan-seconds` 默认 60）
+  扫四类判据：错误突增（窗口内 error 新增行 > `error-rate-threshold`）、登录异常风暴（warn 里「登录状态已
+  失效」/`code=1002` > `login-anomaly-threshold`）、转码连续失败（warn 里 `[转码]` 失败关键字 ≥ `transcode-fail-threshold`）、
+  磁盘水位。同 `dedupKey` 在 `alert-cooldown-seconds` 冷却窗内**只更新 `last_time`/`occur_count` 不新插**。
+  前台 `GET /monitor/alerts`（翻页）、`GET /monitor/alerts/firing-count`（红点）、`POST /monitor/alert/{id}/ack`（确认）。
+  ★ 无「管理员专用广播」入口（`PushSpi.broadcast` 面向全体用户），故告警**降级为写表 + 监控页轮询 + 红点**，不推 WebSocket 帧。
+- **磁盘水位**：`GET /monitor/log-disk` 遍历 `im.log.home` 求总字节 + 分档，对照 `im.log.total-size-cap` 算占比
+  （短 TTL 缓存，避免每次 stat 全盘）。★ 诚实口径：分母是单 appender 滚动上限而非整机磁盘，占比可能 >100%，是相对配置的保守参照。
+- **看日志留痕**：`AdminOperationAspect` 对 GET 主动跳过（`isReadOnly`），故不能用注解；改由 `AdminReadAuditRecorder`
+  在**真正触碰隐私正文**的读取处（`read()`/`trace()`/审核证据图）显式 `record()` 一行进 `im_admin_operation_log` 哈希链，
+  **fail-open**（留痕失败只 `log.error`，绝不阻断查看）；纯元信息清单（`files()`/`archives()`）不审计，免得页面挂载即刷屏。
+- **JSON 日志通道**：`logback-spring.xml` 加 `LOGSTASH_FILE` appender（`LogstashEncoder`，写 `json/app.log`），
+  **仅 `<springProfile name="json">` 内挂 root**——默认不激活即不双写、零额外磁盘。JSON 供采集器机读，不接入人看的日志查看页。
+  启用：`SPRING_PROFILES_ACTIVE=prod,json`。依赖 `logstash-logback-encoder:8.0`（Jackson 3）。
+- **PII 值级脱敏**：`im-common` 的 `PiiScrubber` 按**值形态**识别大陆手机/身份证/银行卡/邮箱并中段打码（保留前 3 后 4），
+  接在 `SensitiveMasker.maskedJson()`「按字段名」脱敏之后作兜底（专治「换了字段名却装着手机号」）；logback 的
+  `PiiMessageConverter`（`%piiMsg`）让**落盘原文**也过一遍。只作用于 message 段，不碰密码转义那套，规避正则截断风险。
+
+相关配置键都在 `im.admin.*`（`AdminProperties`）与 `im.log.json.enabled`（`ImProperties.Log`），env 前缀 `IM_ADMIN_*`，默认值见下节部署文档。
+
+### 中间件运行体检（日志页里的 Redis / MySQL 实时查询）
+
+上面六项读的都是应用**自己的落盘日志文件**。但 MySQL / Redis 在各自独立容器里，应用容器看不到它们的服务器日志文件——
+所以「查 MySQL/Redis 日志」这条路不读文件，而是走应用**已有的连接**做**运行时查询**（`MiddlewareRuntimeService` + `GET /api/admin/log/{redis,mysql}`，
+权限沿用类级 `system:log`、同 `16-管理后台` 分组），**零 DDL、用户无需执行任何 SQL**：
+
+- **Redis**：`INFO`（版本/内存/连接/OPS/命中率/keyspace）、`CONFIG GET`（maxmemory 等关注项）、`SLOWLOG GET`（最近慢命令）。
+  spring-data-redis 4.0.7 已移除类型化 `slowLogGet`，慢命令退回 `RedisCommands.execute("SLOWLOG", "GET", count)` 原始调用 + 防御式解析。
+- **MySQL**：`SHOW GLOBAL VARIABLES` / `SHOW GLOBAL STATUS`（连接数/慢日志开关/运行时长等关注项）、`SHOW FULL PROCESSLIST`
+  （当前活动连接快照，超 `mysql-processlist-limit` 截断并置 `processTruncated`）；`log_output` 含 TABLE 时再读 `mysql.slow_log`，
+  否则 `slowLogReadable=false` 并引导看应用自身的 `SQL/slow-sql.log` 档。全部是只读语句（`SHOW`/`SELECT`），不碰任何写。
+- **fail-safe 是第一原则**：每段取数各自 try/catch，取到多少算多少；Redis 未配置 / `CONFIG`、`SLOWLOG` 被服务端禁用 / 无 `mysql.slow_log`
+  SELECT 权限，都只是把对应字段留空、`available`/`note` 里说明，**绝不让面板 500**。慢命令参数、processlist Info、慢查询 SQL 文本回吐前
+  统一过 `PiiScrubber.scrub()` 值级兜底（宁滥勿漏，遮掉的数字中段是有意为之）。
+- **MinIO 暂不做**：它没有等价的干净日志查询接口（要 `mc` 命令或管理凭据），本期排除。
+
+前端 `LogsView.vue` 底部两块面板（Redis / MySQL），**点一次查一次、不常驻轮询**（`SLOWLOG`/`PROCESSLIST` 每次都真打一趟中间件）。
+相关配置键 `im.admin.{redis-slowlog-count,mysql-slow-log-limit,mysql-processlist-limit}`（env `IM_ADMIN_*`）。
+
 ---
 
 ## 七、启动前端
@@ -1203,6 +1253,30 @@ java -jar im-bootstrap/target/im-server.jar
   `jfif` 的字节就是 JPEG、`opus` 装在 Ogg 容器里（MIME 同 `ogg`）、`avif` 是部分系统的截图默认格式，
   不支持 avif 的浏览器会退到点卡片下载，也比伪造成 png 存进去好（实际字节仍是 avif，存下来就是坏图）。
 
+### 视频上传 → 异步转码 → 原地替换
+
+手机拍摄的 HEVC 视频轨桌面浏览器普遍不解（表现为「有声音没画面」），所以 `VIDEO` / `MOMENT_VIDEO`
+上传落库后由服务端 ffmpeg 异步归一为 **H.264+AAC faststart MP4**（代码在 `im-file` 的 `com.im.file.transcode` 包，
+部署与配置口径见 [`md/部署/服务端视频转码.md`](md/部署/服务端视频转码.md)）。链路五步：
+
+1. **触发**：`FileServiceImpl#store` / `#storeMerged` 在 `insertRecord` 之后调 `VideoTranscodeService#submit`（只入队立即返回，
+   上传响应不受转码影响）；`instantReuse` 不触发。判定口径只有一条：`mp4 + h264 + aac/无声` 跳过，其余全转。
+2. **探测**：任务体重读行→ `FileStorage#download` 落临时文件 → `MediaProbe`（ProcessBuilder 调 ffprobe）读视频/音频轨编码；
+   重读是为了 backfill 与队列积压期间用户已删记录不白转，re-probe 则让重复提交幂等。
+3. **编码**：`FfmpegRunner` 拼 `libx264 + yuv420p + aac 128k + movflags +faststart`，高度超 `max-height` 按比例缩；
+   `waitFor(timeout)` 超时 `destroyForcibly`。
+4. **替换**：产物计 MD5 → `FileConvert.newObjectKey("mp4")` 上传 → `updateById` 改本行
+   `objectKey/ext/contentType/size/md5`。业务表存的是 `/api/file/download/{fileId}`（按 fileId 取字节），
+   所以下游引用零改动拿到可播版本；`url` 列不动，也不需要动。
+5. **清理**：`finally` 删临时文件；`keep-original=false` 时先确认无其它未删行复用同 objectKey（秒传共享字节）才删原对象。
+
+独立线程池 `transcodeExecutor`（core=max=`concurrency`，有界队列 200，队满放弃保原片）不复用通用池：
+libx264 软编是 CPU 密集且单条分钟的活，混池会把其它异步业务一起饿死。启动时
+`VideoTranscodeBackfillRunner`（`@EventListener(ApplicationReadyEvent)`，非 `ApplicationRunner`，与本模块既有口径一致）
+受 `backfill-on-start` 控制（**默认关**，避免每轮重启对存量重探/重下）：修存量那一次临时置
+`IM_TRANSCODE_BACKFILL_ON_START=true`，它会把存量视频逐条重提交，服务内 re-probe 幂等跳过已可播的，只修真正播不出的那批。
+★ 全链 fail-safe：ffmpeg 缺失/超时/文件损坏一律保留原片只记日志，没有任何失败路径会阻断上传或启动。
+
 ---
 
 ## 十二、远程控制（远程桌面）
@@ -1318,6 +1392,51 @@ HTTP 200 + Result JSON，前端按 Content-Type 区分两条路径。`GET /api/a
 中文不引分词器、按二元组切，英文/数字按连续词切；分块目标 500 字、超 900 硬切、Markdown 标题强制开新块；
 每轮检索前对比目录签名（相对路径+大小+修改时间），变了才重建并受 30 秒限频；每轮注入 top-4 片段、
 总计 ≤6000 字进提示词，历史消息防御性裁剪 30 条 / 单条 4000 字。知识库为空时面试照常进行，只是没有检索增强。
+
+### AI 视频面试与积分计费（纯积分制 + 会员充值）
+
+**三态无缝切换**：面试页支持「文字 / 语音 / 视频」在同一场面试里来回切，会话与监考不断。
+电话与视频本质是同一套半双工语音环（VAD 断句 → ASR → /chat SSE → TTS），视频态只是在语音态基础上
+叠加两样纯前端的东西：候选人本地摄像头预览 PiP（`getUserMedia({video})`，只回显不推流，零后端改造）
+与 AI「数字人」出镜。数字人用 `AiAvatar.vue` 纯 Canvas 绘制：神经音色把播放中 `<audio>` 经
+`AudioContext.createMediaElementSource → AnalyserNode` 取时域 RMS 驱动真口型（接线在 `speech.js`，
+系统音色拿不到音频流，回退按 `phase` 的节律动画）。摄像头权限拒绝/无设备时回语音态并提示。
+厂商级逼真数字人（阿里云数字人/硅基智能）是可插拔升级点，本期未接。
+
+**纯积分制计费**（V1.0.14，`AiChargeService` + `AiGuardService`）：面试 AI 从上轮「文字 10 条 / 实时 3 分钟」
+免费额度改为**一律扣钱包积分**——所有档位（含 admin）都扣，新用户首次使用须先充值；
+`im.ai-guard.enabled=false` 仍是「不限且不扣」的应急/开发总闸。
+
+| 场景 | 单价（默认，运行态可配） | 扣法 | 余额不足 |
+|---|---|---|---|
+| 文字（`interview_text`） | 10 积分/条 | /chat SSE 成功收尾后扣一条（本地先乐观扣、延迟对账） | 拒 `AI_POINTS_INSUFFICIENT(10010)`，前端弹「去充值」 |
+| 电话（`interview_realtime`，mode=voice） | 100 积分/分钟 | `realtime/start` 按余额算 `maxBillableMs`、`stop` 按通话墙上分钟**向上取整**结算（61s=2 分钟） | 同上；到点自动挂断 |
+| 视频（`interview_realtime`，mode=video） | 500 积分/分钟 | 同上，start 透传 mode | 同上 |
+
+扣费走 `WalletSpi.deduct`（流水 type `ai_text`/`ai_voice`/`ai_video`，条件 UPDATE 保证不超扣、不为负），
+异常一律 try 包裹只 warn 不阻断面试（与护栏故障不拦路一致）。旧的 `trial-seconds`（累计模型耗时预算）
+仍只服务聊天语音转文字 `message_to_text`，不在本次定价范围。`quotaView` 下发积分口径
+`{balance, textPoints, voicePointsPerMinute, videoPointsPerMinute, affordableText, affordableVoiceSeconds, affordableVideoSeconds}`，
+前端 `utils/aiQuota.js` 据此渲染「积分余额 + 预计消耗」并在发送/开通话前拦截。
+
+**充值套餐（会员）**：新表 `im_ai_package`（4 档种子 1001~1004：体验包/标准包/尊享包/豪华包，`price` 单位「分」仅展示、
+`points` 到账、`bonus` 赠送），前台 `GET /api/wallet/packages` 列出上架档、`POST /api/wallet/packages/{id}/buy`
+走 `MockPaymentSpi` 模拟支付后 `credit(points+bonus, type=recharge, refId=packageId)`；后台在「资金管理」页签增删改与上下架（复用 `system:wallet`）。
+
+**大模型消耗统计（token）**：`im_ai_usage` 增 `prompt_tokens/completion_tokens/total_tokens` 三列，
+`DashScopeChatClient.streamChat`（请求带 `stream_options.include_usage`）与 `AudioService` 从响应 usage 末帧捕获，厂商未回写 0；
+后台「AI 用量管控」新增 `GET /api/admin/ai/tokens`（总量 + 分场景 + 按人倒序，支持时间区间），「资金管理」的「AI 积分使用」页签按人聚合钱包 ai_* 扣分流水。
+
+**配置**（`im.ai-guard.*`，后台「系统配置 · AI 护栏」免重启可调）：
+
+| 配置 | 环境变量 | 默认 | 说明 |
+|---|---|---|---|
+| `enabled` | `IM_AI_GUARD_ENABLED` | `true` | 护栏总开关，关掉所有账号不限额度、不扣也不查封禁 |
+| `text-points` | `IM_AI_GUARD_TEXT_POINTS` | `10` | 面试文字每条扣分 |
+| `voice-points-per-minute` | `IM_AI_GUARD_VOICE_POINTS_PER_MINUTE` | `100` | 电话面试每分钟扣分（向上取整） |
+| `video-points-per-minute` | `IM_AI_GUARD_VIDEO_POINTS_PER_MINUTE` | `500` | 视频面试每分钟扣分（向上取整） |
+| `trial-seconds` | `IM_AI_GUARD_TRIAL_SECONDS` | `180` | 仅聊天语音转文字 `message_to_text` 的累计模型耗时预算 |
+| `trial-text-messages` / `trial-realtime-seconds` | `IM_AI_GUARD_TRIAL_*` | `10` / `180` | 旧体验额度键，纯积分制下保留兼容、不再门控额度 |
 
 ### 全网检索：消息搜索框的「网络」分组
 
@@ -1452,6 +1571,15 @@ Bing 在国内可直连、结果页结构近年稳定。配置项（`im.ai.web-s
 | `pk.duration-seconds` / `pk.max-duration-seconds` | — | `300` / `900` | 默认与上限时长（不设上限就能开一场永久 PK 把两个房间的观众锁死） |
 | `pk.gift-weight` / `pk.like-weight` / `pk.vote-weight` | — | `10` / `1` / `2` | 热度三项权重，调 0 即可屏蔽那一项（如 `gift-weight:0` 变纯人气对局） |
 | `pk.session-retention-minutes` | — | `1440` | 已结束会话与票数的保留时长——**Redis 是唯一存储**，过时就这场 PK 无任何痕迹 |
+
+**直播多人会议（会议板块：mesh 连麦 + 控场 + 屏幕共享）**（零 DDL，实时态全在 Redis `im:mtg:*`）：直播大厅第 7 个 tab「会议」，与 1:1 通话 / 群通话 / 连麦并列的**第四套媒体会话**，忙线键互不相认（已知取舍），跨类型互斥靠 `ws/dispatch.js` 前端拦截。
+
+- **拓扑与强降级（核心口径）**：9 人（含主持人，`max-slots` 服务端硬夹 [2,9]）**全 mesh**——人人两两直连，非主播中心星型。家用上行带宽抹不平 9 路视频，所以**全员恒传音频，仅 floor（发言人）与屏幕共享者允许视频轨 enabled=true**（`track.enabled` 不摘轨，mesh 的 N-1 路 sender 指同一条轨改一次全房生效）。这是服务端权威状态而不是客户端自律：`floorUserId` 与成员 `sharing` 都进花名册，后进房者从 `roster` 第一帧就知道该给谁摆大窗。★ 即便如此，发言人/共享者仍要向 8 路同时上传同一路视频，手机端上行压力大、易卡，主持人尽量用桌面端；真要做十几人稳定会议得上 SFU（另立项，本板块不含）。
+- **房间生命周期**：建房走 REST（`POST /api/meeting` 拿 meetingId + 6 位会议码，字符集去易混淆位可口头传达），主持人随后端 ws `join` 进 mesh；其他人凭码/列表加入（**不查好友也不锚定群**，登录 + 未满即可进）。`floor`/`mute`/`kick` 仅主持人（服务端也判）；**主持人离开即散会**（发起方控制的取舍），超 `max-duration-seconds` 由定时清扫下发 `end` 兜底。无邀请态、不落库：进程重启靠 TTL 收敛，库里堆「永远没结束的会议」反而是运维噪音。
+- **屏幕共享**：仅桌面端（`!isPcPointer()` 直接提示不支持，口径同 1:1 通话）；只采**一路** `getDisplayMedia` 存 store，经 `setVideoTrack`（`replaceTrack`，只换不停、所有权归 store）共享给全部引擎；接收端主画面 `object-fit: contain` + 移动端尝试全屏横屏（同连麦接收端策略）。共享期间共享者即画面焦点，停共享自动换回摄像头轨。
+- **与群通话的关系与边界**：mesh 内核（谁后进房谁发 offer、roster/member-join 帧、Redis 短锁读改写花名册）与 `stores/groupcall.js` 同源，差别只在入场资格与控场层；会议无邀请态，适合「口头发码、即进即开」的场景，需要定向拉人仍用群通话。阶段 B（会议「推给直播」广播，复用连麦合成链路）未实施。
+- **接口**：`GET /api/meeting/{config,active,info}`、`POST /api/meeting`（knife4j 组「24-多人会议」）；WS 上行 `meeting`（join/leave/offer/answer/ice/state/floor/mute/kick）、下行 `meeting-signal`（roster/member-join/member-leave/state/floor-changed/end/failed）。错误码 12011~12014（关闭/满员/不存在/非主持人）。ICE 直接复用 call 的 STUN/TURN 现签。
+- **配置**（`im.meeting.*`）：`enabled`（env `IM_MEETING_ENABLED`）/ `max-slots`（env `IM_MEETING_MAX_SLOTS`，默认 9）/ `max-duration-seconds`（env `IM_MEETING_MAX_DURATION_SECONDS`，默认 3600），仅 yml+env，未进取后台白名单。
 
 **自测启动**：① 建表 `im_live_room`（`sql/im_schema.sql`）；② `node electron/live-media-server.js`（8088）；③ 后端加载 `im.live` 配置；④ `npm run dev`（vite proxy 已含 `/hls`），手机与本机同 WiFi 打开控制台 `Network` 地址。完整部署、生产 Nginx 迁移与排障见 [`md/直播.md`](md/直播.md)。
 

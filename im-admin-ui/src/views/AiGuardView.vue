@@ -113,6 +113,127 @@
       </el-table>
     </el-card>
 
+    <!-- 大模型消耗（token 口径，V1.0.14） -->
+    <h3 class="section-title">大模型消耗</h3>
+    <div class="filters">
+      <el-date-picker
+        v-model="tokenRange"
+        type="datetimerange"
+        range-separator="至"
+        start-placeholder="开始时间"
+        end-placeholder="结束时间"
+        value-format="YYYY-MM-DDTHH:mm:ss"
+        class="range"
+        @change="loadTokens"
+      />
+      <el-select v-model="tokenQuery.scene" clearable placeholder="全部场景" class="scene" @change="loadTokens">
+        <el-option value="interview_chat" label="面试对话" />
+        <el-option value="interview_asr" label="面试语音转文字" />
+        <el-option value="interview_tts" label="文字合成朗读" />
+        <el-option value="message_to_text" label="聊天转文字" />
+      </el-select>
+      <el-input
+        v-model="tokenQuery.userId"
+        :maxlength="20"
+        clearable
+        class="uid"
+        placeholder="用户 ID"
+        @clear="loadTokens"
+        @keyup.enter="loadTokens"
+      />
+      <el-button :loading="tokenLoading" @click="loadTokens">
+        <el-icon><Search /></el-icon>
+        <span>查询</span>
+      </el-button>
+    </div>
+    <el-row :gutter="16" class="overview">
+      <el-col :lg="6" :md="12" :sm="12" :xs="12">
+        <el-card class="mb" shadow="never">
+          <div class="kpi">
+            <span class="kpi-value num">{{ formatNumber(tokenStats?.totalTokens) }}</span>
+            <span class="muted">区间总 token</span>
+          </div>
+        </el-card>
+      </el-col>
+      <el-col :lg="6" :md="12" :sm="12" :xs="12">
+        <el-card class="mb" shadow="never">
+          <div class="kpi">
+            <span class="kpi-value num">{{ formatNumber(tokenStats?.totalPromptTokens) }}</span>
+            <span class="muted">输入 token</span>
+          </div>
+        </el-card>
+      </el-col>
+      <el-col :lg="6" :md="12" :sm="12" :xs="12">
+        <el-card class="mb" shadow="never">
+          <div class="kpi">
+            <span class="kpi-value num">{{ formatNumber(tokenStats?.totalCompletionTokens) }}</span>
+            <span class="muted">输出 token</span>
+          </div>
+        </el-card>
+      </el-col>
+      <el-col :lg="6" :md="12" :sm="12" :xs="12">
+        <el-card class="mb" shadow="never">
+          <div class="kpi">
+            <span class="kpi-value num">{{ formatNumber(tokenStats?.activeUsers) }}</span>
+            <span class="muted">消耗人数</span>
+          </div>
+        </el-card>
+      </el-col>
+    </el-row>
+    <el-row :gutter="16">
+      <el-col :lg="12" :md="24" :xs="24">
+        <el-card shadow="never" class="mb">
+          <h4 class="sub-title">分场景消耗</h4>
+          <el-table v-loading="tokenLoading" :data="tokenStats?.byScene || []" size="small">
+            <el-table-column label="场景" min-width="120">
+              <template #default="{ row }">
+                <span class="muted">{{ sceneText(row.scene) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column align="right" label="调用" width="70">
+              <template #default="{ row }">
+                <span class="num">{{ formatNumber(row.calls) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column align="right" label="总 token" width="110">
+              <template #default="{ row }">
+                <span class="num">{{ formatNumber(row.totalTokens) }}</span>
+              </template>
+            </el-table-column>
+            <template #empty>
+              <el-empty description="区间内暂无 token 消耗" :image-size="60" />
+            </template>
+          </el-table>
+        </el-card>
+      </el-col>
+      <el-col :lg="12" :md="24" :xs="24">
+        <el-card shadow="never" class="mb">
+          <h4 class="sub-title">按人消耗（前 {{ (tokenStats?.byUser || []).length }} 人）</h4>
+          <el-table v-loading="tokenLoading" :data="tokenStats?.byUser || []" size="small">
+            <el-table-column label="用户" min-width="120">
+              <template #default="{ row }">
+                <span class="ellipsis">{{ row.userName || DELETED_NAME }}</span>
+                <span class="muted"> #{{ row.userId }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column align="right" label="调用" width="70">
+              <template #default="{ row }">
+                <span class="num">{{ formatNumber(row.calls) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column align="right" label="总 token" width="110">
+              <template #default="{ row }">
+                <span class="num">{{ formatNumber(row.totalTokens) }}</span>
+              </template>
+            </el-table-column>
+            <template #empty>
+              <el-empty description="区间内暂无 token 消耗" :image-size="60" />
+            </template>
+          </el-table>
+        </el-card>
+      </el-col>
+    </el-row>
+
     <!-- 按人聚合 -->
     <h3 class="section-title">用户用量</h3>
     <div class="filters">
@@ -126,6 +247,19 @@
         @keyup.enter="reloadUsers"
       />
       <el-checkbox v-model="userQuery.bannedOnly" @change="reloadUsers">只看已封禁</el-checkbox>
+      <el-select v-model="userQuery.sortBy" clearable placeholder="按耗时倒序" class="scene" @change="reloadUsers">
+        <el-option value="tokens" label="按 token 倒序" />
+      </el-select>
+      <el-date-picker
+        v-model="userRange"
+        type="datetimerange"
+        range-separator="至"
+        start-placeholder="开始时间"
+        end-placeholder="结束时间"
+        value-format="YYYY-MM-DDTHH:mm:ss"
+        class="range"
+        @change="reloadUsers"
+      />
       <el-button :loading="userLoading" @click="reloadUsers">
         <el-icon><Search /></el-icon>
         <span>查询</span>
@@ -149,6 +283,11 @@
         <el-table-column align="right" label="累计耗时" width="100">
           <template #default="{ row }">
             <span class="num">{{ msToSec(row.totalMs) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column align="right" label="总 token" width="100">
+          <template #default="{ row }">
+            <span class="num">{{ formatNumber(row.totalTokens) }}</span>
           </template>
         </el-table-column>
         <el-table-column align="right" label="今日耗时" width="100">
@@ -221,6 +360,16 @@
         <el-option :value="true" label="成功" />
         <el-option :value="false" label="失败" />
       </el-select>
+      <el-date-picker
+        v-model="usageRange"
+        type="datetimerange"
+        range-separator="至"
+        start-placeholder="开始时间"
+        end-placeholder="结束时间"
+        value-format="YYYY-MM-DDTHH:mm:ss"
+        class="range"
+        @change="reloadUsage"
+      />
       <el-button :loading="usageLoading" @click="reloadUsage">
         <el-icon><Search /></el-icon>
         <span>查询</span>
@@ -242,6 +391,21 @@
         <el-table-column align="right" label="耗时" width="80">
           <template #default="{ row }">
             <span class="num">{{ msToSec(row.durationMs) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column align="right" label="输入" width="80">
+          <template #default="{ row }">
+            <span class="num muted">{{ formatNumber(row.promptTokens) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column align="right" label="输出" width="80">
+          <template #default="{ row }">
+            <span class="num muted">{{ formatNumber(row.completionTokens) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column align="right" label="总 token" width="90">
+          <template #default="{ row }">
+            <span class="num">{{ formatNumber(row.totalTokens) }}</span>
           </template>
         </el-table-column>
         <el-table-column label="结果" width="70">
@@ -306,6 +470,7 @@ import {
   fetchAiOverview,
   fetchAiUserPage,
   fetchAiUsagePage,
+  fetchAiTokens,
   banAiUser,
   unbanAiUser
 } from '@/api/admin'
@@ -348,14 +513,19 @@ async function loadOverview() {
 const userRows = ref([])
 const userTotal = ref(0)
 const userLoading = ref(false)
-const userQuery = reactive({ userId: '', bannedOnly: false, current: 1, size: 20 })
+const userQuery = reactive({ userId: '', bannedOnly: false, sortBy: undefined, current: 1, size: 20 })
+const userRange = ref(null)
 
 async function loadUsers() {
   userLoading.value = true
   try {
+    const [uStart, uEnd] = userRange.value || []
     const page = await fetchAiUserPage({
       userId: digitsOrUndefined(userQuery.userId),
       bannedOnly: userQuery.bannedOnly || undefined,
+      startTime: uStart || undefined,
+      endTime: uEnd || undefined,
+      sortBy: userQuery.sortBy || undefined,
       current: userQuery.current,
       size: userQuery.size
     })
@@ -378,14 +548,18 @@ const usageRows = ref([])
 const usageTotal = ref(0)
 const usageLoading = ref(false)
 const usageQuery = reactive({ userId: '', scene: undefined, success: undefined, current: 1, size: 20 })
+const usageRange = ref(null)
 
 async function loadUsage() {
   usageLoading.value = true
   try {
+    const [gStart, gEnd] = usageRange.value || []
     const page = await fetchAiUsagePage({
       userId: digitsOrUndefined(usageQuery.userId),
       scene: usageQuery.scene || undefined,
       success: usageQuery.success,
+      startTime: gStart || undefined,
+      endTime: gEnd || undefined,
       current: usageQuery.current,
       size: usageQuery.size
     })
@@ -406,6 +580,29 @@ function reloadUsage() {
 function filterUsageBy(userId) {
   usageQuery.userId = String(userId)
   reloadUsage()
+}
+
+/* ===== 大模型消耗（token 口径，V1.0.14） ===== */
+const tokenStats = ref(null)
+const tokenLoading = ref(false)
+const tokenRange = ref(null)
+const tokenQuery = reactive({ scene: undefined, userId: '' })
+
+async function loadTokens() {
+  tokenLoading.value = true
+  try {
+    const [start, end] = tokenRange.value || []
+    tokenStats.value = await fetchAiTokens({
+      startTime: start || undefined,
+      endTime: end || undefined,
+      scene: tokenQuery.scene || undefined,
+      userId: digitsOrUndefined(tokenQuery.userId)
+    })
+  } catch {
+    // 保留上一次
+  } finally {
+    tokenLoading.value = false
+  }
 }
 
 /* ===== 封禁 / 解封 ===== */
@@ -482,6 +679,7 @@ function digitsOrUndefined(value) {
 
 onMounted(() => {
   loadOverview()
+  loadTokens()
   loadUsers()
   loadUsage()
 })
@@ -553,6 +751,10 @@ onMounted(() => {
 
 .result {
   width: 110px;
+}
+
+.range {
+  width: 340px;
 }
 
 .pager {

@@ -6,6 +6,8 @@ import com.im.common.domain.AdminAiUsageDTO;
 import com.im.common.domain.AdminAiUsageQueryDTO;
 import com.im.common.domain.AdminAiUserDTO;
 import com.im.common.domain.AdminAiUserQueryDTO;
+import com.im.common.domain.AdminAiTokenQueryDTO;
+import com.im.common.domain.AdminAiTokenStatsDTO;
 
 /**
  * AI 用量管控契约（四期第六批），由 im-ai 实现（{@code AiGuardAdminSpiImpl}）。
@@ -30,6 +32,12 @@ public interface AdminAiGuardSpi {
 
     /** 调用明细翻页，时间倒序 */
     PageResult<AdminAiUsageDTO> pageUsage(AdminAiUsageQueryDTO query);
+
+    /**
+     * 大模型 token 消耗统计（V1.0.14）：一次回总量 + 分场景 + 按人倒序。
+     * 数据源 {@code im_ai_usage} 的 token 三列，时间区间/场景/用户均可选过滤。
+     */
+    AdminAiTokenStatsDTO tokenStats(AdminAiTokenQueryDTO query);
 
     /**
      * 封禁某人的 AI 功能（幂等：已封禁再封只更新原因）。

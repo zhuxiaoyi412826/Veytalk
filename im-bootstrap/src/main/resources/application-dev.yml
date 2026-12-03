@@ -54,6 +54,17 @@ im:
     direct:
       enabled: true
 
+  file:
+    transcode:
+      # 本机 ffmpeg 不在系统 PATH（where.exe 查不到），主配置的 ffmpeg-path/ffprobe-path 留空会去 PATH 找→
+      # 探测失败→fail-safe 保留原片（表现为“视频仍黑屏”）。所以开发机必须显式指向已装好的绝对路径。
+      # 其他机器或换路径：改这两行，或用环境变量 IM_FFMPEG_PATH / IM_FFPROBE_PATH 覆盖（不必改本文件）。
+      ffmpeg-path: D:/software/electron-37.10.3/ffmpeg-master-latest-win64-gpl/ffmpeg-master-latest-win64-gpl/bin/ffmpeg.exe
+      ffprobe-path: D:/software/electron-37.10.3/ffmpeg-master-latest-win64-gpl/ffmpeg-master-latest-win64-gpl/bin/ffprobe.exe
+      # 存量回填开关：已完成一次性修存量（那 11 条 HEVC），改回 false。否则每次重启都会对存量逐条下载+探测，白耗 I/O。
+      # 以后若又积累了新的 HEVC 存量需要补转，再临时置 true 跑一次（幂等，已转好的会自动跳过）即回到 false。
+      backfill-on-start: false
+
 logging:
   level:
     # com.im 下的 Mapper 接口名就是 logger 名，DEBUG 级别会打出完整 SQL、

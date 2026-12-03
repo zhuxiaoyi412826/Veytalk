@@ -34,16 +34,18 @@ export function searchWeb(keyword) {
  * @param {object} options
  * @param {(delta:string)=>void} options.onDelta 每收到一段增量文本回调一次
  * @param {AbortSignal} [options.signal] 用于「停止生成」
+ * @param {'text'|'realtime'} [options.channel='text'] 发送通道：text=文字（扣文字条数池），
+ *        realtime=电话/视频通话内（时长由 realtime start/stop 结算，这里不逐条扣）
  * @returns {Promise<void>} done 事件后 resolve；error 事件/传输失败 reject
  */
-export async function streamInterviewChat(messages, { onDelta, signal } = {}) {
+export async function streamInterviewChat(messages, { onDelta, signal, channel = 'text' } = {}) {
   const response = await fetch(`${apiBaseURL()}/ai/interview/chat`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       [getTokenName()]: getToken() || ''
     },
-    body: JSON.stringify({ messages }),
+    body: JSON.stringify({ messages, channel }),
     signal
   })
 
@@ -191,10 +193,10 @@ export function interviewLeaveBeacon(sessionId, events = [], endReason = null) {
  * FormData 的 multipart boundary 交给浏览器自己填，鉴权头与主管线同一套。
  * 后端把失败收敛成 Result JSON，这里统一抛 Error 给调用方显示 msg。
  */
-export async function transcribeAudio(blob) {
+export async function transcribeAudio(blob, channel = 'text') {
   const form = new FormData()
   form.append('file', blob, 'speech.wav')
-  const response = await fetch(`${apiBaseURL()}/ai/interview/asr`, {
+  const response = await fetch(`${apiBaseURL()}/ai/interview/asr?channel=${channel}`, {
     method: 'POST',
     headers: { [getTokenName()]: getToken() || '' },
     body: form
@@ -204,6 +206,20 @@ export async function transcribeAudio(blob) {
     throw new Error(body.message || `语音转写失败（${body.code ?? response.status}）`)
   }
   return body.data?.text ?? ''
+}
+
+/**
+ * 开一通实时面试（电话/视频，按积分扣）：服务端先结算遗留通话，再按当前余额推导「最多能打多久」。
+ * mode=voice/video（默认 voice）。余额不够一分钟拒 10010，调用方据此拦下拨号；
+ * 成功回积分概况 {pointsEnabled, balance, mode, rate, maxSeconds}（maxSeconds=-1 表示不设上限）。
+ */
+export function startRealtime(mode = 'voice') {
+  return http.post('/ai/interview/realtime/start', null, { params: { mode }, silent: true })
+}
+
+/** 收尾实时通话：服务端按墙钟向上取整分钟扣分并记 ai_voice/ai_video 流水，回最新积分概况 {balance}。幂等 */
+export function stopRealtime() {
+  return http.post('/ai/interview/realtime/stop', null, { silent: true })
 }
 
 /**

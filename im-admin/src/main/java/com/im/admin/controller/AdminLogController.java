@@ -5,6 +5,10 @@ import cn.dev33.satoken.annotation.SaCheckPermission;
 import com.im.admin.dto.vo.LogArchiveVO;
 import com.im.admin.dto.vo.LogContentVO;
 import com.im.admin.dto.vo.LogFileVO;
+import com.im.admin.dto.vo.LogTraceVO;
+import com.im.admin.dto.vo.MySqlRuntimeVO;
+import com.im.admin.dto.vo.RedisRuntimeVO;
+import com.im.admin.monitor.MiddlewareRuntimeService;
 import com.im.admin.service.AdminLogService;
 import com.im.admin.service.AdminModerationService;
 import com.im.common.api.PageResult;
@@ -54,6 +58,26 @@ public class AdminLogController {
 
     private final AdminLogService adminLogService;
     private final AdminModerationService adminModerationService;
+    private final MiddlewareRuntimeService middlewareRuntimeService;
+
+    @Operation(summary = "Redis 运行体检",
+            description = "走应用已有的 Lettuce 连接实时查 Redis（INFO / CONFIG GET / SLOWLOG GET），不是读日志文件——"
+                    + "Redis 在独立容器里应用看不到它的文件，这条路零 DDL、零文件依赖。取不到时 available=false 并在 note 说明"
+                    + "（未配置 / 命令被禁用），绝不让面板 500；慢命令文本已过 PII 兜底。权限沿用类级 system:log")
+    @GetMapping("/redis")
+    public Result<RedisRuntimeVO> redisRuntime() {
+        return Result.ok(middlewareRuntimeService.redisRuntime());
+    }
+
+    @Operation(summary = "MySQL 运行体检",
+            description = "走应用已有的 JDBC 连接只读查询 MySQL（SHOW GLOBAL VARIABLES / STATUS / SHOW FULL PROCESSLIST，"
+                    + "log_output 含 TABLE 时再读 mysql.slow_log），不是读日志文件。mysql.slow_log 无权限或 FILE 输出时"
+                    + "slowLogReadable=false 并引导看应用的 SQL/slow-sql.log 档；processlist / 慢查询文本已过 PII 兜底，"
+                    + "processlist 超 mysql-processlist-limit 截断并置 processTruncated。权限沿用类级 system:log")
+    @GetMapping("/mysql")
+    public Result<MySqlRuntimeVO> mysqlRuntime() {
+        return Result.ok(middlewareRuntimeService.mysqlRuntime());
+    }
 
     @Operation(summary = "日志文件清单",
             description = "七个逻辑档（debug/info/warn/error/slowSql/slowApi/moderation）的存在性、"
@@ -86,6 +110,19 @@ public class AdminLogController {
     public Result<List<LogArchiveVO>> archives(
             @Parameter(description = "日志档 key") @RequestParam("key") String key) {
         return Result.ok(adminLogService.archives(key));
+    }
+
+    @Operation(summary = "traceId 全链路检索",
+            description = "按 traceId 或 userId（至少一个，都在时 AND 收窄）跨 info/warn/error/慢SQL/慢接口 五档拉一条时间线，"
+                    + "按行首时间戳升序归并；每档只扫尾部 trace-scan-lines 行，总数超 trace-max-lines 截断并置 truncated。"
+                    + "带 date 则扫该天归档分段。权限沿用类级 system:log（看的就是日志正文）")
+    @GetMapping("/trace")
+    public Result<LogTraceVO> trace(
+            @Parameter(description = "要串的 traceId（与 userId 至少一个）") @RequestParam(value = "traceId", required = false) String traceId,
+            @Parameter(description = "要串的 userId（与 traceId 至少一个）") @RequestParam(value = "userId", required = false) String userId,
+            @Parameter(description = "归档日期 yyyy-MM-dd，空则读当天活动文件") @RequestParam(value = "date", required = false) String date,
+            @Parameter(description = "单档尾读行数，服务端夹上限") @RequestParam(value = "scanLines", required = false) Integer scanLines) {
+        return Result.ok(adminLogService.trace(traceId, userId, date, scanLines));
     }
 
     @Operation(summary = "审核记录分页",

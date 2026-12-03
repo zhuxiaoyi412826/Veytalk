@@ -49,4 +49,21 @@ public interface FileMapper extends BaseMapper<FileEntity> {
                 .eq(FileEntity::getMd5, md5)
                 .eq(FileEntity::getStorageType, storageType));
     }
+
+    /**
+     * 取指定业务类型、当前存储下未删除的文件记录，供启动存量回填逐条转码。
+     *
+     * <p>{@code @TableLogic} 已自动过滤 {@code deleted=1} 的行；限定 {@code storage_type} 与秒传同理：
+     * 换过存储实现后旧行的对象键在当前存储里不存在，探它只会白白跑一趟 ffprobe/ffmpeg。
+     * 按 id 升序，让每次重启的 backfill 处理顺序稳定、日志可对齐。
+     */
+    default java.util.List<FileEntity> selectByBizTypesForStorage(java.util.Collection<String> bizTypes, String storageType) {
+        if (bizTypes == null || bizTypes.isEmpty()) {
+            return java.util.Collections.emptyList();
+        }
+        return selectList(Wrappers.<FileEntity>lambdaQuery()
+                .in(FileEntity::getBizType, bizTypes)
+                .eq(FileEntity::getStorageType, storageType)
+                .orderByAsc(FileEntity::getId));
+    }
 }

@@ -1,8 +1,11 @@
 package com.im.common.spi;
 
 import com.im.common.api.PageResult;
+import com.im.common.domain.AdminAiWalletOverviewDTO;
+import com.im.common.domain.AdminAiWalletUsageDTO;
 import com.im.common.domain.AdminBatchAdjustResultDTO;
 import com.im.common.domain.AdminGiftDTO;
+import com.im.common.domain.AdminRechargePackageDTO;
 import com.im.common.domain.AdminWalletDTO;
 import com.im.common.domain.AdminWalletOverviewDTO;
 import com.im.common.domain.AdminWalletQueryDTO;
@@ -10,6 +13,7 @@ import com.im.common.domain.AdminWalletTxDTO;
 import com.im.common.domain.AdminWalletTxFlagDTO;
 import com.im.common.domain.AdminWalletTxQueryDTO;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
 /**
@@ -156,4 +160,32 @@ public interface AdminWalletSpi {
      * 硬上限由调用方夹（防把全表拉进内存），昵称批量补齐与列表页同源。
      */
     List<AdminWalletTxDTO> listTransactionsForExport(AdminWalletTxQueryDTO query, int limit);
+
+    /**
+     * AI 积分使用（V1.0.14）：按人聚合 {@code type∈{ai_text,ai_voice,ai_video}} 的扣分流水，
+     * 总扣分倒序。时间区间可空（不过滤）；昵称/余额/累计充值由实现方装配。
+     */
+    PageResult<AdminAiWalletUsageDTO> aiUsagePage(LocalDateTime startTime, LocalDateTime endTime, long current, long size);
+
+    /** AI 积分使用顶部概览（V1.0.14）：全站 AI 总扣分/今日/分类与充值盘子。 */
+    AdminAiWalletOverviewDTO aiOverview();
+
+    /**
+     * 充值套餐列表（V1.0.14）。
+     *
+     * @param includeOffline true 含已下架（后台管理用），false 仅上架（前台用，按 sort 升序）
+     */
+    List<AdminRechargePackageDTO> listPackages(boolean includeOffline);
+
+    /**
+     * 新增或修改套餐（V1.0.14）：{@code pkg.id} 为空新增（雪花），否则更新。
+     * 实现方校验 name/points 必填、price/bonus 非负；status 为空默认上架。
+     */
+    AdminRechargePackageDTO savePackage(AdminRechargePackageDTO pkg);
+
+    /**
+     * 套餐上架 / 下架（V1.0.14）：只改 {@code status}，不删行——下架仅前台隐藏，
+     * 历史充值流水（refId=packageId）不受影响。{@code packageId} 不存在时返回 {@code null}。
+     */
+    AdminRechargePackageDTO setPackageStatus(Long packageId, boolean onShelf);
 }

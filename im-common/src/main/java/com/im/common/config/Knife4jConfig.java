@@ -216,6 +216,17 @@ public class Knife4jConfig {
     }
 
     /**
+     * 多人会议（直播板块：独立会议房间，9 人 mesh + floor 控场）。
+     *
+     * <p>不并进「18-通话与群机器人」：会议是独立房间体系（凭码加入、主持人控场、REST 建房），
+     * 与 1:1 通话的邀请-接听语义不同源，混在一组看文档的人会误以为建房也要走 groupcall 那套。
+     */
+    @Bean
+    public GroupedOpenApi meetingApi() {
+        return build("24-多人会议", "/api/meeting/**");
+    }
+
+    /**
      * 按路径前缀分组，而不是按包名。
      *
      * <p>按包名分组的版本实测过：当时七个分组各自都返回了全部 60 个接口，过滤根本没生效，

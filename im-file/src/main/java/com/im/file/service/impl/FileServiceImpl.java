@@ -18,6 +18,7 @@ import com.im.file.mapper.FileMapper;
 import com.im.file.service.FileService;
 import com.im.file.service.FileTicketService;
 import com.im.file.storage.FileStorage;
+import com.im.file.transcode.VideoTranscodeService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
@@ -52,6 +53,7 @@ public class FileServiceImpl implements FileService {
     private final FileStorage fileStorage;
     private final FileTicketService ticketService;
     private final ImProperties imProperties;
+    private final VideoTranscodeService videoTranscodeService;
     private final ObjectProvider<MessageSpi> messageSpiProvider;
     private final ObjectProvider<UserProfileSpi> userProfileSpiProvider;
 
@@ -92,6 +94,7 @@ public class FileServiceImpl implements FileService {
                 contentType, objectKey, bytes.length, md5, cmd.getDuration());
         log.info("[文件] 上传成功: fileId={}, bizType={}, size={}, uploader={}",
                 entity.getId(), bizType.getCode(), bytes.length, cmd.getUploaderId());
+        submitTranscode(bizType, entity);
         return entity;
     }
 
@@ -155,7 +158,21 @@ public class FileServiceImpl implements FileService {
                 contentType, objectKey, size, md5, upload.getDuration());
         log.info("[文件] 分片合并上传成功: fileId={}, bizType={}, size={}, uploader={}",
                 entity.getId(), bizType.getCode(), size, upload.getUploaderId());
+        submitTranscode(bizType, entity);
         return entity;
+    }
+
+    /**
+     * 视频板块与动态附视频的新上传提交异步转码（非浏览器通用编码归一为 H.264+AAC mp4）。
+     *
+     * <p>{@link #instantReuse} 刻意不触发：秒传复用的是既有字节，若源行转过码则其 md5 已改、
+     * 同源重传本就不会命中；若未转，backfill 重启时会补，不值得在复用路径上再挂一次任务。
+     * 本方法不抛异常（submit 内部全吞），绝不影响上传主链路。
+     */
+    private void submitTranscode(FileBizType bizType, FileEntity entity) {
+        if (bizType == FileBizType.VIDEO || bizType == FileBizType.MOMENT_VIDEO) {
+            videoTranscodeService.submit(entity);
+        }
     }
 
     /**

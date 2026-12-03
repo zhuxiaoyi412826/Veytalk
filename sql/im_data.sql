@@ -71,6 +71,9 @@ DELETE FROM `im_interview_session`   WHERE `id` BETWEEN 2300 AND 2399;
 DELETE FROM `im_gift`                WHERE `id` BETWEEN 5000 AND 5999;
 DELETE FROM `im_user_wallet`         WHERE `user_id` < 10000;
 
+-- AI 充值套餐四档（种子 id 1000~1004）。★ 只删本段：后台新增的雪花档与已下架档不受重跑影响。
+DELETE FROM `im_ai_package`          WHERE `id` BETWEEN 1000 AND 1099;
+
 -- 法定文本三份 v1（1301~1303）。★ 只删这一段而不整表清空：im_agreement 里的行是
 -- 「某个时刻我们对用户承诺过什么」的原件，重跑本文件不应该把运营已经发出去的 v2、v3 抹掉。
 -- im_user_agreement 一行不种也不删：它是证据流水，演示账号不需要假证据（见第 11 节末尾）。
@@ -490,6 +493,14 @@ INSERT INTO `im_user_wallet` (`user_id`, `balance`, `total_recharged`)
 VALUES (1, 10000, 10000),
        (1001, 1000, 1000),
        (1002, 1000, 1000);
+
+-- AI 面试充值套餐四档（V1.0.14 会员体系：选套餐→模拟支付→按 points+bonus 到账）。
+-- price 单位「分」仅展示与模拟支付（非真实收款）；id 固定 1001~1004，与 V1.0.14 增量脚本一致。
+INSERT INTO `im_ai_package` (`id`, `name`, `price`, `points`, `bonus`, `tag`, `sort`, `status`)
+VALUES (1001, '体验包', 100, 100, 0, NULL, 10, 1),
+       (1002, '标准包', 1000, 1000, 200, '较划算', 20, 1),
+       (1003, '尊享包', 3000, 3000, 1000, '推荐', 30, 1),
+       (1004, '豪华包', 10000, 10000, 5000, '最划算', 40, 1);
 
 -- -------------------------------------------------------------------------------------
 -- 11. 法定文本三份 v1（im-user）

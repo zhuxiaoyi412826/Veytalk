@@ -380,6 +380,15 @@ public final class ImConstants {
     public static final String WALLET_TX_LIVE_PAY = "live_pay";
 
     /**
+     * 面试 AI 纯积分制（V1.0.14）的三个扣费类型：一次文字 {@code ai_text}、
+     * 一次语音通话结算 {@code ai_voice}、一次视频通话结算 {@code ai_video}。均为负额行（扣用户），
+     * ref_id 不填（无单一业务实体）。新取值只靠 varchar(16) 容纳，不改表。
+     */
+    public static final String WALLET_TX_AI_TEXT = "ai_text";
+    public static final String WALLET_TX_AI_VOICE = "ai_voice";
+    public static final String WALLET_TX_AI_VIDEO = "ai_video";
+
+    /**
      * 敏感字段名关键词：字段名转小写后包含任一关键词，其值就不允许明文进日志。
      *
      * <p>用子串匹配而不是精确匹配，是为了覆盖 oldPassword / newPassword / accessToken

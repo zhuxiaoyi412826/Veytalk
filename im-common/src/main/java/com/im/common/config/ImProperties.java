@@ -33,6 +33,7 @@ public class ImProperties {
     private Intelligence intelligence = new Intelligence();
     private Wallet wallet = new Wallet();
     private LinkMic linkmic = new LinkMic();
+    private Meeting meeting = new Meeting();
     private AiGuard aiGuard = new AiGuard();
     private Account account = new Account();
 
@@ -85,6 +86,7 @@ public class ImProperties {
         private Local local = new Local();
         private Minio minio = new Minio();
         private Upload upload = new Upload();
+        private Transcode transcode = new Transcode();
 
         @Data
         public static class Local {
@@ -128,6 +130,53 @@ public class ImProperties {
             private long sessionTtlSeconds = 24 * 60 * 60;
             /** 单文件最多分片数，防御性上限，避免 totalChunks 被算成天文数字撑爆磁盘 */
             private int maxChunks = 100_000;
+        }
+
+        /**
+         * 视频上传后的服务端转码（统一产出浏览器通用的 H.264+AAC faststart MP4）。
+         *
+         * <p>存在理由：手机拍摄默认 H.265/HEVC、电脑上传常见 .mkv/.avi/.wmv，这些容器或编码
+         * 桌面浏览器不一能解（HEVC 普遍表现为「只有声音没画面」），而 {@code <video>} 只能播它
+         * 原生支持的格式。上传后异步跑一次 ffmpeg 归一到 H.264+AAC+mp4，是最省心的根治口径
+         * （与前端 Electron 端本机压缩互补：那条只在桌面客户端做，Web 端直传原片时就轮到本模块兜底）。
+         *
+         * <p>★ 依赖外部 {@code ffmpeg}/{@code ffprobe} 可执行文件：镜像未内置或本机未装时，
+         * 探测会失败、任务直接放弃并保留原片（fail-safe），绝不报错阻断上传或启动。
+         */
+        @Data
+        public static class Transcode {
+            /** 总开关：关掉后既不触发新上传转码，也不跑存量回填（退回纯原片存储） */
+            private boolean enabled = true;
+            /** ffmpeg 可执行文件路径；留空则用系统 PATH 上的 ffmpeg */
+            private String ffmpegPath = "";
+            /** ffprobe 可执行文件路径；留空则用系统 PATH 上的 ffprobe */
+            private String ffprobePath = "";
+            /**
+             * 并发转码线程数，默认 1。libx264 软编是 CPU 密集操作，一台机器同时开多路会把 CPU 打满
+             * 进而拖慢接口响应，故保守取 1；只有明确知道服务器 CPU 富余才上调。
+             */
+            private int concurrency = 1;
+            /** 单个 ffmpeg / ffprobe 进程的最长耗时（秒），超时强制杀进程并放弃转码、保留原片 */
+            private long timeoutSeconds = 900;
+            /** 输出最高分辨率（高度），超出按比例缩小；0 表示保持原始尺寸不缩放 */
+            private int maxHeight = 1080;
+            /** x264 质量因子（越小越清晰、体积越大），默认 23 是 ffmpeg 推荐折中 */
+            private int crf = 23;
+            /** x264 preset（越慢压缩率越高），默认 veryfast 兼顾服务器 CPU 与产出速度 */
+            private String preset = "veryfast";
+            /** 转码成功后是否保留原始对象：true 只换元数据指向、原片留作孤儿（安全）；false 尝试删除原对象 */
+            private boolean keepOriginal = true;
+            /** 转码临时目录（下载原片与写产物都用它），任务结束即清理 */
+            private String tmpDir = System.getProperty("user.home") + "/im-transcode-tmp";
+            /**
+             * 启动时是否回填存量：把 {@code im_file} 里已存在的 video/moment_video 逐条重新探测、
+             * 需要时补转（用来一次性修好上线前已经传坏的 HEVC 存量）。幂等：已是 H.264+mp4 的直接跳过。
+             *
+             * <p>★ 默认 {@code false}：回填会对每一条存量做一次「下载 + ffprobe 探测」（即使最终跳过重编码），
+             * 库大时每轮重启都扫一遍不划算。正确用法是修存量那一次启动临时置 {@code true}（见 {@code IM_TRANSCODE_BACKFILL_ON_START}），
+             * 修完回到 {@code false}；新上传的视频不受本项影响，始终会转。
+             */
+            private boolean backfillOnStart = false;
         }
     }
 
@@ -266,6 +315,12 @@ public class ImProperties {
          */
         private int wsGroupCallCount = 600;
         private int wsGroupCallSeconds = 60;
+        /**
+         * WebSocket 通道单用户多人会议信令频率：9 人 mesh 的 trickle-ICE 帧量比群通话还高一档
+         * （每人 8 路 PeerConnection），闸门比照群通话略放宽，同样只防脚本无限刷 Redis。
+         */
+        private int wsMeetingCount = 900;
+        private int wsMeetingSeconds = 60;
     }
 
     /**
@@ -473,6 +528,21 @@ public class ImProperties {
         private String totalSizeCap = "5GB";
         /** 错误档单独留更久：出事时最想翻的就是历史错误，而它的量级最小 */
         private int errorMaxHistory = 60;
+        /**
+         * JSON 采集通道旋钮。
+         *
+         * <p>★ 这个 bean 只把 key 与默认值写进类型系统（给配置元数据/文档用），<b>不驱动实际行为</b>：
+         * logback 初始化早于 Spring 容器，它只按 profile 决定是否挂 LOGSTASH_FILE appender——
+         * 真正启用 JSON 通道靠激活 {@code json} profile（{@code SPRING_PROFILES_ACTIVE=prod,json}），
+         * 而非这里的布尔值。二者默认都是关（无 json profile = 不双写、零额外磁盘）。
+         */
+        private Json json = new Json();
+
+        @Data
+        public static class Json {
+            /** JSON 通道期望态（仅作声明/文档口径；实际以 {@code json} profile 是否激活为准） */
+            private boolean enabled = false;
+        }
     }
 
     /**
@@ -565,11 +635,31 @@ public class ImProperties {
         /** 护栏总开关：关掉后所有账号不限预算也不查封禁（只剩限流兜底），仅供运维应急放行 */
         private boolean enabled = true;
         /**
-         * 非 admin 账号的累计模型调用预算（秒），默认 180 即「3 分钟体验」。
-         * 是累计口径而不是每日重置：预算花完的人本来就不是目标用户，按天刷新等于白送。
-         * 调成 0 即对所有非 admin 一刀切停用付费 AI 能力（比关掉护栏更安全）。
+         * 仅聊天语音转文字（message_to_text）的累计模型调用预算（秒），默认 180。
+         * 面试额度已拆成下面的文字条数池与实时时长池，不再从这份预算扣；
+         * 是累计口径而不是每日重置。调成 0 即对所有非 admin 停用聊天转文字。
          */
         private long trialSeconds = 180;
+        /**
+         * 非 admin 面试文字发送累计条数上限（键盘发送 + 按住说话转文字后发送），默认 10 条。
+         * 花完即拒（10009）；admin 不受限。调成 0 = 对所有非 admin 停用面试文字发送。
+         */
+        private int trialTextMessages = 10;
+        /**
+         * 非 admin 面试电话 + 视频共用的累计实时体验时长（秒），默认 180 即「3 分钟」。
+         * 按通话墙上时长累计（服务端 start/stop 结算），花完即拒（10007）；admin 不受限。
+         */
+        private long trialRealtimeSeconds = 180;
+        /**
+         * 纯积分制下面试文字每条扣的积分，默认 10。（V1.0.14）
+         * 面试 AI 已从「免费体验额度」改为「一律扣钱包积分」，本字段是文字场景单价；
+         * 上面的 trialTextMessages / trialRealtimeSeconds 保留字段仅为旧配置不报错，不再用于额度门控。
+         */
+        private long textPoints = 10;
+        /** 纯积分制下电话面试每分钟扣的积分（按通话墙上分钟向上取整），默认 100。 */
+        private long voicePointsPerMinute = 100;
+        /** 纯积分制下视频面试每分钟扣的积分（按通话墙上分钟向上取整），默认 500。 */
+        private long videoPointsPerMinute = 500;
     }
 
     /**
@@ -591,6 +681,30 @@ public class ImProperties {
         /** 上麦申请超时（秒）：主播在此时长内未应答，服务端主动下发 timeout 并作废该次申请 */
         private int requestTimeoutSeconds = 60;
         /** 单次连麦最长时长（秒），超时由服务端下发 leave 兜底 */
+        private int maxDurationSeconds = 3600;
+    }
+
+    /**
+     * 多人会议（直播板块：9 人全 mesh + floor 控场 + 可选推直播广播）。
+     *
+     * <p>拓扑是 mesh（类群通话，人人两两直连，不经服务器转发媒体），但不同于群通话：
+     * 会议房间独立于群，凭 meetingId/会议码加入；且默认所有人<b>只传音频</b>，仅当前
+     * 发言人（floor）与屏幕共享者开视频轨——否则 9 人 mesh 的手机上行必然崩。
+     * 服务端把 {@link #maxSlots} 硬夹到 {@code [2, 9]}（见 MeetingSignalingService）。
+     *
+     * <p>与 {@link LinkMic} 同理，配置落在 {@code im.*}（im-common）而非 im-live：信令服务在
+     * im-websocket，它只依赖 im-common；ICE 同样复用 {@code CallSignalingService.buildIceServers}。
+     * 会议实时态全部在 Redis（不落库、零 DDL），进程重启靠 TTL 收敛。
+     */
+    @Data
+    public static class Meeting {
+        /** 总开关：关掉后入口整体禁用，REST 回 enabled=false，WS 信令拒接（MEETING_DISABLED） */
+        private boolean enabled = true;
+        /** 会议同时在场人数上限（<b>含主持人</b>），默认 9，服务端夹 [2, 9]，超限回 MEETING_FULL */
+        private int maxSlots = 9;
+        /** 邀请应答超时（秒）：被邀者在此时长内未处理，服务端作废该次邀请 */
+        private int requestTimeoutSeconds = 60;
+        /** 单场会议最长时长（秒），到期由服务端下发 end 兜底散会 */
         private int maxDurationSeconds = 3600;
     }
 

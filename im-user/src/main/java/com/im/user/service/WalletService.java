@@ -1,6 +1,9 @@
 package com.im.user.service;
 
+import com.im.common.api.PageResult;
 import com.im.common.domain.GiftBriefDTO;
+import com.im.user.dto.vo.AiPackageVO;
+import com.im.user.dto.vo.WalletTxVO;
 import com.im.user.dto.vo.WalletVO;
 
 import java.util.List;
@@ -43,9 +46,34 @@ public interface WalletService {
     /** 每日签到：按自然日去重赠送积分；重复签到抛 {@code CHECKIN_ALREADY_DONE}；返回刷新后的钱包视图 */
     WalletVO checkin(Long userId);
 
+    /**
+     * 积分明细：本人账本流水分页，按流水 ID 倒序（新的在前）。
+     *
+     * <p>只读本人，没有「查别人的明细」这条路——账本里躺着的是余额快照与消费事由，
+     * 属于个人数据，跨用户访问一律走后台 {@code /api/admin/wallet/tx}（要 {@code system:wallet} 权限）。
+     *
+     * @param type    流水类型串，空表示全部；不在码表内的串只会筛出空集，不报错
+     * @param current 页码，从 1 开始
+     * @param size    每页条数，实现方夹在上限内（防止把设置页的列表接口当成导账本用）
+     */
+    PageResult<WalletTxVO> transactions(Long userId, String type, long current, long size);
+
     /** 上架礼物目录，按 sort 升序 */
     List<GiftBriefDTO> giftCatalog();
 
     /** 取单个上架礼物；不存在或已下架返回 null */
     GiftBriefDTO findGift(Long giftId);
+
+    /**
+     * 上架的 AI 充值套餐列表（V1.0.14），按 {@code sort} 升序。供充值页渲染，只回 status=1 的。
+     */
+    List<AiPackageVO> listPackages();
+
+    /**
+     * 购买一个 AI 充值套餐（V1.0.14）：校验钱包开关与套餐在架 → 走支付通道模拟收款 →
+     * 按 {@code points + bonus} 以 {@code recharge} 类型入账（{@code refId=packageId}）。
+     *
+     * @return 刷新后的钱包视图（含新余额）
+     */
+    WalletVO buyPackage(Long userId, Long packageId);
 }

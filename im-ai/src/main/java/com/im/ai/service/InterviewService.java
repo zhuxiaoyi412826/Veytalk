@@ -51,6 +51,7 @@ public class InterviewService {
     private final DashScopeChatClient chatClient;
     private final AudioService audioService;
     private final AiGuardService aiGuardService;
+    private final AiChargeService chargeService;
     private final JsonUtil jsonUtil;
 
     /** 推流线程池：每个 SSE 请求一条虚拟线程，阻塞读上游不心疼 */
@@ -94,13 +95,26 @@ public class InterviewService {
      * <p>护栏检查也压在这一层：虚拟线程里读不到 satoken 登录态，封禁/预算判定必须在
      * 请求线程做完，把 {@code checkAllowed} 返回的 userId 一路带进推流任务记账。
      */
-    public void chatAsync(List<InterviewChatRequest.Message> messages, SseEmitter emitter) {
+    public void chatAsync(List<InterviewChatRequest.Message> messages, String channel, SseEmitter emitter) {
         if (!aiProperties.isEnabled()) {
             throw new BusinessException(ResultCode.BUSINESS_ERROR, "AI 面试官未启用");
         }
-        long userId = aiGuardService.checkAllowed(AiGuardService.SCENE_INTERVIEW_CHAT);
+        boolean realtime = "realtime".equals(channel);
+        // 闸门按通道分池：文字页扣文字条数池，电话/视频扣实时时长池（时长由 start/stop 结算，这里只门控）
+        long userId = aiGuardService.checkAllowed(
+                realtime ? AiGuardService.SCENE_INTERVIEW_RT_CHAT : AiGuardService.SCENE_INTERVIEW_TEXT);
         List<Map<String, String>> history = sanitize(messages);
-        streamExecutor.execute(() -> doChat(userId, history, emitter));
+        streamExecutor.execute(() -> doChat(userId, realtime, history, emitter));
+    }
+
+    /** 进入电话/视频通话：服务端记录开始时刻、按余额推导最长通话时长并回积分概况 */
+    public Map<String, Object> startRealtime(String mode) {
+        return aiGuardService.realtimeStart(SecurityUtil.getUserId(), mode);
+    }
+
+    /** 挂断/切出通话：服务端按墙钟结算本通时长（向上取整分钟扣分）并回最新积分概况 */
+    public Map<String, Object> stopRealtime() {
+        return aiGuardService.realtimeStop(SecurityUtil.getUserId());
     }
 
     /** 知识库与模型概况，前端状态条展示用 */
@@ -122,7 +136,7 @@ public class InterviewService {
 
     /* ==================== 内部实现 ==================== */
 
-    private void doChat(long userId, List<Map<String, String>> history, SseEmitter emitter) {
+    private void doChat(long userId, boolean realtime, List<Map<String, String>> history, SseEmitter emitter) {
         long begin = System.nanoTime();
         try {
             String query = history.isEmpty() ? "开始面试 项目经历 技术选型 Java 并发 MySQL Redis 分布式"
@@ -133,22 +147,30 @@ public class InterviewService {
             payload.add(Map.of("role", "system", "content", systemPrompt));
             payload.addAll(history);
 
-            chatClient.streamChat(payload, delta -> sendDelta(emitter, delta));
+            DashScopeChatClient.TokenUsage usage = chatClient.streamChat(payload, delta -> sendDelta(emitter, delta));
             emitter.send(SseEmitter.event().name("done").data("{}"));
             emitter.complete();
-            aiGuardService.recordUsage(userId, AiGuardService.SCENE_INTERVIEW_CHAT, elapsedMillis(begin), true, null);
+            // 观测流水（带 token，不计任何旧池）；文字通道成功一轮再扣一条积分
+            aiGuardService.recordUsage(userId, AiGuardService.SCENE_INTERVIEW_CHAT, elapsedMillis(begin), true, null,
+                    usage.promptTokens(), usage.completionTokens(), usage.totalTokens());
+            if (!realtime) {
+                chargeService.chargeText(userId);
+            }
         } catch (ClientAbortException e) {
             // 浏览器已断开（用户点了停止或关页面），静默收尾，不再读上游。
-            // 断开前模型已经在生成、厂商已经在计费，所以照常记一笔成功消耗
+            // 断开前模型已经在生成、厂商已经在计费，所以照常记一笔成功消耗（token 已丢则计 0）
             log.debug("AI 面试对话被客户端中断");
             emitter.complete();
-            aiGuardService.recordUsage(userId, AiGuardService.SCENE_INTERVIEW_CHAT, elapsedMillis(begin), true, null);
+            aiGuardService.recordUsage(userId, AiGuardService.SCENE_INTERVIEW_CHAT, elapsedMillis(begin), true, null, 0, 0, 0);
+            if (!realtime) {
+                chargeService.chargeText(userId);
+            }
         } catch (BusinessException e) {
-            aiGuardService.recordUsage(userId, AiGuardService.SCENE_INTERVIEW_CHAT, elapsedMillis(begin), false, e.getMessage());
+            aiGuardService.recordUsage(userId, AiGuardService.SCENE_INTERVIEW_CHAT, elapsedMillis(begin), false, e.getMessage(), 0, 0, 0);
             sendError(emitter, e.getMessage());
         } catch (Exception e) {
             log.warn("AI 面试对话失败: {}", e.getMessage(), e);
-            aiGuardService.recordUsage(userId, AiGuardService.SCENE_INTERVIEW_CHAT, elapsedMillis(begin), false, e.getMessage());
+            aiGuardService.recordUsage(userId, AiGuardService.SCENE_INTERVIEW_CHAT, elapsedMillis(begin), false, e.getMessage(), 0, 0, 0);
             sendError(emitter, "AI 服务异常，请稍后重试");
         }
     }

@@ -7,10 +7,13 @@ import com.im.admin.service.AdminWalletService;
 import com.im.common.api.PageResult;
 import com.im.common.api.Result;
 import com.im.common.constant.ImConstants;
+import com.im.common.domain.AdminAiWalletOverviewDTO;
+import com.im.common.domain.AdminAiWalletUsageDTO;
 import com.im.common.domain.AdminBatchAdjustResultDTO;
 import com.im.common.domain.AdminGiftDTO;
 import com.im.common.domain.AdminGiftRecordDTO;
 import com.im.common.domain.AdminGiftRecordQueryDTO;
+import com.im.common.domain.AdminRechargePackageDTO;
 import com.im.common.domain.AdminWalletDTO;
 import com.im.common.domain.AdminWalletOverviewDTO;
 import com.im.common.domain.AdminWalletQueryDTO;
@@ -24,9 +27,11 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -264,5 +269,58 @@ public class AdminWalletController {
         }
         log.info("[后台钱包管理] 流水导出: rows={}, truncated={}, userId={}",
                 rows.size(), rows.size() >= EXPORT_MAX_ROWS, SecurityUtil.getUserIdOrNull());
+    }
+
+    /* ==================== AI 积分与充值套餐（V1.0.14） ==================== */
+
+    @Operation(summary = "AI 积分使用（按人聚合）",
+            description = "V1.0.14：按人聚合 type∈{ai_text,ai_voice,ai_video} 的扣分流水，总扣分倒序。"
+                    + "startTime/endTime 按 yyyy-MM-ddTHH:mm:ss 收敛（不传即全历史）；"
+                    + "voiceMinutes/videoMinutes 按当前单价折算为近似值，balance/rechargeTotal 反映此刻钱包")
+    @GetMapping("/ai")
+    public Result<PageResult<AdminAiWalletUsageDTO>> aiPage(
+            @Parameter(description = "起始时间 yyyy-MM-ddTHH:mm:ss，可空")
+            @RequestParam(value = "startTime", required = false)
+            @DateTimeFormat(pattern = "yyyy-MM-dd'T'HH:mm:ss") LocalDateTime startTime,
+            @Parameter(description = "结束时间 yyyy-MM-ddTHH:mm:ss，可空")
+            @RequestParam(value = "endTime", required = false)
+            @DateTimeFormat(pattern = "yyyy-MM-dd'T'HH:mm:ss") LocalDateTime endTime,
+            @RequestParam(value = "current", defaultValue = "1") long current,
+            @RequestParam(value = "size", defaultValue = "20") long size) {
+        return Result.ok(adminWalletService.aiUsagePage(startTime, endTime, current, size));
+    }
+
+    @Operation(summary = "AI 积分使用概览",
+            description = "V1.0.14：全站 AI 总扣分/今日/三类扣分/流水条数/扣费人数，与全站充值盘子、余额合计")
+    @GetMapping("/ai/overview")
+    public Result<AdminAiWalletOverviewDTO> aiOverview() {
+        return Result.ok(adminWalletService.aiOverview());
+    }
+
+    @Operation(summary = "充值套餐列表",
+            description = "V1.0.14：后台口径含已下架，按 sort 升序；前台只看到上架的走 /api/wallet/packages")
+    @GetMapping("/package")
+    public Result<List<AdminRechargePackageDTO>> packageList() {
+        return Result.ok(adminWalletService.listPackages());
+    }
+
+    @Operation(summary = "新增 / 修改充值套餐",
+            description = "V1.0.14：id 为空新增（雪花），否则更新。name/points 必填、price/bonus 非负；"
+                    + "price 单位分仅展示与模拟支付，实际入账 = points + bonus；status 为空默认上架")
+    @AdminOperation(module = "wallet", action = "保存充值套餐", critical = true, targetExpr = "#pkg?.id")
+    @PostMapping("/package")
+    public Result<AdminRechargePackageDTO> packageSave(@RequestBody AdminRechargePackageDTO pkg) {
+        return Result.ok(adminWalletService.savePackage(pkg), "套餐已保存");
+    }
+
+    @Operation(summary = "套餐上架 / 下架",
+            description = "V1.0.14：只改 status，不删行。下架仅前台隐藏，历史充值流水（refId=packageId）不受影响")
+    @AdminOperation(module = "wallet", action = "套餐上下架", critical = true, targetExpr = "#packageId")
+    @PostMapping("/package/{packageId}/status")
+    public Result<AdminRechargePackageDTO> packageStatus(
+            @Parameter(description = "套餐 ID") @PathVariable("packageId") Long packageId,
+            @Parameter(description = "true 上架、false 下架") @RequestParam("onShelf") boolean onShelf) {
+        AdminRechargePackageDTO pkg = adminWalletService.setPackageStatus(packageId, onShelf);
+        return Result.ok(pkg, onShelf ? "套餐已上架" : "套餐已下架");
     }
 }

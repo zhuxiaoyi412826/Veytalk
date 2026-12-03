@@ -2,10 +2,13 @@ package com.im.admin.service;
 
 import com.im.common.api.PageResult;
 import com.im.common.api.ResultCode;
+import com.im.common.domain.AdminAiWalletOverviewDTO;
+import com.im.common.domain.AdminAiWalletUsageDTO;
 import com.im.common.domain.AdminBatchAdjustResultDTO;
 import com.im.common.domain.AdminGiftDTO;
 import com.im.common.domain.AdminGiftRecordDTO;
 import com.im.common.domain.AdminGiftRecordQueryDTO;
+import com.im.common.domain.AdminRechargePackageDTO;
 import com.im.common.domain.AdminWalletDTO;
 import com.im.common.domain.AdminWalletOverviewDTO;
 import com.im.common.domain.AdminWalletQueryDTO;
@@ -20,6 +23,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
 /**
@@ -150,6 +154,44 @@ public class AdminWalletService {
     /** 导出口径的流水全量：硬上限在实现方夹住（防把全表拉进内存），筛选与列表页同源 */
     public List<AdminWalletTxDTO> listTransactionsForExport(AdminWalletTxQueryDTO query, int limit) {
         return requireWalletSpi().listTransactionsForExport(query, limit);
+    }
+
+    /* ==================== AI 积分与充值套餐（V1.0.14） ==================== */
+
+    /** AI 积分使用（按人聚合）：时间区间可空，总扣分倒序 */
+    public PageResult<AdminAiWalletUsageDTO> aiUsagePage(LocalDateTime startTime, LocalDateTime endTime,
+                                                         long current, long size) {
+        return requireWalletSpi().aiUsagePage(startTime, endTime, current, size);
+    }
+
+    /** AI 积分使用顶部概览：全站 AI 总扣分/今日/分类与充值盘子 */
+    public AdminAiWalletOverviewDTO aiOverview() {
+        return requireWalletSpi().aiOverview();
+    }
+
+    /** 充值套餐列表（后台含已下架） */
+    public List<AdminRechargePackageDTO> listPackages() {
+        return requireWalletSpi().listPackages(true);
+    }
+
+    /** 新增 / 修改充值套餐 */
+    public AdminRechargePackageDTO savePackage(AdminRechargePackageDTO pkg) {
+        BusinessException.throwIf(pkg == null, ResultCode.BAD_REQUEST, "套餐内容必填");
+        AdminRechargePackageDTO saved = requireWalletSpi().savePackage(pkg);
+        log.info("[后台钱包管理] 保存套餐: id={}, name={}", saved == null ? null : saved.getId(),
+                saved == null ? null : saved.getName());
+        return saved;
+    }
+
+    /** 套餐上架 / 下架：只改状态，不删行 */
+    public AdminRechargePackageDTO setPackageStatus(Long packageId, boolean onShelf) {
+        BusinessException.throwIf(packageId == null, ResultCode.BAD_REQUEST, "套餐 ID 必填");
+        AdminRechargePackageDTO pkg = requireWalletSpi().setPackageStatus(packageId, onShelf);
+        if (pkg == null) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "套餐不存在");
+        }
+        log.info("[后台钱包管理] 套餐{}: packageId={}", onShelf ? "上架" : "下架", packageId);
+        return pkg;
     }
 
     private AdminWalletSpi requireWalletSpi() {

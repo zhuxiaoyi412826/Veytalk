@@ -121,13 +121,142 @@
         </el-table>
       </el-card>
     </div>
+
+    <!-- 日志磁盘水位（相对 im.log.total-size-cap 的保守参照，非整机磁盘） -->
+    <el-card shadow="never" class="block">
+      <template #header>
+        <div class="card-head">
+          <span>日志磁盘水位</span>
+          <el-button link :loading="diskLoading" @click="loadDisk">刷新</el-button>
+        </div>
+      </template>
+      <template v-if="disk">
+        <el-progress :percentage="Math.min(disk.percent ?? 0, 100)" :status="diskStatus" :stroke-width="14" />
+        <div class="metric-line">
+          <span class="label">总占用 / 参照上限</span>
+          <span class="num">{{ formatBytes(disk.totalBytes) }} / {{ disk.capText || EMPTY_TEXT }}</span>
+        </div>
+        <div class="metric-line">
+          <span class="label">占比</span>
+          <span class="num" :class="{ bad: (disk.percent ?? 0) >= 80 }">
+            {{ disk.percent != null ? disk.percent + '%' : EMPTY_TEXT }}
+            <span v-if="(disk.percent ?? 0) > 100" class="muted">（已超参照上限）</span>
+          </span>
+        </div>
+        <div v-if="(disk.perChannel || []).length" class="chan-row">
+          <el-tag v-for="c in disk.perChannel" :key="c.key" effect="plain" size="small">
+            {{ c.label }}: {{ formatBytes(c.bytes) }}
+          </el-tag>
+        </div>
+        <p class="muted tip">
+          占比分母是 im.log.total-size-cap（单 appender 滚动上限）而非整机磁盘，可能 &gt;100%，是相对配置的保守参照。
+          截至 {{ formatListTime(disk.at) }}{{ disk.cached ? '（缓存值）' : '' }}
+        </p>
+      </template>
+      <el-empty v-else description="磁盘水位取不到" :image-size="60" />
+    </el-card>
+
+    <!-- 应用内系统告警（定时扫描写表，此处展示 + 确认；不依赖外部 Alertmanager） -->
+    <el-card shadow="never" class="block">
+      <template #header>
+        <div class="card-head">
+          <span class="alert-title">
+            系统告警
+            <el-badge v-if="firingCount" :value="firingCount" type="danger" class="firing-badge" />
+          </span>
+          <div class="alert-tools">
+            <el-select v-model="alertQuery.status" class="alert-sel" @change="resetAndLoadAlerts">
+              <el-option value="FIRING" label="未确认" />
+              <el-option value="ACK" label="已确认" />
+              <el-option value="" label="全部" />
+            </el-select>
+            <el-select v-model="alertQuery.type" class="alert-sel" clearable placeholder="全部类型" @change="resetAndLoadAlerts">
+              <el-option value="ERROR_SPIKE" label="错误突增" />
+              <el-option value="LOGIN_ANOMALY" label="登录异常" />
+              <el-option value="TRANSCODE_FAIL" label="转码失败" />
+              <el-option value="DISK_WATERMARK" label="磁盘水位" />
+            </el-select>
+            <el-button link :loading="alertsLoading" @click="loadAlerts">刷新</el-button>
+          </div>
+        </div>
+      </template>
+      <el-table v-loading="alertsLoading" :data="alerts" max-height="420">
+        <el-table-column label="级别" width="90">
+          <template #default="{ row }">
+            <el-tag :type="severityType(row.severity)" effect="dark" size="small">{{ row.severity }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="类型" width="100">
+          <template #default="{ row }"><span class="muted">{{ typeLabel(row.type) }}</span></template>
+        </el-table-column>
+        <el-table-column label="标题" min-width="200" prop="title" show-overflow-tooltip />
+        <el-table-column align="right" label="次数" width="70">
+          <template #default="{ row }"><span class="num">{{ row.occurCount ?? EMPTY_TEXT }}</span></template>
+        </el-table-column>
+        <el-table-column label="最近命中" width="150">
+          <template #default="{ row }"><span class="num">{{ formatListTime(row.lastTime) }}</span></template>
+        </el-table-column>
+        <el-table-column label="状态" width="80">
+          <template #default="{ row }">
+            <el-tag :type="row.status === 'FIRING' ? 'danger' : 'info'" effect="plain" size="small">{{ statusLabel(row.status) }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="80" fixed="right">
+          <template #default="{ row }">
+            <el-button v-if="row.status === 'FIRING'" link type="primary" @click="onAck(row)">确认</el-button>
+            <span v-else class="muted">{{ EMPTY_TEXT }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column type="expand">
+          <template #default="{ row }">
+            <pre class="detail-json">{{ prettyDetail(row.detail) }}</pre>
+          </template>
+        </el-table-column>
+        <template #empty>
+          <el-empty description="当前筛选下没有告警——这是好消息" :image-size="60" />
+        </template>
+      </el-table>
+      <el-pagination
+        v-if="alertTotal > alertQuery.size"
+        class="pager"
+        layout="prev, pager, next, total"
+        :current-page="alertQuery.current"
+        :page-size="alertQuery.size"
+        :total="alertTotal"
+        @current-change="onAlertPage"
+      />
+    </el-card>
+
+    <!-- 错误聚合（被动查看：同因异常归一簇，签名不含易变数字） -->
+    <el-card shadow="never" class="block">
+      <template #header>
+        <div class="card-head">
+          <span>错误聚合（error.log 尾窗按归一签名聚类）</span>
+          <el-button link :loading="clustersLoading" @click="loadClusters">刷新</el-button>
+        </div>
+      </template>
+      <el-table v-loading="clustersLoading" :data="clusters" max-height="420">
+        <el-table-column align="right" label="次数" width="80">
+          <template #default="{ row }"><span class="num bad">{{ row.count }}</span></template>
+        </el-table-column>
+        <el-table-column label="归一签名" min-width="260" prop="signature" show-overflow-tooltip />
+        <el-table-column label="样本" min-width="260" prop="sample" show-overflow-tooltip />
+        <el-table-column label="最近出现" width="170">
+          <template #default="{ row }"><span class="num">{{ row.lastSeen || EMPTY_TEXT }}</span></template>
+        </el-table-column>
+        <template #empty>
+          <el-empty description="尾窗内没有 ERROR——这是好消息" :image-size="60" />
+        </template>
+      </el-table>
+    </el-card>
   </div>
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
-import { fetchMonitorOverview } from '@/api/admin'
-import { EMPTY_TEXT, formatFromNow, formatListTime, formatNumber, formatUptime } from '@/utils/format'
+import { computed, onMounted, reactive, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { ackAlert, fetchAlerts, fetchAlertsFiringCount, fetchErrorClusters, fetchLogDisk, fetchMonitorOverview } from '@/api/admin'
+import { EMPTY_TEXT, formatBytes, formatFromNow, formatListTime, formatNumber, formatUptime } from '@/utils/format'
 
 /**
  * 监控告警页（三期）。
@@ -141,6 +270,29 @@ import { EMPTY_TEXT, formatFromNow, formatListTime, formatNumber, formatUptime }
  */
 const data = ref(null)
 const loading = ref(false)
+
+// 磁盘水位 / 系统告警 / 错误聚合：各自独立 loading，共用顶部「刷新」一并重拉，也支持卡片内单独刷新
+const disk = ref(null)
+const diskLoading = ref(false)
+const alerts = ref([])
+const alertTotal = ref(0)
+const firingCount = ref(0)
+const alertsLoading = ref(false)
+const alertQuery = reactive({ current: 1, size: 20, status: 'FIRING', type: '' })
+const clusters = ref([])
+const clustersLoading = ref(false)
+
+// 80/95 与后端 disk-warn/critical-percent 默认值对齐，仅用于本页着色；权威判定在后端 scanner
+const diskStatus = computed(() => {
+  const pct = disk.value?.percent
+  if (pct == null) {
+    return ''
+  }
+  if (pct >= 95) {
+    return 'exception'
+  }
+  return pct >= 80 ? 'warning' : 'success'
+})
 
 const health = computed(() => data.value?.health)
 
@@ -195,6 +347,112 @@ async function load() {
   } finally {
     loading.value = false
   }
+  // 三个新面板并行重拉，不阻塞主指标块
+  loadDisk()
+  loadAlerts()
+  loadClusters()
+}
+
+async function loadDisk() {
+  diskLoading.value = true
+  try {
+    disk.value = await fetchLogDisk()
+  } catch {
+    // 保留上一次水位读数
+  } finally {
+    diskLoading.value = false
+  }
+}
+
+async function loadAlerts() {
+  alertsLoading.value = true
+  try {
+    const res = await fetchAlerts({
+      current: alertQuery.current,
+      size: alertQuery.size,
+      status: alertQuery.status || undefined,
+      type: alertQuery.type || undefined
+    })
+    alerts.value = res?.records || []
+    alertTotal.value = res?.total || 0
+  } catch {
+    // 保留上一次列表
+  } finally {
+    alertsLoading.value = false
+  }
+  loadFiringCount()
+}
+
+async function loadFiringCount() {
+  try {
+    firingCount.value = (await fetchAlertsFiringCount()) || 0
+  } catch {
+    // 红点计数取不到不影响列表展示，静默
+  }
+}
+
+function resetAndLoadAlerts() {
+  alertQuery.current = 1
+  loadAlerts()
+}
+
+function onAlertPage(page) {
+  alertQuery.current = page
+  loadAlerts()
+}
+
+async function onAck(row) {
+  try {
+    await ElMessageBox.confirm(`确认告警「${row.title}」？确认会记下你的账号与时刻。`, '确认告警', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await ackAlert(row.id)
+    ElMessage.success('已确认')
+    loadAlerts()
+  } catch {
+    // 非 FIRING / 已被他人确认等，后端拒绝并弹提示
+  }
+}
+
+async function loadClusters() {
+  clustersLoading.value = true
+  try {
+    clusters.value = (await fetchErrorClusters()) || []
+  } catch {
+    // 保留上一次聚类结果
+  } finally {
+    clustersLoading.value = false
+  }
+}
+
+function severityType(severity) {
+  const s = (severity || '').toUpperCase()
+  if (s === 'CRITICAL') {
+    return 'danger'
+  }
+  return s === 'WARN' ? 'warning' : 'info'
+}
+
+function typeLabel(type) {
+  return { ERROR_SPIKE: '错误突增', LOGIN_ANOMALY: '登录异常', TRANSCODE_FAIL: '转码失败', DISK_WATERMARK: '磁盘水位' }[type] || type
+}
+
+function statusLabel(status) {
+  return { FIRING: '未确认', ACK: '已确认', RESOLVED: '已恢复' }[status] || status
+}
+
+/** detail 是后端原样回传的结构化 JSON 串，展开时美化；不是合法 JSON 就原样显示 */
+function prettyDetail(detail) {
+  if (!detail) {
+    return EMPTY_TEXT
+  }
+  try {
+    return JSON.stringify(JSON.parse(detail), null, 2)
+  } catch {
+    return detail
+  }
 }
 
 onMounted(load)
@@ -223,6 +481,11 @@ onMounted(load)
 
 .grid .block {
   margin-bottom: 0;
+}
+
+/* 主 v-loading 块之后的三张卡（磁盘/告警/聚合）是 .monitor 直接子元素，彼此留缝 */
+.monitor > .block {
+  margin-top: 16px;
 }
 
 .card-head {
@@ -267,5 +530,46 @@ onMounted(load)
   font-size: 12px;
   line-height: 1.6;
   margin: 8px 0 0;
+}
+
+.chan-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.alert-title {
+  align-items: center;
+  display: inline-flex;
+  gap: 8px;
+}
+
+.firing-badge {
+  margin-right: 8px;
+}
+
+.alert-tools {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+}
+
+.alert-sel {
+  width: 130px;
+}
+
+.pager {
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+
+.detail-json {
+  color: #606266;
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+  font-size: 12px;
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-all;
 }
 </style>

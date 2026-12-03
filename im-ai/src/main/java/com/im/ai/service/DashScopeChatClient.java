@@ -55,8 +55,9 @@ public class DashScopeChatClient {
      *
      * @param messages OpenAI 格式的消息列表（role/content）
      * @param onDelta  增量文本回调；回调抛异常则中止流
+     * @return 本次调用的 token 用量（厂商在末帧回了才有值，缺省全 0）
      */
-    public void streamChat(List<Map<String, String>> messages, Consumer<String> onDelta) {
+    public TokenUsage streamChat(List<Map<String, String>> messages, Consumer<String> onDelta) {
         AiProperties.Options options = properties.getChat().getOptions();
         if (properties.getApiKey() == null || properties.getApiKey().isBlank()) {
             throw new BusinessException(ResultCode.BUSINESS_ERROR,
@@ -68,6 +69,10 @@ public class DashScopeChatClient {
         body.put("messages", messages);
         body.put("temperature", options.getTemperature());
         body.put("stream", true);
+        // 让厂商在流式末帧回传 usage（否则整条流不报 token）；不认识该字段的厂商会忽略，token 记 0
+        Map<String, Object> streamOptions = new LinkedHashMap<>();
+        streamOptions.put("include_usage", true);
+        body.put("stream_options", streamOptions);
 
         HttpRequest request = HttpRequest.newBuilder()
                 .uri(URI.create(properties.getBaseUrl().replaceAll("/+$", "") + "/v1/chat/completions"))
@@ -96,6 +101,8 @@ public class DashScopeChatClient {
                     "AI 服务返回异常（HTTP " + response.statusCode() + "），请检查 API Key 与模型名配置");
         }
 
+        // token 用量累加器：include_usage=true 时末帧（choices 为空的那个 data 块）带 usage
+        final long[] tokens = new long[3];
         try (java.util.stream.Stream<String> lines = response.body()) {
             lines.forEach(line -> {
                 if (!line.startsWith("data:")) {
@@ -115,6 +122,12 @@ public class DashScopeChatClient {
                     String message = error.path("message").asText("AI 服务返回错误");
                     throw new BusinessException(ResultCode.SYSTEM_ERROR, message);
                 }
+                JsonNode usage = node.get("usage");
+                if (usage != null && !usage.isNull()) {
+                    tokens[0] += usage.path("prompt_tokens").asLong(0);
+                    tokens[1] += usage.path("completion_tokens").asLong(0);
+                    tokens[2] += usage.path("total_tokens").asLong(0);
+                }
                 JsonNode delta = node.at("/choices/0/delta/content");
                 if (!delta.isMissingNode() && !delta.isNull() && !delta.asText().isEmpty()) {
                     onDelta.accept(delta.asText());
@@ -123,9 +136,24 @@ public class DashScopeChatClient {
         } catch (StreamDoneException done) {
             // 正常结束
         }
+        long total = tokens[2] > 0 ? tokens[2] : tokens[0] + tokens[1];
+        return new TokenUsage(tokens[0], tokens[1], total);
     }
 
     /** 仅用于从 forEach 里跳出 SSE 读取循环 */
     private static class StreamDoneException extends RuntimeException {
+    }
+
+    /**
+     * 一次调用的 token 用量（V1.0.14）。厂商未回 usage 时全 0，不视为错误。
+     *
+     * @param promptTokens     输入 token
+     * @param completionTokens 输出 token
+     * @param totalTokens      总 token（厂商没单独给则取前两者之和）
+     */
+    public record TokenUsage(long promptTokens, long completionTokens, long totalTokens) {
+        public static TokenUsage zero() {
+            return new TokenUsage(0, 0, 0);
+        }
     }
 }
