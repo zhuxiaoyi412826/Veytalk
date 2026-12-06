@@ -132,6 +132,7 @@ public class Knife4jConfig {
     @Bean
     public GroupedOpenApi adminBusinessApi() {
         return build("14-后台-业务与风控", "/api/admin/wallet/**", "/api/admin/message/**",
+                "/api/admin/text-moderation/**",
                 "/api/admin/group/**", "/api/admin/ai/**", "/api/admin/interview/**",
                 "/api/admin/remote/**", "/api/admin/config/**");
     }

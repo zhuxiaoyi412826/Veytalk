@@ -23,6 +23,17 @@ public interface FileStorageSpi {
     FileDTO getById(Long fileId);
 
     /**
+     * 附件本体是否真的还在：既看元数据记录（逻辑删后 {@code selectById} 过滤即 false），
+     * 又回底层存储 statObject 确认对象没被控制台手工删除或生命周期回收。
+     *
+     * <p>与 {@link #getById} 的区别正是后台判「源文件已被删除」所需的：{@code getById} 只读库，
+     * 库里留着一条指向空气的记录时它仍返回非空，据此放行的下载会在流式读取处炸开。
+     *
+     * @return 记录缺失、存储实现不匹配或对象不在时返回 {@code false}
+     */
+    boolean exists(Long fileId);
+
+    /**
      * 打开文件输入流，调用方负责关闭。
      */
     InputStream openStream(FileDTO file);

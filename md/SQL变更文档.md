@@ -29,6 +29,7 @@
   - [1.0.11 im_user_wallet 补 frozen 列 + 新增 im_wallet_tx_flag（资金管理运营台，2026-11-29）](#1011-im_user_wallet-补-frozen-列--新增-im_wallet_tx_flag资金管理运营台2026-11-29)
   - [1.0.12 新增 im_admin_operation_log 与权限点 135（管理员操作审计留痕，2026-11-29）](#1012-新增-im_admin_operation_log-与权限点-135管理员操作审计留痕2026-11-29)
   - [1.0.13 新增 im_system_alert（应用内系统告警引擎，日志管理企业化增强，2026-11-30）](#1013-新增-im_system_alert应用内系统告警引擎日志管理企业化增强2026-11-30)
+  - [1.0.15 新增 im_text_moderation_log（文字敏感词命中流水 + 客服警告，审核记录·文字）](#1015-新增-im_text_moderation_log文字敏感词命中流水--客服警告审核记录文字)
   - [1.0.1 模板（下一条照抄这个）](#101-模板下一条照抄这个)
 - [六、两类环境的执行方式](#六两类环境的执行方式)
 - [七、改完 SQL 必须清的 Redis 缓存](#七改完-sql-必须清的-redis-缓存)
@@ -514,6 +515,28 @@ SELECT id, code, version, status FROM im_agreement WHERE id BETWEEN 1301 AND 130
 
 > **★ 上线顺序：先跑 V1.0.14，再重启后端**（实体先认识新列/新表会报 Unknown column / Table doesn't exist）。
 > 本轮改了 im-common，需 `mvn -DskipTests install` 后重启；im-ui 与 im-admin-ui 均需重新 build。本版无 RBAC 种子，不用清鉴权缓存。
+
+---
+
+### 1.0.15 新增 im_text_moderation_log（文字敏感词命中流水 + 客服警告，审核记录·文字）
+
+- **背景**：后台「审核记录」此前只有图片审核，本轮补上聊天**文字**的敏感词命中流水——管理员可查看每条被遮罩消息的
+  **屏蔽前原文 / 屏蔽后内容 / 命中词**，并可逐条**编辑警告文案后经客服好友（`SERVICE_USER_ID=1`）下发给用户**。
+  数据产自发送链路的遮罩点（`TextContentHandler.send` 与 `MessageServiceImpl.edit`），写侧+读侧均归 im-message，经 SPI 暴露给 im-admin。
+- **脚本文件**：`sql/versions/V1.0.15__text_moderation.sql` + `U1.0.15__text_moderation.sql`（页面应用/回滚）
+- **★ 清除**：无（V 脚本不删任何数据）
+- **★ 增加**：表 `im_text_moderation_log`（14 列，PK id 雪花 + `idx_user(user_id,id)` + `idx_scene(scene,id)`，无 deleted，正文只增不改、`warn_*` 四列可一次性补写）。
+  **本版无新表以外对象、无种子、无权限点**（三个文字端点全挂既有 `system:message:manage`——屏蔽前原文=读聊天正文，与图片记录的 `system:log` 分属不同权限）
+- **★ 修改**：无（不动任何既有表、列与索引）
+- **是否并回全量脚本**：`im_schema.sql` ☑ 前置 DROP 块第 **87** 行 + `im_moderation_log` 建表后第 **543–563** 行（表体逐字同 V 脚本，仅少 IF NOT EXISTS）；`im_data.sql` ☐ 无种子
+- **需清的 Redis 键**：**无**（不涉及 `im_permission` / `im_role_permission` / `im_config`）
+- **回滚方式**：页面点 U1.0.15（`DROP TABLE IF EXISTS im_text_moderation_log`）。命中与警告是可追责留痕、非可再生运维事实，需留档则回滚前人工导出；
+  回滚后须同步退回不含 `TextModerationLog` 实体与写侧钩子的后端 jar，否则含敏感词的聊天落库会撞 Table doesn't exist（实现 try/catch 静默降级只记 WARN，不崩发消息）
+- **验证 SQL**：`SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='im_db' AND TABLE_NAME='im_text_moderation_log';` 期望 **14**；
+  `SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='im_db' AND TABLE_NAME='im_text_moderation_log' GROUP BY INDEX_NAME;` 期望 PRIMARY / idx_user / idx_scene 三组
+
+> **★ 上线顺序：先应用 SQL（页面跑 V1.0.15），再重启后端**。本轮改了 im-common，需 `mvn -DskipTests install` 后重启。表没建而写侧钩子先跑，命中落库会撞 Table doesn't exist（静默降级、页面永远为空）。
+> 本版无 RBAC 种子，不用清鉴权缓存。im-admin-ui 需重新 build（审核记录页加「文字」tab）；im-ui 无需改动（文字遮罩与命中捕获全在服务端发送链路）。
 
 ---
 

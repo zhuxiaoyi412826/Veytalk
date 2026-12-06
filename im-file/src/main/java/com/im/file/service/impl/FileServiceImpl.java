@@ -357,6 +357,19 @@ public class FileServiceImpl implements FileService {
     }
 
     @Override
+    public boolean objectExists(FileEntity file) {
+        if (file == null || TextUtil.isBlank(file.getObjectKey())) {
+            return false;
+        }
+        // 存储实现不匹配（本地↔MinIO 切过）时这条记录根本不归当前存储管，直接按不存在处理，
+        // 不去现在的 bucket 里找一个从来不属于它的 key
+        if (!fileStorage.type().getCode().equals(file.getStorageType())) {
+            return false;
+        }
+        return fileStorage.exists(file.getObjectKey());
+    }
+
+    @Override
     public FileVO toView(FileEntity file, Long viewerId) {
         String signedUrl = viewerId == null ? null : temporaryUrl(file, viewerId, 0);
         return FileConvert.toVO(file, signedUrl);

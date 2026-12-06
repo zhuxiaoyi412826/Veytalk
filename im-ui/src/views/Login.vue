@@ -6,17 +6,6 @@
         <p class="login__subtitle">单聊 · 消息回执 · 多端同步</p>
       </div>
 
-      <!-- 原生壳（exe/APK）专属：后端地址运行时覆盖，热点换 IP 时改这里即可，无需重打包 -->
-      <div v-if="showServerConfig" style="display:flex; gap:8px; margin-bottom:10px">
-        <el-input
-          v-model="serverUrl"
-          size="small"
-          placeholder="服务器地址，如 http://192.168.17.18:8080（留空=打包默认）"
-          clearable
-        />
-        <el-button size="small" @click="saveServerUrl">保存</el-button>
-      </div>
-
       <!-- ==================== 双栏布局：左扫码、右账号类登录（抖音式） ==================== -->
       <div class="login__body">
         <!-- 左：扫码登录（本机出码 + 轮询，手机 APP 确认授权） -->
@@ -37,11 +26,17 @@
 
           <div class="login__qr">
             <div v-loading="qr.loading" class="login__qr-box">
-              <img v-if="qr.image" :src="qr.image" alt="登录二维码" class="login__qr-img" />
-              <div v-else-if="!qr.loading" class="login__qr-blank">暂无二维码</div>
+              <img v-if="qr.image && !qr.failed" :src="qr.image" alt="登录二维码" class="login__qr-img" />
+              <div v-else-if="!qr.loading && !qr.failed" class="login__qr-blank">暂无二维码</div>
               <div v-if="qr.phase === 'scanned'" class="login__qr-mask">
                 <el-icon class="is-loading" :size="24"><Loading /></el-icon>
                 <span>已扫码<br />请在手机上确认</span>
+              </div>
+              <!-- 过期/失效：不再只靠一行小字，整块盖一层可点遮罩，引导直接落在「点击刷新」上 -->
+              <div v-if="qr.failed" class="login__qr-mask login__qr-mask--expired" @click="startQr">
+                <el-icon :size="26"><Refresh /></el-icon>
+                <span>{{ qr.error || '二维码已过期' }}</span>
+                <b class="login__qr-refresh">点击刷新</b>
               </div>
             </div>
             <p class="login__qr-tip" :class="{ 'login__qr-tip--error': qr.failed }">{{ qrTip }}</p>
@@ -59,6 +54,27 @@
             <span :class="{ 'is-active': tab === 'account' }" @click="tab = 'account'">密码登录</span>
             <em>|</em>
             <span :class="{ 'is-active': tab === 'email' }" @click="tab = 'email'">邮箱登录</span>
+            <em>|</em>
+            <span :class="{ 'is-active': tab === 'oauth' }" @click="tab = 'oauth'">第三方登录</span>
+          </div>
+
+          <!-- 第三方登录（仅展示入口，暂未接入具体授权流程） -->
+          <div v-show="tab === 'oauth'" class="login__oauth">
+            <p class="login__oauth-tip">以下方式一键登录，无需注册</p>
+            <div class="login__oauth-list">
+              <div class="login__oauth-item" @click="onOAuthLogin('wechat')">
+                <span class="login__oauth-icon login__oauth-icon--wechat">微</span>
+                <span class="login__oauth-name">微信小程序</span>
+              </div>
+              <div class="login__oauth-item" @click="onOAuthLogin('qq')">
+                <span class="login__oauth-icon login__oauth-icon--qq">Q</span>
+                <span class="login__oauth-name">QQ</span>
+              </div>
+              <div class="login__oauth-item" @click="onOAuthLogin('github')">
+                <span class="login__oauth-icon login__oauth-icon--github">G</span>
+                <span class="login__oauth-name">GitHub</span>
+              </div>
+            </div>
           </div>
 
           <!-- 验证码登录（先图形验证码，再短信验证码） -->
@@ -95,7 +111,7 @@
                   :prefix-icon="Message"
                   @keyup.enter="submitSms"
                 />
-                <el-button :disabled="smsCountdown > 0" :loading="smsSending" @click="sendSmsCode">
+                <el-button :disabled="smsCountdown > 0 || !smsForm.phone || !smsForm.captchaCode" :loading="smsSending" @click="sendSmsCode">
                   {{ smsCountdown > 0 ? `${smsCountdown} 秒后重发` : '获取验证码' }}
                 </el-button>
               </div>
@@ -106,7 +122,11 @@
             <el-button type="primary" class="login__submit" :loading="submitting" @click="submitSms">
               登录
             </el-button>
-            <p class="login__form-hint">未注册手机号验证通过后将自动创建账号</p>
+            <p class="login__form-hint">
+              验证通过即自动注册，登录即代表同意
+              <router-link class="login__legal-link" :to="{ name: 'legal', params: { code: 'terms' } }" target="_blank">《用户协议》</router-link>与
+              <router-link class="login__legal-link" :to="{ name: 'legal', params: { code: 'privacy' } }" target="_blank">《隐私政策》</router-link>
+            </p>
           </el-form>
 
           <!-- 密码登录（无需验证码） -->
@@ -177,7 +197,7 @@
                   :prefix-icon="Key"
                   @keyup.enter="submitEmail"
                 />
-                <el-button :disabled="emailCountdown > 0" :loading="emailSending" @click="sendEmailCode">
+                <el-button :disabled="emailCountdown > 0 || !emailForm.email || !emailForm.captchaCode" :loading="emailSending" @click="sendEmailCode">
                   {{ emailCountdown > 0 ? `${emailCountdown} 秒后重发` : '获取验证码' }}
                 </el-button>
               </div>
@@ -188,7 +208,11 @@
             <el-button type="primary" class="login__submit" :loading="submitting" @click="submitEmail">
               登录
             </el-button>
-            <p class="login__form-hint">未注册邮箱验证通过后将自动创建账号</p>
+            <p class="login__form-hint">
+              验证通过即自动注册，登录即代表同意
+              <router-link class="login__legal-link" :to="{ name: 'legal', params: { code: 'terms' } }" target="_blank">《用户协议》</router-link>与
+              <router-link class="login__legal-link" :to="{ name: 'legal', params: { code: 'privacy' } }" target="_blank">《隐私政策》</router-link>
+            </p>
           </el-form>
         </div>
       </div>
@@ -199,6 +223,11 @@
         <el-link type="primary" underline="never" @click="openRegister">注册</el-link>
         <span class="login__tip-sep">|</span>
         <el-link type="primary" underline="never" @click="openReset">忘记密码</el-link>
+        <span class="login__tip-sep">|</span>
+        <!-- 合规刚需：用户协议与隐私政策对未登录访客也必须可达（LegalView 按 code 独立取正文，public 路由） -->
+        <router-link class="login__legal-link" :to="{ name: 'legal', params: { code: 'terms' } }" target="_blank">用户协议</router-link>
+        <span class="login__tip-sep">|</span>
+        <router-link class="login__legal-link" :to="{ name: 'legal', params: { code: 'privacy' } }" target="_blank">隐私政策</router-link>
         <span class="login__tip-sep">|</span>
         <!-- 用 APP 扫码进入「文件传输助手 · 网页版」，电脑与手机互传文件 -->
         <el-link type="primary" underline="never" @click="goFileHelper">文件传输助手</el-link>
@@ -403,7 +432,7 @@
 import { onBeforeUnmount, onMounted, reactive, ref, watch, computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Iphone, Key, Loading, Lock, Message, User } from '@element-plus/icons-vue'
+import { Iphone, Key, Loading, Lock, Message, Refresh, User } from '@element-plus/icons-vue'
 import CaptchaImage from '@/components/CaptchaImage.vue'
 import ServerDebugDialog from '@/components/ServerDebugDialog.vue'
 import { canDebug } from '@/utils/servercfg'
@@ -419,7 +448,6 @@ import {
 import { createQrLogin, pollQrLoginStatus } from '@/api/qrLogin'
 import { useAuthStore } from '@/stores/auth'
 import { useAgreementStore } from '@/stores/agreement'
-import { isNativeShell } from '@/utils/env'
 
 defineOptions({ name: 'Login' })
 
@@ -429,26 +457,6 @@ defineOptions({ name: 'Login' })
  */
 const CODE_AGREEMENT_VERSION_MISMATCH = 2023
 const CODE_AGREEMENT_REQUIRED = 2024
-
-// 原生壳（Tauri exe / Capacitor APK）下显示「服务器地址」输入框：
-// 存 localStorage.IM_SERVER_URL_OVERRIDE，env.js 的 serverBase() 每次请求实时读取，保存后立即生效
-const showServerConfig = isNativeShell()
-// 回填「当前生效地址」而不是留空：APK 里打包默认值写死在 .env.capacitor，
-// 换网段后用户要能一眼看到现在连的是哪个 IP，直接改成正确地址即可
-const serverUrl = ref(
-  (typeof localStorage !== 'undefined' && localStorage.getItem('IM_SERVER_URL_OVERRIDE')) ||
-  (import.meta.env && import.meta.env.VITE_IM_SERVER_URL) ||
-  ''
-)
-function saveServerUrl() {
-  const v = serverUrl.value.trim().replace(/\/+$/, '')
-  if (v) {
-    localStorage.setItem('IM_SERVER_URL_OVERRIDE', v)
-  } else {
-    localStorage.removeItem('IM_SERVER_URL_OVERRIDE')
-  }
-  ElMessage.success(v ? `服务器地址已切换为 ${v}，立即生效` : '已恢复打包默认地址')
-}
 
 const route = useRoute()
 const router = useRouter()
@@ -683,8 +691,9 @@ async function pollQr() {
   qr.remain = left
   if (left <= 0) {
     stopQrPoll()
-    qr.failed = true
-    qr.error = '二维码已过期，请刷新后重新扫码'
+    // 倒计时归零：自动换一张新码，不等用户手点（create 限流 20 次/分钟，120 秒一次不会触顶）。
+    // 若这次 create 本身失败，startQr 会把 qr.failed 置上，由二维码区的「点击刷新」遮罩兜底。
+    startQr()
     return
   }
   try {
@@ -969,6 +978,14 @@ function openRegister() {
   // 拿旧版本号提交会被服务端挡回 2023，不如开口前先对一次真值
   // 不 await：弹窗得立即开，拉失败会由 agreementError 那一行自己说清楚
   loadAgreements()
+}
+
+/**
+ * 第三方登录入口：目前只做展示占位，尚未接入微信/QQ/GitHub 的 OAuth 授权流程。
+ * 后续按 type 分别走对应授权（微信小程序码 / QQ 互联 / GitHub OAuth）时再在此分发。
+ */
+function onOAuthLogin() {
+  ElMessage.info('第三方登录即将开放，敬请期待')
 }
 
 function goFileHelper() {
@@ -1347,6 +1364,7 @@ watch(tab, (value) => {
   width: 1px;
   margin: 8px 0;
   background: var(--im-border);
+  opacity: 0.6;
 }
 
 .login__side--form {
@@ -1390,6 +1408,9 @@ watch(tab, (value) => {
 .login__switch span {
   cursor: pointer;
   user-select: none;
+  padding-bottom: 4px;
+  border-bottom: 2px solid transparent;
+  transition: color 0.15s, border-color 0.15s;
 }
 
 .login__switch span:hover {
@@ -1397,14 +1418,78 @@ watch(tab, (value) => {
 }
 
 .login__switch span.is-active {
-  color: var(--im-text);
-  font-size: 16px;
+  color: var(--im-primary);
+  border-bottom-color: var(--im-primary);
   font-weight: 600;
 }
 
 .login__switch em {
   font-style: normal;
   color: var(--im-border);
+}
+
+/* 第三方登录：竖向列表，每行一个品牌圆形图标 + 名称，整行可点 */
+.login__oauth {
+  padding-top: 4px;
+}
+
+.login__oauth-tip {
+  margin: 0 0 18px;
+  font-size: 13px;
+  color: var(--im-text-secondary);
+  text-align: center;
+}
+
+.login__oauth-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.login__oauth-item {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 16px;
+  border: 1px solid var(--im-border);
+  border-radius: 10px;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.login__oauth-item:hover {
+  background: var(--im-bg);
+  border-color: var(--im-text-secondary);
+}
+
+.login__oauth-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 36px;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  font-size: 18px;
+  font-weight: 600;
+  color: #fff;
+}
+
+.login__oauth-icon--wechat {
+  background: #07c160;
+}
+
+.login__oauth-icon--qq {
+  background: #12b7f5;
+}
+
+.login__oauth-icon--github {
+  background: #24292f;
+}
+
+.login__oauth-name {
+  font-size: 15px;
+  color: var(--im-text);
 }
 
 .login__form-hint {
@@ -1436,7 +1521,12 @@ watch(tab, (value) => {
 }
 
 .login :deep(.el-input__wrapper.is-focus) {
-  box-shadow: 0 0 0 1px var(--im-border) inset;
+  box-shadow: 0 0 0 1px var(--im-primary) inset;
+}
+
+/* 校验未过：聚焦主色让位给红色；错误文案由 el-form-item 在字段下方行内呈现，不用 alert 弹窗 */
+.login :deep(.el-form-item.is-error .el-input__wrapper) {
+  box-shadow: 0 0 0 1px var(--el-color-danger, #f56c6c) inset;
 }
 
 /* +86 前缀段与输入体拼成同一颗圆角块：左段只圆左边，右体只圆右边 */
@@ -1534,6 +1624,22 @@ watch(tab, (value) => {
   font-size: 13px;
   line-height: 1.5;
   text-align: center;
+}
+
+/* 过期/失效遮罩：整块可点，底部一枚「点击刷新」胶囊把动作指清楚 */
+.login__qr-mask--expired {
+  cursor: pointer;
+  gap: 8px;
+  color: var(--im-text-secondary);
+}
+
+.login__qr-refresh {
+  padding: 4px 14px;
+  border-radius: 999px;
+  background: var(--im-primary);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 500;
 }
 
 .login__qr-tip {

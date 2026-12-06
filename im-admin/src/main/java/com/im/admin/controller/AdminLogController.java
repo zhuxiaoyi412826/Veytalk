@@ -126,7 +126,7 @@ public class AdminLogController {
     }
 
     @Operation(summary = "审核记录分页",
-            description = "图片审核命中流水（im_moderation_log，五期·路线 2）按 用户/场景/类别/时间 翻页，"
+            description = "图片审核命中流水（im_moderation_log，五期·路线 2）按 用户 ID 或用户名（昵称/账号模糊）/场景/类别/时间 翻页，"
                     + "主键倒序（雪花即时间序），单页上限 50；与 moderation.log 双写同源，"
                     + "文件只留 30 天而表不限——迁表就是为了这张页能翻过保留期")
     @GetMapping("/moderation/page")

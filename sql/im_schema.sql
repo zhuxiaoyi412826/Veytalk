@@ -84,6 +84,7 @@ DROP TABLE IF EXISTS `im_remote_audit_log`;
 DROP TABLE IF EXISTS `im_remote_session`;
 DROP TABLE IF EXISTS `im_remote_device`;
 DROP TABLE IF EXISTS `im_moderation_log`;
+DROP TABLE IF EXISTS `im_text_moderation_log`;
 DROP TABLE IF EXISTS `im_file`;
 DROP TABLE IF EXISTS `im_group_member`;
 DROP TABLE IF EXISTS `im_group_join_request`;
@@ -533,6 +534,33 @@ CREATE TABLE `im_moderation_log`
     KEY `idx_scene` (`scene`, `id`)
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4 COMMENT ='图片审核命中流水（追责数据落库，判定字段只增不改；与审计文件双写）';
+
+-- 文字敏感词命中流水：聊天文本被 SensitiveWordFilter 遮罩时就近留痕，供后台「审核记录 · 文字」查屏蔽前后并下发警告。
+-- 与图片表 im_moderation_log 分列：图片记的是模型判定（类别/概率/阈值/评分 + 隔离区图），文字记的是遮罩对照
+-- （原文/遮罩后/命中词），字段几乎不重合，硬并一张会让图片侧一半列恒空。继承 AuditEntity（无 deleted，只增）。
+-- ★ 存 content_before（遮罩前原文）是一次刻意的越权放开：默认遮罩后原文哪都不留，读它要 system:message:manage。
+-- ★ warn_* 四列是对判定的一次性补写（发送警告后回写），与图片表 evidence_file_id 同理；判定/正文列永不回改。
+CREATE TABLE `im_text_moderation_log`
+(
+    `id`              BIGINT      NOT NULL COMMENT '主键（雪花，兼时间排序键）',
+    `user_id`         BIGINT      NOT NULL COMMENT '发送用户 ID',
+    `scene`           VARCHAR(32) NOT NULL COMMENT '文本场景：chat_send（发送）/ chat_edit（编辑）',
+    `content_before`  TEXT        NOT NULL COMMENT '遮罩前原文（已 XSS 清洗但未遮词）',
+    `content_after`   TEXT        NOT NULL COMMENT '遮罩后正文（实际落库与投递的内容）',
+    `hit_words`       VARCHAR(500)         DEFAULT NULL COMMENT '命中的敏感词片段，逗号分隔（服务端去重限长）',
+    `conversation_id` BIGINT               DEFAULT NULL COMMENT '会话 ID',
+    `message_id`      BIGINT               DEFAULT NULL COMMENT '关联 im_message.id，便于后台跳转定位',
+    `warn_count`      INT         NOT NULL DEFAULT 0 COMMENT '已发送警告次数（0 为从未警告）',
+    `warn_time`       DATETIME             DEFAULT NULL COMMENT '最近一次警告时刻',
+    `warn_content`    VARCHAR(500)         DEFAULT NULL COMMENT '最近一次警告正文（冗余留痕）',
+    `warn_by`         BIGINT               DEFAULT NULL COMMENT '最近一次警告的后台操作人 ID',
+    `create_time`     DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '命中时间',
+    `update_time`     DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间（仅回写警告态时被动一次，正文列不回改）',
+    PRIMARY KEY (`id`),
+    KEY `idx_user` (`user_id`, `id`),
+    KEY `idx_scene` (`scene`, `id`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='文字敏感词命中流水（可查屏蔽前后与命中词；警告态可补写，正文只增不改）';
 
 -- =====================================================================================
 --  七、远程控制（im-remote）

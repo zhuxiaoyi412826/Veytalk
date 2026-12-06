@@ -67,4 +67,17 @@ public class MessageSendCmd implements Serializable {
     @Schema(description = "是否推送 WebSocket，默认推送")
     @Builder.Default
     private Boolean push = Boolean.TRUE;
+
+    /**
+     * 文本处理器遮罩命中的敏感词原文片段（供服务端内部转成文字审核留痕），<b>不落库、不下发</b>。
+     *
+     * <p>只在同一次 send 调用内从 {@code TextContentHandler} 传到 {@code MessageServiceImpl}：
+     * 遮罩后 content 已抹掉原文，命中词与遮罩前正文只能靠这条内部通道带出来。
+     */
+    @Schema(hidden = true)
+    private String sensitiveOriginal;
+
+    /** 与 {@link #sensitiveOriginal} 配对的命中词列表；无命中时为 {@code null} */
+    @Schema(hidden = true)
+    private List<String> sensitiveHitWords;
 }

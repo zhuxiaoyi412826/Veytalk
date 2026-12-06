@@ -48,7 +48,7 @@ async function call(channel, payload) {
   return res.data
 }
 
-contextBridge.exposeInMainWorld('__IM_NATIVE__', {
+const nativeBridge = {
   isDesktop: true,
   /**
    * 后端地址的运行期配置桥（登录页「开发调试」与设置页「后端地址」行用它）。
@@ -188,7 +188,16 @@ contextBridge.exposeInMainWorld('__IM_NATIVE__', {
     /** 弹系统目录选择框，返回所选路径或 null */
     pickDownloadDir: () => call('im:pick-download-dir', null)
   }
-})
+}
+
+contextBridge.exposeInMainWorld('__IM_NATIVE__', nativeBridge)
+/**
+ * 兼容别名：渲染端多处（settings store 的桌面设置下发、Settings 页「桌面端设置」区、
+ * 调试日志浮层、Live 录制）历史上读的是 window.imBridge，而本文件只挂了 __IM_NATIVE__，
+ * 导致这些分支在打包态恒被判为「非桌面端」而整体失效（表现为高级设置没反应、日志浮层不出现）。
+ * 把同一座桥再挂一个名字对齐两种写法，Web / Tauri / 安卓无 preload 时两者都不存在，判定不受影响。
+ */
+contextBridge.exposeInMainWorld('imBridge', nativeBridge)
 
 /**
  * UDP 直连桥：只有桌面端有。

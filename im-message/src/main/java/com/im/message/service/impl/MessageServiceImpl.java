@@ -64,6 +64,7 @@ import com.im.message.mapper.MessageEssenceMapper;
 import com.im.message.mapper.MessageFavoriteMapper;
 import com.im.message.service.MessageSequenceService;
 import com.im.message.service.MessageService;
+import com.im.message.service.TextModerationService;
 import jakarta.annotation.PostConstruct;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -159,6 +160,7 @@ public class MessageServiceImpl implements MessageService {
     private final MessageEssenceMapper messageEssenceMapper;
     private final MessageFavoriteMapper messageFavoriteMapper;
     private final MessageSequenceService sequenceService;
+    private final TextModerationService textModerationService;
     private final UserQuerySpi userQuerySpi;
     private final ConversationSpi conversationSpi;
     private final RedisUtil redisUtil;
@@ -265,6 +267,20 @@ public class MessageServiceImpl implements MessageService {
             // 会话摘要与未读数必须和消息同生共死，放在事务内；
             // ConversationSpiImpl 的事务传播是 REQUIRED，会直接加入当前事务
             conversationSpi.onNewMessage(buildEvent(message, conversationType, extra, cmd));
+
+            // 文字审核留痕（chat_send）：仅当本条 TEXT 在 normalize 阶段真被敏感词遮罩过时才记。
+            // 遮罩前原文与命中词只在 cmd 的瞬态字段里带出（不落 im_message），落库拿到 messageId 后
+            // 于提交后 best-effort 写 im_text_moderation_log——与亲密度同一「提交后不回拖消息事务」模式
+            if (type == MsgType.TEXT && cmd.getSensitiveOriginal() != null) {
+                Long hitUserId = cmd.getFromUserId();
+                String contentBefore = cmd.getSensitiveOriginal();
+                String contentAfter = message.getContent();
+                List<String> hitWords = cmd.getSensitiveHitWords();
+                Long msgId = message.getId();
+                Long convId = conversationId;
+                afterCommit(() -> textModerationService.record(hitUserId,
+                        TextModerationService.SCENE_CHAT_SEND, contentBefore, contentAfter, hitWords, convId, msgId));
+            }
 
             // 亲密度挂在事务提交之后：它写的是一张独立的计数表，既不该参与消息回滚，
             // 也不能在回滚了的消息上留下「你们今天聊过」的痕迹
@@ -1069,8 +1085,10 @@ public class MessageServiceImpl implements MessageService {
         String cleaned = TextUtil.sanitize(content);
         BusinessException.throwIf(TextUtil.isBlank(cleaned) || cleaned.length() > maxLength,
                 ResultCode.MESSAGE_CONTENT_ILLEGAL);
-        cleaned = sensitiveWordFilter.mask(cleaned);
-        if (cleaned.equals(message.getContent())) {
+        // 用 maskDetailed 而非 mask：编辑同样可能把敏感词填回来，命中时要带出遮罩前原文与命中词留痕
+        SensitiveWordFilter.MaskResult maskResult = sensitiveWordFilter.maskDetailed(cleaned);
+        String masked = maskResult.getMasked();
+        if (masked.equals(message.getContent())) {
             // 内容未变：不写库也不广播，直接回当前视图
             return MessageConvert.toVO(message, senderOf(message), userId, MessageStatus.SENT, 0);
         }
@@ -1083,13 +1101,24 @@ public class MessageServiceImpl implements MessageService {
         // 只补写 content + extra 两列：新建空实体带上 id + 两列，updateById 生成的 SET 子句不碰其他列
         Message patch = new Message();
         patch.setId(message.getId());
-        patch.setContent(cleaned);
+        patch.setContent(masked);
         patch.setExtra(extra);
         messageMapper.updateById(patch);
         // 回填内存实体，返回值与广播都用最新值
-        message.setContent(cleaned);
+        message.setContent(masked);
         message.setExtra(extra);
         log.info("[消息编辑] messageId={}, operator={}", messageId, userId);
+        // 文字审核留痕（chat_edit）：编辑后被遮到了词才记，与发送同一 best-effort 提交后模式
+        if (maskResult.isChanged()) {
+            Long editUserId = userId;
+            String contentBefore = cleaned;
+            String contentAfter = masked;
+            List<String> hitWords = maskResult.getHitWords();
+            Long msgId = message.getId();
+            Long convId = message.getConversationId();
+            afterCommit(() -> textModerationService.record(editUserId,
+                    TextModerationService.SCENE_CHAT_EDIT, contentBefore, contentAfter, hitWords, convId, msgId));
+        }
         afterCommit(() -> pushEdit(message, editTime));
         return MessageConvert.toVO(message, senderOf(message), userId, MessageStatus.SENT, 0);
     }

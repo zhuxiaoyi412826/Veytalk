@@ -1,6 +1,7 @@
 package com.im.nativeapp.core.call
 
 import android.content.Context
+import com.im.nativeapp.core.log.AppLog
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -99,6 +100,24 @@ class CallEngine(
     private val pendingCandidates = mutableListOf<IceCandidate>()
     private var closed = false
 
+    /**
+     * ICE 诊断计数（对齐 Web 端 utils/webrtc.js 的 iceSummary）。
+     * 裸 libwebrtc 对候选不可见是本次「卡在接通中」定位的关键：只有把本端/对端候选类型、
+     * 对端是否 .local（mDNS，libwebrtc 解不了）、connectionState 轨迹打进 AppLog，
+     * 重打 APK 后才能在「开发调试」浮层里一眼看出是 mDNS 还是跨网段。仅调试开启时采集，零常态开销。
+     */
+    private var localHost = 0
+    private var localSrflx = 0
+    private var localRelay = 0
+    private var remoteTotal = 0
+    private var remoteMdns = 0
+    private val connTrace = StringBuilder()
+
+    /** 供上层看门狗在超时未连通时打印的一行汇总 */
+    fun iceSummary(): String =
+        "本端候选 host=$localHost/srflx=$localSrflx/relay=$localRelay · " +
+            "对端候选 $remoteTotal（$remoteMdns 个 .local mDNS）· 状态 ${if (connTrace.isEmpty()) "new" else connTrace}"
+
     private fun ensurePc(): PeerConnection {
         pc?.let { return it }
         if (closed) throw IllegalStateException("通话已结束")
@@ -111,6 +130,12 @@ class CallEngine(
                 // candidate 必须是嵌套对象（RTCIceCandidate.toJSON 形状），与 Web 端
                 // utils/webrtc.js 的 onLocalSignal('ice', { candidate: toJSON() }) 对齐——
                 // 打平成字符串会让对端 new RTCIceCandidate(candidate) 构造失败、候选全被丢弃
+                when (candidate.sdp.substringAfter(" typ ", "?").substringBefore(' ')) {
+                    "host" -> localHost++
+                    "srflx" -> localSrflx++
+                    "relay" -> localRelay++
+                }
+                AppLog.i("ICE", "↑本端候选 host=$localHost srflx=$localSrflx relay=$localRelay")
                 onLocalSignal("ice", buildJsonObject {
                     put("candidate", buildJsonObject {
                         put("candidate", candidate.sdp)
@@ -133,7 +158,11 @@ class CallEngine(
             }
 
             override fun onConnectionChange(newState: PeerConnection.PeerConnectionState) {
-                onConnectionState(newState.toString().lowercase().substringAfterLast('.'))
+                val name = newState.toString().lowercase().substringAfterLast('.')
+                if (connTrace.isNotEmpty()) connTrace.append("→")
+                connTrace.append(name)
+                AppLog.i("ICE", "connectionState $name")
+                onConnectionState(name)
             }
 
             // 以下为不需要处理的回调
@@ -225,6 +254,12 @@ class CallEngine(
         if (closed) return
         val conn = pc ?: return
         val ice = IceCandidate(sdpMid ?: "0", sdpMLineIndex, candidate)
+        remoteTotal++
+        // 对端候选把本机 IP 写成 <随机>.local（Chromium 的 mDNS 混淆）：裸 libwebrtc 无 mDNS 解析器，
+        // 又没配 STUN/TURN 时就一个可用地址都凑不出，正是「卡在接通中」的根因，这里显式标出来
+        val mdns = candidate.contains(".local")
+        if (mdns) remoteMdns++
+        AppLog.i("ICE", "↓对端候选 #$remoteTotal" + if (mdns) "（.local mDNS，libwebrtc 解不了）" else ""))
         if (conn.remoteDescription == null) {
             synchronized(pendingCandidates) { pendingCandidates.add(ice) }
             return

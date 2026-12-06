@@ -47,6 +47,11 @@ public final class FileConvert {
             Map.entry("jfif", "image/jpeg"),
             // avif 不补这一行就会落到 octet-stream + attachment：白名单放行了也仍弹下载框，图片卡片渲染不出来
             Map.entry("avif", "image/avif"),
+            // iPhone 照片与扫描图：不给 MIME 就变下载框，支持它的浏览器（Safari）也渲染不出来
+            Map.entry("heic", "image/heic"),
+            Map.entry("heif", "image/heif"),
+            Map.entry("tiff", "image/tiff"),
+            Map.entry("tif", "image/tiff"),
             Map.entry("mp3", "audio/mpeg"),
             Map.entry("wav", "audio/wav"),
             Map.entry("aac", "audio/aac"),
@@ -56,6 +61,12 @@ public final class FileConvert {
             Map.entry("opus", "audio/ogg"),
             Map.entry("amr", "audio/amr"),
             Map.entry("flac", "audio/flac"),
+            // 主流音频补充：与 CHAT_FILE 新增的音频扩展名同步，缺行会被归为 octet-stream，气泡只下不播
+            Map.entry("wma", "audio/x-ms-wma"),
+            Map.entry("aiff", "audio/aiff"),
+            Map.entry("aif", "audio/aiff"),
+            Map.entry("mid", "audio/midi"),
+            Map.entry("midi", "audio/midi"),
             Map.entry("mp4", "video/mp4"),
             Map.entry("webm", "video/webm"),
             Map.entry("mov", "video/quicktime"),
@@ -74,6 +85,9 @@ public final class FileConvert {
             Map.entry("ts", "video/mp2t"),
             Map.entry("m2ts", "video/mp2t"),
             Map.entry("pdf", "application/pdf"),
+            // 主流文档：归为不渲染的安全类型（rtf 不当 text/html、epub 当不透明包），只能下载不能同源渲染
+            Map.entry("rtf", "application/rtf"),
+            Map.entry("epub", "application/epub+zip"),
             Map.entry("json", "application/json"),
             // md / csv / log 归到纯文本：它们本质是文本，但绝不能按 text/html 渲染
             Map.entry("txt", "text/plain"),

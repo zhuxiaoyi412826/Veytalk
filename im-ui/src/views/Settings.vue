@@ -704,7 +704,7 @@
         <div class="settings__row">
           <div class="settings__label">
             <span>前端调试日志</span>
-            <span class="settings__desc">开启后在浏览器控制台输出连接与消息日志</span>
+            <span class="settings__desc">开启后桌面端在右上角浮层实时显示连接与消息日志（可拖拽，关闭浮层时导出为文件并自动复制到剪贴板）；Web 端输出到浏览器控制台</span>
           </div>
           <el-switch v-model="debugLog" />
         </div>

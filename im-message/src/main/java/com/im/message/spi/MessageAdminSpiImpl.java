@@ -80,6 +80,8 @@ public class MessageAdminSpiImpl implements AdminMessageSpi {
     private static final int KEYWORD_MAX = 30;
     /** 列表页正文截断阈值，全文要用 {@link #detail} 单独取 */
     private static final int CONTENT_MAX = 2000;
+    /** 按参与人姓名筛时反查用户 ID 的上限：太多会让单聊会话展开放大成 N 次 listByUser */
+    private static final int PARTICIPANT_MAX = 20;
     /** {@code extra} 摘要的截断阈值：接龙条目、合并转发快照都可能很长 */
     private static final int SUMMARY_MAX = 200;
     /** 概览里「近 7 日」的跨度，减 6 天再加上今天正好 7 天 */
@@ -101,16 +103,29 @@ public class MessageAdminSpiImpl implements AdminMessageSpi {
         long current = Math.max(1, query.getCurrent());
         long size = Math.min(Math.max(1, query.getSize()), MAX_PAGE_SIZE);
         String keyword = trimTo(query.getKeyword(), KEYWORD_MAX);
+        String participant = trimTo(query.getParticipantName(), KEYWORD_MAX);
 
         // 「有 keyword 就必须有范围」这条硬约束落在实现方而不是界面提示里：界面会被绕过，curl 不会读注释。
         // 判定用的是范围条件「存在」而不是「有效」，所以 startTime 单独给出也算合格——
         // 那已经是「只扫今天」这种明确意图，不需要再逼管理员补一个 endTime。
         if (keyword != null) {
             boolean scoped = query.getConversationId() != null || query.getFromUserId() != null
+                    || participant != null
                     || query.getStartTime() != null || query.getEndTime() != null;
             BusinessException.throwIf(!scoped, ResultCode.BAD_REQUEST,
-                    "按关键词检索消息必须同时限定会话、发送者或时间范围");
+                    "按关键词检索消息必须同时限定会话、发送者、参与人或时间范围");
         }
+
+        // 按参与人姓名筛（管理员只有名字没有 ID）：先把名字反查成用户 ID 集。
+        // 给了名字却一个都没搜到就直接空页——不能让它退化成对最大表的全扫。
+        List<Long> participantIds = participant == null ? List.of()
+                : userQuerySpi.searchUserIds(participant, PARTICIPANT_MAX);
+        if (participant != null && participantIds.isEmpty()) {
+            return PageResult.empty(current, size);
+        }
+        // 接收者只存在于单聊，所以「他收到的」等价于「他所在单聊会话里的消息」，据此展开会话 ID
+        List<Long> participantConvIds = participant == null ? List.of()
+                : singleConversationIds(participantIds);
 
         LambdaQueryWrapper<Message> wrapper = Wrappers.<Message>lambdaQuery()
                 .eq(query.getConversationId() != null, Message::getConversationId, query.getConversationId())
@@ -121,6 +136,14 @@ public class MessageAdminSpiImpl implements AdminMessageSpi {
                 .ge(query.getStartTime() != null, Message::getSendTime, query.getStartTime())
                 .le(query.getEndTime() != null, Message::getSendTime, query.getEndTime())
                 .like(keyword != null, Message::getContent, keyword)
+                // 参与人命中：发送者在该集内，或所在单聊会话包含该集成员（覆盖他是接收方的情形）。
+                // 群聊不展开——那要按成员表反查他加过的所有群，代价与这一屏不成比例，且群消息没有单一接收者
+                .and(participant != null, w -> {
+                    w.in(Message::getFromUserId, participantIds);
+                    if (!participantConvIds.isEmpty()) {
+                        w.or().in(Message::getConversationId, participantConvIds);
+                    }
+                })
                 // 固定按主键倒序，不接受排序参数：理由见 AdminMessageSpi#pageMessages
                 .orderByDesc(Message::getId);
 
@@ -169,7 +192,8 @@ public class MessageAdminSpiImpl implements AdminMessageSpi {
             ConversationBriefDTO brief = briefs.get(row.getConversationId());
             String name = conversationName(row.getConversationId(), brief,
                     singleMembers.get(row.getConversationId()), users);
-            records.add(toView(row, brief, name, users, readCounts.get(row.getId()), false));
+            records.add(toView(row, brief, name, users, readCounts.get(row.getId()), false,
+                    singleMembers.get(row.getConversationId())));
         }
         return PageResult.of(records, page.getTotal(), page.getCurrent(), page.getSize());
     }
@@ -199,7 +223,24 @@ public class MessageAdminSpiImpl implements AdminMessageSpi {
                 messageId, message.getConversationId(), message.getContent() == null ? 0 : message.getContent().length(),
                 quoteSummary != null, message.getExtra() != null);
         return toView(message, brief, conversationName(message.getConversationId(), brief, members, users),
-                users, readCount, true, quoteSummary);
+                users, readCount, true, quoteSummary, members);
+    }
+
+    @Override
+    public Long attachmentFileId(Long messageId) {
+        if (messageId == null) {
+            return null;
+        }
+        Message message = messageMapper.selectById(messageId);
+        if (message == null) {
+            return null;
+        }
+        MsgType type = typeOf(message.getMsgType());
+        if (type == null || !type.isAttachment()) {
+            return null;
+        }
+        // 只把 content 里存的文件 ID 解析出来，不碰正文、不碰 URL：字节由调用方经 FileStorageSpi 自取
+        return parseFileId(message.getContent());
     }
 
     @Override
@@ -258,24 +299,26 @@ public class MessageAdminSpiImpl implements AdminMessageSpi {
     /* ==================== 装配 ==================== */
 
     private AdminMessageDTO toView(Message message, ConversationBriefDTO brief, String conversationName,
-                                   Map<Long, UserBriefDTO> users, Integer readCount, boolean full) {
-        return toView(message, brief, conversationName, users, readCount, full, null);
+                                   Map<Long, UserBriefDTO> users, Integer readCount, boolean full,
+                                   List<Long> members) {
+        return toView(message, brief, conversationName, users, readCount, full, null, members);
     }
 
     /**
      * 实体转后台视图。
      *
-     * @param full 档案模式：{@code false} 时正文按 {@value #CONTENT_MAX} 字截断并置
-     *             {@code contentTruncated}，{@code true} 时给全文
+     * @param full    档案模式：{@code false} 时正文按 {@value #CONTENT_MAX} 字截断并置
+     *                {@code contentTruncated}，{@code true} 时给全文
+     * @param members 会话成员 ID（仅单聊非空），用于回填接收者；群聊与查不到会话时可为 null
      */
     private AdminMessageDTO toView(Message message, ConversationBriefDTO brief, String conversationName,
                                    Map<Long, UserBriefDTO> users, Integer readCount, boolean full,
-                                   String quoteSummary) {
+                                   String quoteSummary, List<Long> members) {
         MsgType type = typeOf(message.getMsgType());
         String raw = message.getContent();
         int length = raw == null ? 0 : raw.length();
         boolean truncated = !full && length > CONTENT_MAX;
-        return AdminMessageDTO.builder()
+        AdminMessageDTO.AdminMessageDTOBuilder builder = AdminMessageDTO.builder()
                 .messageId(message.getId())
                 .conversationId(message.getConversationId())
                 .conversationName(conversationName)
@@ -294,8 +337,28 @@ public class MessageAdminSpiImpl implements AdminMessageSpi {
                 .recalled(message.getRecalled())
                 .recallTime(message.getRecallTime())
                 .sendTime(message.getSendTime())
-                .readCount(readCount)
-                .build();
+                .readCount(readCount);
+        // 附件类（图片 / 文件 / 语音）：content 存的是文件 ID，解析出来连同 extra 的元数据快照一起给，
+        // 后台据此走 /admin/message/{id}/media 取字节看图 / 下载 / 播放。fileExists 不在这里判（要查存储），由 im-admin 的 detail 富化
+        if (type != null && type.isAttachment()) {
+            builder.fileId(parseFileId(raw));
+            MessageExtra extra = message.getExtra();
+            if (extra != null) {
+                builder.fileName(extra.getFileName())
+                        .fileContentType(extra.getContentType())
+                        .fileSize(extra.getFileSize());
+            }
+        }
+        // 接收者：仅单聊有意义——成员里非发送者的那一位；群聊无单一接收者，系统消息同样不设
+        if (!isGroup(brief) && members != null) {
+            for (Long memberId : members) {
+                if (memberId != null && !memberId.equals(message.getFromUserId())) {
+                    builder.toUserId(memberId).toName(displayOf(users.get(memberId)));
+                    break;
+                }
+            }
+        }
+        return builder.build();
     }
 
     /**
@@ -524,6 +587,40 @@ public class MessageAdminSpiImpl implements AdminMessageSpi {
 
     private static boolean isGroup(ConversationBriefDTO brief) {
         return brief != null && brief.getType() != null && ConvType.GROUP.getCode() == brief.getType();
+    }
+
+    /** content 存的是文件 ID 串，解析成 Long；空或非数字回 null（脏数据不能把整页打挂） */
+    private static Long parseFileId(String content) {
+        if (TextUtil.isBlank(content)) {
+            return null;
+        }
+        try {
+            return Long.parseLong(content.trim());
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /**
+     * 这批用户参与的全部<b>单聊</b>会话 ID（去重）。接收者只存在于单聊，
+     * 所以按名字搜「他收到的」等价于「他所在单聊会话里的消息」；群聊不展开（无单一接收者，
+     * 且按成员表反查他加过的所有群代价过高）。每个用户一次 {@code listByUser}，人数已被
+     * {@link #PARTICIPANT_MAX} 夹住。
+     */
+    private List<Long> singleConversationIds(List<Long> userIds) {
+        Set<Long> convIds = new HashSet<>();
+        for (Long userId : userIds) {
+            List<ConversationBriefDTO> briefs = conversationSpi.listByUser(userId);
+            if (briefs == null) {
+                continue;
+            }
+            for (ConversationBriefDTO brief : briefs) {
+                if (brief.getConversationId() != null && !isGroup(brief)) {
+                    convIds.add(brief.getConversationId());
+                }
+            }
+        }
+        return new ArrayList<>(convIds);
     }
 
     /** 脏数据或新增类型码不能把整页打挂：{@code MsgType.of} 对这些是抛异常的 */

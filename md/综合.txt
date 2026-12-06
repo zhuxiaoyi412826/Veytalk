@@ -193,3 +193,10 @@ docker
 测试遵循 测试化流程  冒烟测试 功能测试  回归测试  接口测试  人工测试  
 部署到生产环境，在次进行测试                     
 但生产环境要做到一键回滚，如果构建失败可以进行一键回滚到上个版本
+
+
+图片：heic / heif（iPhone 默认照片格式）、tiff / tif
+文档：rtf / odt / ods / odp / epub / wps / pages / numbers（LibreOffice、电子书、金山、苹果 iWork；Keynote 的 key 因已被证书后缀占用故未加）
+压缩包：bz2 / xz
+视频：m4v / mpg / mpeg / 3gp / 3g2 / ogv（对齐视频板块）
+音频：wma / aiff / aif / mid / midi

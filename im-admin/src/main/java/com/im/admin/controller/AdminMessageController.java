@@ -10,16 +10,26 @@ import com.im.common.constant.ImConstants;
 import com.im.common.domain.AdminMessageDTO;
 import com.im.common.domain.AdminMessageOverviewDTO;
 import com.im.common.domain.AdminMessageQueryDTO;
+import com.im.common.domain.FileDTO;
 import com.im.common.util.SecurityUtil;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
+import org.springframework.util.StreamUtils;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 
 /**
  * 后台的消息管理（四期第五批）——整个后台最敏感的一屏。
@@ -35,9 +45,11 @@ import org.springframework.web.bind.annotation.RestController;
  * 界面提示会被绕过，curl 不会读注释）、单页 50、列表正文截到 2000 字。
  * 读全文是另一个端点（{@code /{messageId}}），那个动作会在后端留一条日志。
  *
- * <p>响应<b>不含 fileUrl</b>：那是受控访问地址。图片 / 文件 / 语音的 {@code content}
- * 存的是文件 ID 而不是可读文本，所以内容列实际看的是 {@code extra} 摘要（文件名、尺寸、时长）。
- * 想看附件本体要走文件那一屏的鉴权路径——管理员凭这一屏的权限<b>不该</b>拿到别人会话里的附件本体。
+ * <p>响应<b>不直接内联 fileUrl</b>：图片 / 文件 / 语音的 {@code content} 存的是文件 ID 而不是可读文本，
+ * 所以列表内容列实际看的是 {@code extra} 摘要（文件名、尺寸、时长）。附件本体走独立端点
+ * {@code GET /{messageId}/media} 取字节（与审核证据图同一手法：鉴权全在写第一个字节之前，门就是类级
+ * {@code system:message:manage}，不复用 im-file 的 canAccess，取一次在 {@code AdminReadAuditRecorder} 留一行只读痕）。
+ * 这是一条<b>有意放开</b>的越权边界——后台排查「发的是什么东西」必须能看到本体，代价是这一屏的读附件动作全程留痕。
  *
  * <p>强制撤回与用户侧的 {@code message:recall:any} 是两套点：后者是聊天端的功能权限，
  * 能在撤回时限内撤别人的消息（多见于群管理员）；这里无视时限。但转账 / 红包与系统通知
@@ -90,5 +102,40 @@ public class AdminMessageController {
     @PostMapping("/{messageId}/recall")
     public Result<AdminMessageDTO> recall(@Parameter(description = "消息 ID") @PathVariable("messageId") Long messageId) {
         return Result.ok(adminMessageService.forceRecall(messageId, SecurityUtil.getUserId()), "消息已强制撤回");
+    }
+
+    @Operation(summary = "消息附件本体",
+            description = "回吐一条图片 / 文件 / 语音消息的附件字节，供后台「查看图片 / 播放语音 / 下载文件」。"
+                    + "与审核证据端点同一手法：鉴权全在写第一个字节之前，门就是类级 {@code system:message:manage}，"
+                    + "<b>不复用 im-file 的 canAccess</b>（管理员既非上传者也非会话成员）。"
+                    + "{@code disposition=attachment} 强制下载，其余按内容类型内联渲染；非附件类回 1004、"
+                    + "源文件已被删回 7001（都是错误 JSON，前端据此弹提示）")
+    @GetMapping("/{messageId}/media")
+    public void media(@Parameter(description = "消息 ID") @PathVariable("messageId") Long messageId,
+                      @Parameter(description = "inline（默认，图片/语音内联预览）或 attachment（下载）")
+                      @RequestParam(value = "disposition", required = false) String disposition,
+                      HttpServletResponse response) throws IOException {
+        FileDTO file = adminMessageService.mediaFile(messageId);
+        String contentType = file.getContentType() == null ? "application/octet-stream" : file.getContentType();
+        boolean attachment = "attachment".equalsIgnoreCase(disposition);
+        ContentDisposition cd = (attachment ? ContentDisposition.attachment() : ContentDisposition.inline())
+                .filename(file.getOriginalName() == null ? "message-" + file.getFileId() : file.getOriginalName(),
+                        StandardCharsets.UTF_8)
+                .build();
+        // 先成功开流再写响应头：库里那条记录还在、但 MinIO 对象已被手工删除时，openMedia 会抛
+        // FILE_NOT_FOUND。若 Content-Length 已在抛异常前写进响应缓冲，错误处理回写一小段 JSON 时
+        // 长度对不上，浏览器会按声明的字节数一直等下去——表现为下载「卡着不动」。
+        try (InputStream in = adminMessageService.openMedia(file)) {
+            response.setContentType(contentType);
+            if (file.getSize() != null && file.getSize() > 0) {
+                response.setContentLengthLong(file.getSize());
+            }
+            response.setHeader(HttpHeaders.CONTENT_DISPOSITION, cd.toString());
+            // 内容类型只按扩展名反查过；nosniff 不让浏览器自己「猜」成可执行内容来渲染
+            response.setHeader("X-Content-Type-Options", "nosniff");
+            response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+            StreamUtils.copy(in, response.getOutputStream());
+            response.flushBuffer();
+        }
     }
 }

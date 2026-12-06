@@ -28,15 +28,17 @@ public enum FileBizType {
      * 聊天图片。avif 在列是因为它是现在的截图默认格式之一（部分系统的截图工具与剪贴板
      * 直接给 image/avif），不支持它的浏览器会退到「点卡片下载」而不是裂图，比伪造成 png 存进去好。
      */
-    CHAT_IMAGE("chat_image", Set.of("jpg", "jpeg", "png", "gif", "webp", "bmp", "avif", "jfif")),
+    CHAT_IMAGE("chat_image", Set.of("jpg", "jpeg", "png", "gif", "webp", "bmp", "avif", "jfif", "heic", "heif")),
 
     /** 聊天文件 */
     CHAT_FILE("chat_file", Set.of(
             "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
+            // 主流文档补全：富文本、OpenOffice/LibreOffice、电子书、金山与苹果 iWork（key 已作为证书后缀占用，不再给 Keynote）
+            "rtf", "odt", "ods", "odp", "epub", "wps", "pages", "numbers",
             "txt", "md", "csv", "json", "xml", "yml", "yaml", "log",
             "py", "js", "ts", "java", "c", "cpp", "h", "cs", "go", "sh", "ps1", "bat",
             "html", "css", "sql",
-            "zip", "rar", "7z", "gz", "tar", "tgz",
+            "zip", "rar", "7z", "gz", "tar", "tgz", "bz2", "xz",
             // 安装包：下载时 Content-Type 归为 octet-stream、非图片/视频不会 inline，
             // 浏览器不会在本站源内渲染或执行它，风险与传一个 zip 等价（是否运行由接收方知情决定）
             "exe", "msi",
@@ -47,11 +49,15 @@ public enum FileBizType {
             "cer", "crt", "pem", "key", "p12", "pfx", "jks", "keystore", "truststore",
             "kdbx", "reg",
             "mp4", "avi", "mov", "mkv", "webm", "flv", "wmv",
+            // 主流视频容器对齐 VIDEO 板块：手机与电脑产出的容器五花八门，少一种就是让用户先转格式
+            "m4v", "mpg", "mpeg", "3gp", "3g2", "ogv",
             "mp3", "wav", "flac", "aac", "ogg", "m4a", "opus",
+            // 主流音频补充：Windows Media、Apple/Creative 无损、MIDI
+            "wma", "aiff", "aif", "mid", "midi",
             // 图片扩展名在这里也留一份：bizType 是前端按 MIME 选的（见 ChatWindow#kindOf），而某些安卓
             // 文件管理器与转发场景只给 application/octet-stream，退化成普通文件后如果不放行就会出现
             // 「图明明选了却传不上去」；下载时按扩展名解析回 image/*，与走 chat_image 没差别
-            "jpg", "jpeg", "png", "gif", "webp", "bmp", "avif", "jfif")),
+            "jpg", "jpeg", "png", "gif", "webp", "bmp", "avif", "jfif", "heic", "heif", "tiff", "tif")),
 
     /**
      * 聊天语音。opus 是现在录音与网络语音的默认编码之一（装在 Ogg 容器里），

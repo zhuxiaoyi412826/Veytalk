@@ -458,6 +458,27 @@ export function fetchModerationLogs(params) {
   return http.get('/admin/log/moderation/page', { params })
 }
 
+/* ==================== 文字审核记录（im_text_moderation_log，需 system:message:manage） ==================
+ *
+ * 与图片审核分属两张表、两套权限：这一屏吐的是敏感词遮罩<b>前的聊天原文</b>，读它 = 读聊天正文，
+ * 门是 system:message:manage 而非图片记录的 system:log。写侧与读侧都在 im-message，im-admin 经 SPI 取数。
+ */
+
+/** 文字命中流水分页：userId / scene(chat_send|chat_edit) / startTime / endTime 都可空；列表正文截断 */
+export function fetchTextModerationLogs(params) {
+  return http.get('/admin/text-moderation/page', { params })
+}
+
+/** 单条全文（遮罩前后正文不截断，供并排比对）；后端读一次留一行只读审计 */
+export function fetchTextModerationDetail(id) {
+  return http.get(`/admin/text-moderation/${id}`)
+}
+
+/** 经客服好友向该记录用户下发内容警告（content 留空走后端默认模板）；回写后的那一行 */
+export function sendTextModerationWarn(id, content) {
+  return http.post(`/admin/text-moderation/${id}/warn`, { content: content || undefined })
+}
+
 /* ==================== 中间件运行体检（Redis / MySQL 实时查询，非日志文件） ==================
  *
  * 数据来自应用<b>已有的连接</b>：Redis 走 Lettuce（INFO / CONFIG GET / SLOWLOG GET），MySQL 走

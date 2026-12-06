@@ -40,9 +40,15 @@ public class TextContentHandler implements MessageContentHandler {
         String cleaned = TextUtil.sanitize(cmd.getContent());
         BusinessException.throwIf(TextUtil.isBlank(cleaned), ResultCode.MESSAGE_CONTENT_ILLEGAL);
         BusinessException.throwIf(cleaned.length() > maxLength, ResultCode.MESSAGE_CONTENT_ILLEGAL);
-        // 开关判断收敛在 mask() 里：配置项只是初始值，运行期可被前端「高级设置」热切换
-        cleaned = sensitiveWordFilter.mask(cleaned);
-        cmd.setContent(cleaned);
+        // 开关判断收敛在 maskDetailed() 里：配置项只是初始值，运行期可被前端「高级设置」热切换。
+        // 用详细版而不是 mask()：遮罩后 content 已抹掉原文，「屏蔽前原文 + 命中词」只在这一刻可得，
+        // 把它暂存回 cmd（瞬态、不落库），供 send 主流程落库后就近写一条文字审核留痕
+        SensitiveWordFilter.MaskResult maskResult = sensitiveWordFilter.maskDetailed(cleaned);
+        cmd.setContent(maskResult.getMasked());
+        if (maskResult.isChanged()) {
+            cmd.setSensitiveOriginal(cleaned);
+            cmd.setSensitiveHitWords(maskResult.getHitWords());
+        }
         // 文本消息不携带附件元数据，清掉客户端可能误传的 extra，避免脏数据落库；
         // 群聊的 @ 信息由发送主流程在规范化之后统一回填
         cmd.setExtra(null);

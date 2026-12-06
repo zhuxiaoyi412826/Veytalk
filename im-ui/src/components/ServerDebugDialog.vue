@@ -32,10 +32,12 @@
       </el-form-item>
     </el-form>
 
-    <!-- 内置地址一键快填：域名是首选、公网 IP 是域名被备案拦截时的救命绳，
-         免得手抄长串；值来自主进程 im:server-get，单一来源不在这儿硬编码 -->
-    <div v-if="info.builtIn || info.fallbackBase" class="dbg__presets">
+    <!-- 内置地址一键快填：域名是首选、公网 IP 是域名被备案拦截时的救命绳，开发环境是本机后端固定
+         端口 8080 的调试预设（http 明文，TLS 只在走域名时由 nginx 终结）；点一下填进上面的输入框，
+         公网域名 / 公网 IP 的值来自主进程 im:server-get，单一来源不在这儿硬编码 -->
+    <div class="dbg__presets">
       <span class="dbg__k">快填：</span>
+      <el-link type="success" underline="never" :disabled="busy" @click="draft = DEV_BASE">开发环境（{{ DEV_BASE }}）</el-link>
       <el-link v-if="info.builtIn" type="primary" underline="never" :disabled="busy" @click="draft = info.builtIn">公网域名</el-link>
       <el-link v-if="info.fallbackBase" type="warning" underline="never" :disabled="busy" @click="draft = info.fallbackBase">公网 IP（域名被备案拦截时用）</el-link>
     </div>
@@ -60,6 +62,15 @@
       <el-link v-if="info.canReveal !== false" type="primary" underline="never" :icon="FolderOpened" @click="reveal">打开所在目录</el-link>
     </div>
 
+    <!-- 调试日志浮层开关：开了之后桌面端右上角常驻一个半透明、可拖拽的日志浮层，
+         实时显示连接与消息日志；点浮层的关闭按钮会把日志导出成文件并复制到剪贴板。
+         与「高级设置 → 前端调试日志」是同一个开关（settings.debugLog），两处联动 -->
+    <div class="dbg__row dbg__log">
+      <span class="dbg__k">调试日志浮层</span>
+      <el-switch v-model="debugLogOn" :disabled="!isDesktop" />
+      <span class="dbg__hint">{{ isDesktop ? '右上角半透明浮层，可拖拽，关闭时导出并复制' : '仅桌面版可用（Web 端日志走浏览器控制台）' }}</span>
+    </div>
+
     <template #footer>
       <div class="dbg__footer">
         <el-button v-if="info.hasConfig" text :icon="RefreshLeft" :disabled="busy" @click="resetDefault">
@@ -79,6 +90,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { CircleCheckFilled, CircleCloseFilled, FolderOpened, RefreshLeft, WarningFilled } from '@element-plus/icons-vue'
 import { PROBE_LEVEL, classifyProbe, probeUrl, sourceLabel, sourceTagType } from '@/utils/servercfg'
 import { getServerBridge } from '@/utils/serverBridge'
+import { useSettingsStore } from '@/stores/settings'
 
 /**
  * 后端地址调试弹窗（仅桌面端）。
@@ -105,6 +117,18 @@ const visible = computed({
 })
 
 const bridge = () => getServerBridge()
+
+/** 开发环境预设：本机后端固定跑在 http 8080（TLS 只在走域名时由 nginx 终结，故这里必须是 http 不是 https） */
+const DEV_BASE = 'http://localhost:8080'
+
+// 调试日志浮层开关：与「高级设置 → 前端调试日志」共用 settings.debugLog，两处联动。
+// 浮层组件挂在 App.vue 最外层，仅桌面端（有 imBridge）才渲染，故 Web 端这里禁用。
+const settings = useSettingsStore()
+const isDesktop = typeof window !== 'undefined' && !!window.imBridge
+const debugLogOn = computed({
+  get: () => settings.debugLog,
+  set: (val) => settings.update({ debugLog: !!val })
+})
 
 const info = ref({ source: '', baseUrl: '', configPath: '', hasConfig: false, builtIn: '', fallbackBase: '' })
 const draft = ref('')
@@ -261,6 +285,7 @@ async function reveal() {
   display: flex;
   align-items: center;
   gap: 12px;
+  flex-wrap: wrap;
   font-size: 12px;
 }
 
@@ -330,5 +355,14 @@ async function reveal() {
 
 .dbg__spacer {
   flex: 1;
+}
+
+.dbg__log {
+  margin-top: 14px;
+}
+
+.dbg__hint {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
 }
 </style>

@@ -3152,7 +3152,7 @@ function kindOf(file) {
   }
   if (!type) {
     const name = (file.name || '').toLowerCase()
-    if (/\.(png|jpe?g|gif|webp|bmp|avif|jfif)$/.test(name)) {
+    if (/\.(png|jpe?g|gif|webp|bmp|avif|jfif|heic|heif|tiff|tif)$/.test(name)) {
       return 'image'
     }
     if (/\.(mp3|wav|m4a|aac|ogg|opus|flac|amr)$/.test(name)) {

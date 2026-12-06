@@ -49,6 +49,15 @@ public class FileStorageSpiImpl implements FileStorageSpi {
     }
 
     @Override
+    public boolean exists(Long fileId) {
+        if (fileId == null) {
+            return false;
+        }
+        // 先回表（逻辑删后 selectById 过滤为空），再拿记录里的 objectKey 去存储 statObject 确认真实字节还在
+        return fileService.objectExists(fileMapper.selectById(fileId));
+    }
+
+    @Override
     public InputStream openStream(FileDTO file) {
         BusinessException.throwIf(file == null || file.getFileId() == null, ResultCode.FILE_NOT_FOUND);
         // 按 ID 回表而不是直接用 DTO 里的 objectKey：DTO 是调用方手里可能已经过期的快照，

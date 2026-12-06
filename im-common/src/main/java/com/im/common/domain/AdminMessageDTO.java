@@ -98,4 +98,33 @@ public class AdminMessageDTO implements Serializable {
      * 逐条消息算一次要扫成员表，后台这一屏不值那个钱。
      */
     private Integer readCount;
+
+    /** 接收者 ID：仅单聊有意义（会话成员里非发送者的那一位），群聊与系统消息为 null */
+    private Long toUserId;
+
+    /** 接收者展示名：仅单聊有值，群聊为 null（群消息没有单一接收者） */
+    private String toName;
+
+    /**
+     * 附件文件 ID：仅图片 / 文件 / 语音三类有值（由 {@code content} 里的文件 ID 串解析），
+     * 其余类型为 null。后台「查看图片 / 下载文件 / 播放语音」经 {@code /admin/message/{id}/media}
+     * 端点按此取字节，权限门沿用这一屏的 {@code system:message:manage}（与审核证据图同一手法）。
+     */
+    private Long fileId;
+
+    /** 附件原始文件名（来自 {@code extra} 快照，无则留空由前端按类型兜底） */
+    private String fileName;
+
+    /** 附件 MIME 类型（来自 {@code extra} 快照） */
+    private String fileContentType;
+
+    /** 附件字节数（来自 {@code extra} 快照） */
+    private Long fileSize;
+
+    /**
+     * 附件源文件是否仍在存储里：仅 {@code detail} 富化（列表不逐行查存储），
+     * 由 im-admin 拿 {@code FileStorageSpi#getById} 判定。{@code false} 时前台把下载按钮置灰并提示
+     * 「源文件已被删除」；{@code null} 表示未判定（非附件或列表模式）。
+     */
+    private Boolean fileExists;
 }

@@ -49,6 +49,13 @@ public class AdminMessageQueryDTO implements Serializable {
     /** 限定某个发送者（命中 {@code uk_from_client} 的 from_user_id 前缀） */
     private Long fromUserId;
 
+    /**
+     * 参与人昵称 / 账号（模糊）：实现方先经 {@code UserQuerySpi#searchUserIds} 把名字
+     * 反查成用户 ID 集，再筛「发送者属于该集 或 单聊会话包含该集」——即管理员只知名字
+     * 时，无论这个人是发送方还是接收方都能命中。它本身即构成一个范围，可与 keyword 共存。
+     */
+    private String participantName;
+
     /** 消息类型精确过滤：1~14，见 {@code MsgType}；null 全部 */
     private Integer msgType;
 

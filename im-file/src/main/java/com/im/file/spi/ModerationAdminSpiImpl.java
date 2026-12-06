@@ -52,6 +52,8 @@ public class ModerationAdminSpiImpl implements AdminModerationSpi {
 
     /** 单页上限：一行带评分列表，比纯数字列贵，与消息检索同档收到 50 */
     private static final long MAX_PAGE_SIZE = 50;
+    /** 按用户名筛时反查用户 ID 的上限：命中太多会放大 IN 子句，实现方内部还会再夹一层 */
+    private static final int USER_NAME_MAX = 50;
     private static final String DELETED_NICKNAME = "已注销用户";
 
     private final ModerationLogMapper moderationLogMapper;
@@ -64,8 +66,18 @@ public class ModerationAdminSpiImpl implements AdminModerationSpi {
         long current = Math.max(1, query.getCurrent());
         long size = Math.min(Math.max(1, query.getSize()), MAX_PAGE_SIZE);
 
+        // 按用户名筛（管理员只有名字没有 ID）：先把昵称 / 账号模糊反查成用户 ID 集。
+        // 给了名字却一个都没搜到就直接空页——不能让它退化成对全表扫。
+        String userName = trim(query.getUserName());
+        List<Long> nameUserIds = TextUtil.isBlank(userName) ? List.of()
+                : userQuerySpi.searchUserIds(userName, USER_NAME_MAX);
+        if (TextUtil.isNotBlank(userName) && nameUserIds.isEmpty()) {
+            return PageResult.empty(current, size);
+        }
+
         LambdaQueryWrapper<ModerationLog> wrapper = Wrappers.<ModerationLog>lambdaQuery()
                 .eq(query.getUserId() != null, ModerationLog::getUserId, query.getUserId())
+                .in(!nameUserIds.isEmpty(), ModerationLog::getUserId, nameUserIds)
                 .eq(TextUtil.isNotBlank(query.getScene()), ModerationLog::getScene, trim(query.getScene()))
                 .eq(TextUtil.isNotBlank(query.getHitClass()), ModerationLog::getHitClass, trim(query.getHitClass()))
                 .ge(query.getStartTime() != null, ModerationLog::getCreateTime, query.getStartTime())
