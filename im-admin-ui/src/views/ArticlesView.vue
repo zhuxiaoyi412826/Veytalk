@@ -103,9 +103,31 @@
       </div>
     </el-card>
 
-    <!-- 预览弹框：正文是 Markdown，渲成 HTML 后过 DOMPurify；受控图片经 fetchMedia 转 blob -->
-    <el-dialog v-model="preview.visible" :title="preview.title" width="760px" top="6vh" destroy-on-close>
-      <div v-loading="preview.loading" class="markdown-body" v-html="preview.html" ref="previewBody"></div>
+    <!-- 预览弹框：正文是 Markdown，渲成 HTML 后过 DOMPurify；受控图片经 fetchMedia 转 blob。
+         左侧一/二级标题目录（点击滚动定位），右侧正文定高内滚；弹框加宽方便读长文 -->
+    <el-dialog
+      v-model="preview.visible"
+      :title="preview.title"
+      width="1160px"
+      top="4vh"
+      destroy-on-close
+      class="article-preview__dialog"
+    >
+      <div v-loading="preview.loading" class="preview-layout">
+        <div v-if="preview.toc.length" class="preview-toc">
+          <div class="preview-toc__title">目录</div>
+          <div
+            v-for="item in preview.toc"
+            :key="item.id"
+            :class="['preview-toc__item', item.level === 2 ? 'is-sub' : '']"
+            :title="item.text"
+            @click="jumpTo(item.id)"
+          >
+            {{ item.text }}
+          </div>
+        </div>
+        <div ref="previewBody" class="preview-content markdown-body" v-html="preview.html"></div>
+      </div>
     </el-dialog>
 
     <!-- 新建 / 编辑弹框：Markdown 编辑 + 实时预览 -->
@@ -265,24 +287,45 @@ async function hydrateImages(el) {
 }
 
 /* ---------- 预览 ---------- */
-const preview = reactive({ visible: false, title: '', html: '', loading: false })
+const preview = reactive({ visible: false, title: '', html: '', loading: false, toc: [] })
 const previewBody = ref(null)
 
 async function openPreview(row) {
   preview.title = `预览：${row.title || `#${row.id}`}`
   preview.html = ''
+  preview.toc = []
   preview.loading = true
   preview.visible = true
   try {
     const detail = await fetchArticleDetail(row.id)
     preview.html = toHtml(detail.content)
     await nextTick()
+    buildToc()
     hydrateImages(previewBody.value)
   } catch {
     // 接口层已弹提示
   } finally {
     preview.loading = false
   }
+}
+
+/** 扫正文里的 h1/h2 建目录：给标题补锚点 id，点击目录项滚到对应位置 */
+function buildToc() {
+  preview.toc = []
+  const el = previewBody.value
+  if (!el) {
+    return
+  }
+  el.querySelectorAll('h1, h2').forEach((h, i) => {
+    const id = `md-h-${i}`
+    h.setAttribute('id', id)
+    preview.toc.push({ id, level: h.tagName === 'H1' ? 1 : 2, text: h.textContent.trim() })
+  })
+}
+
+function jumpTo(id) {
+  const el = previewBody.value && previewBody.value.querySelector(`#${id}`)
+  el && el.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 
 /* ---------- 新建 / 编辑 ---------- */
@@ -592,11 +635,82 @@ onMounted(load)
   min-height: 60px;
 }
 
+/* 预览弹框：加宽 + 目录/正文双栏 + 正文定高内滚，长文不用整页翻 */
+.article-preview__dialog {
+  max-width: 94vw;
+}
+
+.preview-layout {
+  display: flex;
+  gap: 16px;
+  max-height: 78vh;
+}
+
+.preview-toc {
+  flex: none;
+  width: 210px;
+  overflow: auto;
+  border-right: 1px solid var(--el-border-color-lighter);
+  padding-right: 12px;
+}
+
+.preview-toc__title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--el-text-color-secondary);
+  margin-bottom: 8px;
+}
+
+.preview-toc__item {
+  font-size: 13px;
+  line-height: 1.5;
+  padding: 4px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+  color: var(--el-text-color-regular);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.preview-toc__item:hover {
+  background: var(--el-fill-color-light);
+  color: var(--el-color-primary);
+}
+
+.preview-toc__item.is-sub {
+  padding-left: 18px;
+  color: var(--el-text-color-secondary);
+}
+
+.preview-content {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  padding-right: 6px;
+  font-size: 15px;
+}
+
 .markdown-body :deep(h1),
 .markdown-body :deep(h2),
 .markdown-body :deep(h3) {
   margin: 14px 0 8px;
   font-weight: 600;
+}
+
+/* 预览正文标题分级加大，层级一眼可辨 */
+.preview-content :deep(h1) {
+  font-size: 24px;
+}
+
+.preview-content :deep(h2) {
+  font-size: 20px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+}
+
+.preview-content :deep(h3) {
+  font-size: 17px;
 }
 
 .markdown-body :deep(img) {

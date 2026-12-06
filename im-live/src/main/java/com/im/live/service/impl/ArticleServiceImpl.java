@@ -15,6 +15,7 @@ import com.im.live.dto.vo.ArticleVO;
 import com.im.live.entity.Article;
 import com.im.live.mapper.ArticleMapper;
 import com.im.live.service.ArticleService;
+import com.im.live.service.WorkRules;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -55,9 +56,11 @@ public class ArticleServiceImpl implements ArticleService {
     private final ImProperties imProperties;
 
     @Override
-    public Page<ArticleVO> pagePublic(long current, long size) {
+    public Page<ArticleVO> pagePublic(long current, long size, String category) {
+        String cat = resolveFilterCategory(category);
         LambdaQueryWrapper<Article> wrapper = new LambdaQueryWrapper<Article>()
                 .eq(Article::getStatus, Article.STATUS_PUBLISHED)
+                .eq(cat != null, Article::getCategory, cat)
                 .orderByDesc(Article::getCreateTime);
         return pageToVO(new Page<>(current, size), wrapper, SecurityUtil.getUserIdOrNull());
     }
@@ -203,6 +206,7 @@ public class ArticleServiceImpl implements ArticleService {
      */
     private void applyContent(Article article, ArticleSaveRequest request) {
         article.setTitle(resolveTitle(request.getTitle()));
+        article.setCategory(WorkRules.category(request.getCategory()));
         article.setContent(request.getContent());
         String summary = TextUtil.isBlank(request.getSummary())
                 ? deriveSummary(request.getContent()) : request.getSummary().trim();
@@ -230,6 +234,18 @@ public class ArticleServiceImpl implements ArticleService {
     private String resolveTitle(String title) {
         String value = TextUtil.isBlank(title) ? DEFAULT_TITLE : title.trim();
         return truncate(value, TITLE_MAX);
+    }
+
+    /**
+     * 广场分类过滤入参归一：空白与「全部」（前端分类栏首项）视为不限，返回 {@code null}；
+     * 其余值 trim 后作为精确匹配条件。
+     */
+    private String resolveFilterCategory(String category) {
+        if (TextUtil.isBlank(category)) {
+            return null;
+        }
+        String value = category.trim();
+        return "全部".equals(value) ? null : value;
     }
 
     /**
@@ -282,6 +298,7 @@ public class ArticleServiceImpl implements ArticleService {
             vo.setAuthorAvatar(brief.getAvatar());
         }
         vo.setTitle(article.getTitle());
+        vo.setCategory(article.getCategory());
         vo.setSummary(article.getSummary());
         if (withContent) {
             vo.setContent(article.getContent());

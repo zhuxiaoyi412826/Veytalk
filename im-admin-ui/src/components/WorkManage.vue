@@ -226,6 +226,41 @@
         </el-form-item>
 
         <template v-else>
+          <!-- 整本导入仅新建态：编辑单篇改的是自己那一篇的正文 -->
+          <el-form-item v-if="!editor.id" label="导入整本">
+            <div class="row">
+              <el-button :loading="bookParsing" @click="bookInput && bookInput.click()">
+                {{ book ? '重新导入 TXT' : '导入 TXT 整本' }}
+              </el-button>
+              <span class="muted ellipsis">
+                {{
+                  book
+                    ? `${book.fileName} · ${book.pieces.length} 篇 / ${bookWords} 字`
+                    : '按「第X章」自动拆成多篇逐篇发布（纯文本，≤ 8MB）'
+                }}
+              </span>
+              <el-button v-if="book" text type="danger" :disabled="editor.saving" @click="book = null">清除导入</el-button>
+              <input ref="bookInput" type="file" accept=".txt,.md,text/plain" hidden @change="onBookChange" />
+            </div>
+            <div v-if="book" class="pieces">
+              <div class="pieces__bar">
+                <span>将按章发布 {{ book.pieces.length }} 篇，顺序即章节顺序；篇名进标题、正文纯文本</span>
+                <span v-if="book.submitted" class="muted">
+                  已发布 {{ book.submitted }} 篇，再点保存从第 {{ book.submitted + 1 }} 篇继续
+                </span>
+              </div>
+              <div class="pieces__list">
+                <div v-for="(piece, i) in visiblePieces" :key="i" class="pieces__item">
+                  <span class="pieces__no">{{ i + 1 }}</span>
+                  <span class="pieces__title">{{ piece.title }}</span>
+                  <span class="pieces__words">{{ piece.words }} 字</span>
+                </div>
+                <div v-if="book.pieces.length > PIECES_PREVIEW" class="pieces__more">
+                  …其余 {{ book.pieces.length - PIECES_PREVIEW }} 篇同上
+                </div>
+              </div>
+            </div>
+          </el-form-item>
           <el-form-item label="摘要">
             <el-input
               v-model="editor.summary"
@@ -242,8 +277,9 @@
               v-model="editor.content"
               type="textarea"
               :autosize="{ minRows: 12, maxRows: 20 }"
-              :placeholder="`Markdown 正文，上限 ${CONTENT_MAX} 字符（长篇请分篇发布）`"
+              :placeholder="`纯文本正文，上限 ${CONTENT_MAX} 字符（长篇请分篇）；换行即段落，不走 Markdown 解析`"
             />
+            <p v-if="book" class="muted field-hint">已导入整本：保存时忽略正文框，按篇章清单逐篇发布。</p>
           </el-form-item>
         </template>
 
@@ -262,7 +298,9 @@
       <template #footer>
         <span v-if="editor.hint" class="muted saving-hint">{{ editor.hint }}</span>
         <el-button @click="editor.visible = false">取消</el-button>
-        <el-button type="primary" :loading="editor.saving" @click="submit">保存</el-button>
+        <el-button type="primary" :loading="editor.saving" @click="submit">
+          {{ book ? `发布 ${book.pieces.length - (book.submitted || 0)} 篇` : '保存' }}
+        </el-button>
       </template>
     </el-dialog>
 
@@ -284,7 +322,12 @@
     </el-dialog>
 
     <!-- 查看弹窗：图片看整组、音乐可试听、小说渲成 HTML 核对 -->
-    <el-dialog v-model="viewer.visible" :title="viewer.title" :width="type === 'image' ? '760px' : '640px'" destroy-on-close>
+    <el-dialog
+      v-model="viewer.visible"
+      :title="viewer.title"
+      :width="type === 'image' ? '760px' : type === 'novel' ? '860px' : '640px'"
+      destroy-on-close
+    >
       <div v-loading="viewer.loading" class="viewer">
         <template v-if="type === 'image'">
           <div v-for="(src, i) in viewer.images" :key="i" class="viewer__image">
@@ -298,7 +341,10 @@
           <p v-else-if="!viewer.loading" class="muted">音频加载失败或该记录没有文件地址</p>
         </template>
         <template v-else>
-          <div class="markdown-body" v-html="viewer.html"></div>
+          <div class="novel-viewer">
+            <p v-for="(p, i) in viewer.paras" :key="i">{{ p }}</p>
+            <p v-if="!viewer.paras.length && !viewer.loading" class="muted">该记录没有正文</p>
+          </div>
         </template>
       </div>
     </el-dialog>
@@ -308,8 +354,13 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import DOMPurify from 'dompurify'
-import { marked } from 'marked'
+import {
+  IMPORT_CONFIRM_COUNT,
+  IMPORT_MAX_BYTES,
+  composeTitle,
+  decodeText,
+  splitIntoPieces
+} from '@/utils/novelImport'
 import {
   createWork,
   createWorkCategory,
@@ -536,6 +587,15 @@ function releaseUrls() {
   localUrls.clear()
 }
 
+/** TXT 整本导入结果（仅小说新建态）：{ fileName, pieces, submitted }；submitted 既是已发布篇数也是断点续发位置 */
+const book = ref(null)
+const bookParsing = ref(false)
+const bookInput = ref(null)
+/** 篇章清单只列前这么多条：三百章的书没必要渲三百个 div，剩下的用一行计数代替 */
+const PIECES_PREVIEW = 120
+const bookWords = computed(() => (book.value ? book.value.pieces.reduce((s, p) => s + p.words, 0) : 0))
+const visiblePieces = computed(() => (book.value ? book.value.pieces.slice(0, PIECES_PREVIEW) : []))
+
 function resetEditor() {
   editor.id = null
   editor.title = ''
@@ -553,6 +613,8 @@ function resetEditor() {
   editor.contentType = ''
   editor.duration = null
   editor.hint = ''
+  // 整本导入清单也得清掉，否则关了弹窗再开新建会残留上一次的篇章
+  book.value = null
   releaseUrls()
 }
 
@@ -573,7 +635,7 @@ async function openEdit(row) {
     editor.title = detail.title || ''
     editor.category = detail.category || ''
     editor.summary = detail.summary || ''
-    editor.content = detail.content || ''
+    editor.content = (detail.content || '').replace(/^#{1,6}[^\n]*\n*/, '')
     editor.coverRaw = detail.coverUrl || ''
     editor.size = detail.size ?? null
     editor.duration = detail.duration ?? null
@@ -704,6 +766,11 @@ async function uploadAlbum() {
 
 async function submit() {
   if (editor.saving) return
+  // 小说整本导入走另一条路：不是一条 create/update，而是一串 createWork
+  if (props.type === 'novel' && book.value) {
+    await publishBook()
+    return
+  }
   const body = {}
   if (editor.title.trim()) body.title = editor.title.trim()
   if (editor.category) body.category = editor.category
@@ -770,8 +837,67 @@ async function submit() {
   }
 }
 
+/**
+ * 整本发布：逐篇串行 createWork（顺序即章节顺序，并发发出去章节会乱序）。
+ * 任何一篇失败就停在断点，进度记在 book.submitted，再点保存从断点续发。
+ */
+async function publishBook() {
+  const pieces = book.value.pieces
+  const start = book.value.submitted || 0
+  if (start >= pieces.length) {
+    ElMessage.info('这次导入的篇章已经发完了，请清除导入或重新选文件')
+    return
+  }
+  if (start === 0 && pieces.length > IMPORT_CONFIRM_COUNT) {
+    try {
+      await ElMessageBox.confirm(
+        `将按章发布 ${pieces.length} 篇《${editor.title.trim()}》，中途请勿关闭页面。继续？`,
+        '整本发布',
+        { confirmButtonText: '发布', cancelButtonText: '再想想', type: 'warning' }
+      )
+    } catch {
+      return
+    }
+  }
+  editor.saving = true
+  try {
+    // 封面只挂第一篇：与用户端同口径，每章顶同一张图会把列表刷成一面墙
+    let coverFileId = null
+    if (start === 0 && editor.coverPick?.file) {
+      editor.hint = '上传封面中…'
+      const vo = await uploadWorkFile(editor.coverPick.file, 'novel_cover')
+      coverFileId = vo.fileId
+    }
+    for (let i = start; i < pieces.length; i++) {
+      const piece = pieces[i]
+      editor.hint = `发布中 ${i + 1}/${pieces.length}：${piece.title}`
+      await createWork(props.type, {
+        title: composeTitle(editor.title.trim(), piece.title),
+        category: editor.category || undefined,
+        content: piece.content,
+        // 摘要只给首篇；其余篇章留空，由服务端从各自正文截取
+        summary: i === 0 ? editor.summary.trim() : undefined,
+        coverFileId: i === 0 ? coverFileId : undefined
+      })
+      book.value.submitted = i + 1
+    }
+    ElMessage.success(`《${editor.title.trim()}》已按章发布 ${pieces.length - start} 篇`)
+    editor.visible = false
+    query.current = 1
+    await load()
+  } catch (err) {
+    const done = book.value.submitted || 0
+    ElMessage.error(
+      `第 ${done + 1} 篇发布失败：${(err && err.message) || '请求中断'}；已发布 ${done} 篇，再点一次「保存」从断点续发`
+    )
+  } finally {
+    editor.saving = false
+    editor.hint = ''
+  }
+}
+
 /* ==================== 查看 ==================== */
-const viewer = reactive({ visible: false, loading: false, title: '', url: '', images: [], html: '' })
+const viewer = reactive({ visible: false, loading: false, title: '', url: '', images: [], paras: [] })
 let viewerSeq = 0
 
 async function openPreview(row) {
@@ -779,7 +905,7 @@ async function openPreview(row) {
   viewer.title = `查看：${row.title || `#${row.id}`}`
   viewer.url = ''
   viewer.images = []
-  viewer.html = ''
+  viewer.paras = []
   viewer.visible = true
   if (props.type === 'music') {
     if (!row.fileUrl) return
@@ -808,7 +934,11 @@ async function openPreview(row) {
   try {
     const detail = await fetchWorkDetail(props.type, row.id)
     if (seq === viewerSeq) {
-      viewer.html = detail?.content ? DOMPurify.sanitize(marked.parse(detail.content, { breaks: true, gfm: true })) : ''
+      // 纯文本段落：按行切、去空行；旧版导入首行拼的 `## 篇名` 标题行剔掉（兼容存量数据）
+      viewer.paras = (detail?.content || '')
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l && !/^#{1,6}\s/.test(l))
     }
   } finally {
     if (seq === viewerSeq) viewer.loading = false
@@ -1057,45 +1187,78 @@ onMounted(() => {
   max-width: 100%;
 }
 
-/* 小说正文：与 ArticlesView 同口径的 scoped 排版（这个类不是全局样式，每个用到它的页面自带一份） */
-.markdown-body {
-  font-size: 14px;
-  line-height: 1.8;
-  max-height: 62vh;
+/* 小说查看：阅读器式纯文本排版（首行缩进、行高 1.9），不再走 Markdown 渲染 */
+.novel-viewer {
+  font-size: 16px;
+  line-height: 1.9;
+  max-height: 70vh;
   overflow-y: auto;
   word-break: break-word;
+  padding: 0 8px;
 }
 
-.markdown-body :deep(h1),
-.markdown-body :deep(h2),
-.markdown-body :deep(h3) {
-  font-weight: 600;
-  margin: 18px 0 10px;
+.novel-viewer p {
+  margin: 0 0 0.6em;
+  text-indent: 2em;
+  text-align: justify;
 }
 
-.markdown-body :deep(p) {
-  margin: 0 0 12px;
-}
-
-.markdown-body :deep(img) {
-  max-width: 100%;
-}
-
-.markdown-body :deep(pre) {
-  background: #f5f7fa;
+/* 整本导入的篇章清单：只用来核对「切得对不对」，限高自己滚 */
+.pieces {
+  width: 100%;
+  border: 1px solid var(--el-border-color-lighter);
   border-radius: 4px;
-  overflow-x: auto;
-  padding: 12px;
+  overflow: hidden;
+  margin-top: 8px;
 }
 
-.markdown-body :deep(code) {
-  font-family: Consolas, Monaco, monospace;
-}
-
-.markdown-body :deep(blockquote) {
-  border-left: 3px solid #dcdfe6;
+.pieces__bar {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 10px;
+  font-size: 12px;
+  background: var(--el-fill-color-light);
   color: #606266;
-  margin: 0 0 12px;
-  padding-left: 12px;
+}
+
+.pieces__list {
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.pieces__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  font-size: 12px;
+  border-top: 1px solid var(--el-border-color-lighter);
+}
+
+.pieces__no {
+  flex: none;
+  width: 28px;
+  color: #909399;
+  text-align: right;
+}
+
+.pieces__title {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pieces__words {
+  flex: none;
+  color: #909399;
+}
+
+.pieces__more {
+  padding: 6px 10px;
+  font-size: 12px;
+  color: #909399;
+  border-top: 1px solid var(--el-border-color-lighter);
 }
 </style>

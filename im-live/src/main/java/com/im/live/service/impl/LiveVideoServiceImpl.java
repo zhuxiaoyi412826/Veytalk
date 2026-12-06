@@ -14,6 +14,7 @@ import com.im.live.dto.req.LiveVideoCreateRequest;
 import com.im.live.dto.vo.LiveVideoVO;
 import com.im.live.entity.LiveVideo;
 import com.im.live.mapper.LiveVideoMapper;
+import com.im.live.service.LiveVideoCategoryService;
 import com.im.live.service.LiveVideoService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -50,6 +51,7 @@ public class LiveVideoServiceImpl implements LiveVideoService {
     private final LiveVideoMapper videoMapper;
     private final UserQuerySpi userQuerySpi;
     private final ImProperties imProperties;
+    private final LiveVideoCategoryService categoryService;
 
     @Override
     public Page<LiveVideoVO> page(long current, long size, String category, String keyword, String sort, boolean mine) {
@@ -146,6 +148,29 @@ public class LiveVideoServiceImpl implements LiveVideoService {
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void updateCategory(Long id, String category) {
+        LiveVideo video = videoMapper.selectById(id);
+        if (video == null) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "视频不存在或已被删除");
+        }
+        Long userId = SecurityUtil.getUserId();
+        if (!video.ownedBy(userId)) {
+            throw new BusinessException(ResultCode.FORBIDDEN);
+        }
+        String value = requireEnabledCategory(category);
+        // 幂等：分类没变不重复写库——弹层里原样点保存不该产出一条无意义的更新
+        if (value.equals(video.getCategory())) {
+            return;
+        }
+        LiveVideo patch = new LiveVideo();
+        patch.setId(video.getId());
+        patch.setCategory(value);
+        videoMapper.updateById(patch);
+        log.info("修改视频分类: videoId={}, uploaderId={}, {} -> {}", id, userId, video.getCategory(), value);
+    }
+
+    @Override
     public void increasePlayCount(Long id) {
         // setSql 原子自增，不经「读-改-写」内存值，避免并发播放丢计数；这是展示统计，非强一致
         videoMapper.update(null, new LambdaUpdateWrapper<LiveVideo>()
@@ -167,6 +192,24 @@ public class LiveVideoServiceImpl implements LiveVideoService {
     private String resolveCategory(String category) {
         String value = TextUtil.isBlank(category) ? DEFAULT_CATEGORY : category.trim();
         return value.length() > 32 ? value.substring(0, 32) : value;
+    }
+
+    /**
+     * 改分类的校验：trim 后非空、截断到列宽，且必须是<b>启用</b>字典项——
+     * 两端下拉只列启用项，服务端不兼底的话脚本能塞进已停用/孤儿分类，信息流就筛不出它了。
+     */
+    private String requireEnabledCategory(String category) {
+        if (TextUtil.isBlank(category)) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "请选择分类");
+        }
+        String value = category.trim();
+        if (value.length() > 32) {
+            value = value.substring(0, 32);
+        }
+        if (!categoryService.enabledNames().contains(value)) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "分类不存在或已停用：" + value);
+        }
+        return value;
     }
 
     /**

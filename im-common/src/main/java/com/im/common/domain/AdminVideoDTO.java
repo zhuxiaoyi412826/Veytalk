@@ -41,6 +41,9 @@ public class AdminVideoDTO implements Serializable {
     /** 标题 */
     private String title;
 
+    /** 二级分类（im_live_video.category 文本；字典停用后的孤儿文本照原样展示，改分类时只能选启用项） */
+    private String category;
+
     /** 视频受控访问地址 */
     private String fileUrl;
 

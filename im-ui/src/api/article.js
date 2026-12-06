@@ -14,8 +14,16 @@ import http from './request'
  */
 
 /**
+ * 文章分类列表：文章板块顶部分类栏与撰写分类下拉的数据源（后台可增删改，不硬编码）。
+ * @returns {Promise<string[]>} 启用分类名，按 sort 升序
+ */
+export function fetchArticleCategories() {
+  return http.get('/article/categories', { silent: true })
+}
+
+/**
  * 文章广场分页：仅已发布（status=2），按创建时间倒序；列表不含正文。
- * @param {{ current?: number, size?: number }} params
+ * @param {{ current?: number, size?: number, category?: string }} params
  */
 export function fetchArticlePage(params) {
   return http.get('/article/page', { params })
@@ -39,7 +47,7 @@ export function fetchArticleDetail(id) {
 
 /**
  * 新建文章：action=draft 存草稿 / submit 提交审核。
- * @param {{ title: string, summary?: string, content: string, coverFileId?: string, action: 'draft'|'submit' }} body
+ * @param {{ title: string, category?: string, summary?: string, content: string, coverFileId?: string, action: 'draft'|'submit' }} body
  */
 export function createArticle(body) {
   return http.post('/article', body)
@@ -48,7 +56,7 @@ export function createArticle(body) {
 /**
  * 编辑文章：仅本人且草稿/驳回态可编辑；action 决定改完维持草稿还是重新送审。
  * @param {string|number} id
- * @param {{ title: string, summary?: string, content: string, coverFileId?: string, action: 'draft'|'submit' }} body
+ * @param {{ title: string, category?: string, summary?: string, content: string, coverFileId?: string, action: 'draft'|'submit' }} body
  */
 export function updateArticle(id, body) {
   return http.put(`/article/${id}`, body)

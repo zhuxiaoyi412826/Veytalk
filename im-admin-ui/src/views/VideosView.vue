@@ -32,8 +32,8 @@
       class="hint"
       :closable="false"
       type="info"
-      title="这里只做「下架 / 恢复上架 / 删除」三个动作，不代删文件本体"
-      description="下架后信息流不再展示但记录保留、随时可恢复；删除是逻辑删除且一期没有回收站，删掉的行整体隐身、无法自助找回。列表含已下架，按发布时间倒序。"
+      title="这里只做「下架 / 恢复上架 / 删除 / 改分类」四个动作，不代删文件本体"
+      description="下架后信息流不再展示但记录保留、随时可恢复；删除是逻辑删除且一期没有回收站，删掉的行整体隐身、无法自助找回。改分类只改信息流归档的分类列，字典本身在「分类管理」页签维护。列表含已下架，按发布时间倒序。"
     />
 
     <el-card shadow="never">
@@ -56,6 +56,12 @@
               <span class="ellipsis">{{ row.uploaderName || '已注销用户' }}</span>
               <span class="muted">#{{ row.uploaderId }}</span>
             </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="分类" width="100">
+          <template #default="{ row }">
+            <el-tag v-if="row.category" effect="plain" size="small">{{ row.category }}</el-tag>
+            <span v-else class="muted">{{ EMPTY_TEXT }}</span>
           </template>
         </el-table-column>
         <el-table-column label="时长" width="80">
@@ -90,9 +96,10 @@
             <span class="num">{{ formatListTime(row.createTime) }}</span>
           </template>
         </el-table-column>
-        <el-table-column fixed="right" label="操作" width="180">
+        <el-table-column fixed="right" label="操作" width="230">
           <template #default="{ row }">
             <el-button text type="primary" @click="openPreview(row)">预览</el-button>
+            <el-button text type="primary" @click="openCatDialog(row)">改分类</el-button>
             <el-button v-if="row.status === 1" text type="danger" @click="confirmOffline(row)">下架</el-button>
             <el-button v-else text type="success" @click="confirmOnline(row)">上架</el-button>
             <el-button text type="danger" @click="confirmDelete(row)">删除</el-button>
@@ -132,17 +139,31 @@
       <p v-else-if="preview.failed" class="muted">视频加载失败（文件被删或无权访问），可关闭后重试</p>
       <p v-else class="muted">该记录没有可播放的文件地址</p>
     </el-dialog>
+
+    <!-- 改分类弹框：选项与「分类管理」页签同一份字典（只列启用项），后端再校验一道防停用分类 -->
+    <el-dialog v-model="catDialog.visible" title="修改视频分类" width="420px">
+      <p class="muted cat-dialog__tip">视频：{{ catDialog.title }}</p>
+      <el-select v-model="catDialog.category" class="cat-dialog__select" placeholder="选择分类">
+        <el-option v-for="c in enabledCategories" :key="c.id" :value="c.name" :label="c.name" />
+      </el-select>
+      <template #footer>
+        <el-button @click="catDialog.visible = false">取消</el-button>
+        <el-button type="primary" :disabled="!catDialog.category" @click="submitCatDialog">保存</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   deleteVideo,
+  fetchVideoCategories,
   fetchVideoPage,
   offlineVideo,
-  onlineVideo
+  onlineVideo,
+  setVideoCategory
 } from '@/api/admin'
 import VideoCategoryPanel from '@/components/VideoCategoryPanel.vue'
 import { fetchMedia } from '@/api/request'
@@ -321,6 +342,42 @@ async function confirmDelete(row) {
 // 分类那一 tab 的全部逻辑在 VideoCategoryPanel 里（与移动端共用），这里只留页签归属
 const activeTab = ref('videos')
 
+/* ==================== 改视频分类 ==================== */
+
+const catDialog = reactive({ visible: false, row: null, title: '', category: '' })
+const categoryOptions = ref([])
+/** 下拉只列启用项：停用分类不该再被挂到新视频上，后端同口径拒 */
+const enabledCategories = computed(() => categoryOptions.value.filter((c) => c.status === 1))
+
+async function openCatDialog(row) {
+  catDialog.row = row
+  catDialog.title = row.title || `#${row.id}`
+  catDialog.category = row.category || ''
+  catDialog.visible = true
+  if (!categoryOptions.value.length) {
+    try {
+      categoryOptions.value = (await fetchVideoCategories()) || []
+    } catch {
+      // 提示已由 request.js 弹过；下拉空着，保存按钮自然置灰
+    }
+  }
+}
+
+async function submitCatDialog() {
+  const row = catDialog.row
+  if (!row || !catDialog.category) {
+    return
+  }
+  try {
+    const updated = await setVideoCategory(row.id, catDialog.category)
+    applyRow(row, updated)
+    catDialog.visible = false
+    ElMessage.success('视频分类已修改')
+  } catch {
+    // 接口层已弹提示
+  }
+}
+
 onMounted(load)
 </script>
 
@@ -377,6 +434,14 @@ onMounted(load)
 }
 
 .player {
+  width: 100%;
+}
+
+.cat-dialog__tip {
+  margin: 0 0 12px;
+}
+
+.cat-dialog__select {
   width: 100%;
 }
 </style>

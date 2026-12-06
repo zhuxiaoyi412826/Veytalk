@@ -51,6 +51,9 @@ public class Article extends BaseEntity {
 
     private String title;
 
+    /** 分类（文章板块二级分类标签，字典 im_live_video_category type='article'），缺省「综合」 */
+    private String category;
+
     /** 列表摘要，空则服务端从正文截取 */
     private String summary;
 

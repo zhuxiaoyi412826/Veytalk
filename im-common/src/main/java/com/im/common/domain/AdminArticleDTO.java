@@ -42,6 +42,9 @@ public class AdminArticleDTO implements Serializable {
     /** 标题 */
     private String title;
 
+    /** 分类（文章板块二级分类标签，字典 im_live_video_category type='article'），缺省「综合」 */
+    private String category;
+
     /** 列表摘要，可为空 */
     private String summary;
 

@@ -39,6 +39,9 @@ public class ArticleVO implements Serializable {
     @Schema(description = "标题")
     private String title;
 
+    @Schema(description = "分类（文章板块二级分类标签）")
+    private String category;
+
     @Schema(description = "摘要")
     private String summary;
 

@@ -9,14 +9,17 @@
  * 两个子视图：「广场」看已发布（status=2），「我的」看自己全部状态（含草稿/待审/驳回）。
  * 撰写走 Markdown，右侧实时预览；封面与正文图片都经 im-file 上传（article_cover / article_img），
  * 落库的是受控地址，阅读时由 MarkdownView 统一转 blob 渲染。
+ * 正文另支持导入本地 Markdown 文档：纯前端读文本灌入正文（文档本体不落 im-file），
+ * 因为正文本来就是 Markdown 原文落库，导入与手打对后端无任何区别。
  */
 import { reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { EditPen, Picture, Document, Delete } from '@element-plus/icons-vue'
+import { EditPen, Picture, Document, Delete, Upload } from '@element-plus/icons-vue'
 import {
   fetchArticlePage,
   fetchMyArticles,
   fetchArticleDetail,
+  fetchArticleCategories,
   createArticle,
   updateArticle,
   submitArticle,
@@ -37,11 +40,38 @@ const list = ref([])
 const loading = ref(false)
 const query = reactive({ current: 1, size: 12, total: 0 })
 
+/* ---------- 分类栏（与图片/音乐/小说同一形态） ----------
+ * 分类名由后台字典（type=article）驱动，不硬编码；FALLBACK_CATS 仅作为接口未回前的兑底，
+ * 拉到后整体替换。首项固定「全部」（不过滤），与后端 resolveFilterCategory 同一口径。 */
+const FALLBACK_CATS = ['全部', '综合', '技术', '生活', '随笔', '教程']
+const categories = ref([...FALLBACK_CATS])
+const filter = reactive({ category: '全部' })
+
+async function loadCategories() {
+  try {
+    const names = await fetchArticleCategories()
+    if (Array.isArray(names) && names.length) {
+      categories.value = ['全部', ...names]
+    }
+  } catch {
+    // 静默失败：保留兑底分类，request.js 的 silent 不弹提示
+  }
+}
+
 async function loadList() {
   loading.value = true
   try {
     const params = { current: query.current, size: query.size }
-    const page = subTab.value === 'square' ? await fetchArticlePage(params) : await fetchMyArticles(params)
+    let page
+    if (subTab.value === 'square') {
+      // 分类过滤仅广场生效（“全部”不限）；“我的”看本人全状态，不按分类筛
+      if (filter.category && filter.category !== '全部') {
+        params.category = filter.category
+      }
+      page = await fetchArticlePage(params)
+    } else {
+      page = await fetchMyArticles(params)
+    }
     list.value = page?.records || []
     query.total = page?.total || 0
   } catch {
@@ -49,6 +79,15 @@ async function loadList() {
   } finally {
     loading.value = false
   }
+}
+
+function switchCategory(cat) {
+  if (filter.category === cat) {
+    return
+  }
+  filter.category = cat
+  query.current = 1
+  loadList()
 }
 
 function switchSubTab(tab) {
@@ -93,11 +132,12 @@ const editSaving = ref(false)
 const editingId = ref(null)
 const coverUploading = ref(false)
 const imgUploading = ref(false)
-const form = reactive({ title: '', summary: '', content: '', coverFileId: null, coverRaw: '' })
+const form = reactive({ title: '', category: '综合', summary: '', content: '', coverFileId: null, coverRaw: '' })
 
 function resetForm() {
   editingId.value = null
   form.title = ''
+  form.category = '综合'
   form.summary = ''
   form.content = ''
   form.coverFileId = null
@@ -106,6 +146,10 @@ function resetForm() {
 
 function openCreate() {
   resetForm()
+  // 撰写时默认带上当前分类栏选中的分类（“全部”不是真分类，退回“综合”）
+  if (filter.category && filter.category !== '全部') {
+    form.category = filter.category
+  }
   editVisible.value = true
 }
 
@@ -115,6 +159,7 @@ async function openEdit(item) {
     const detail = await fetchArticleDetail(item.id)
     editingId.value = detail.id
     form.title = detail.title || ''
+    form.category = detail.category || '综合'
     form.summary = detail.summary || ''
     form.content = detail.content || ''
     form.coverFileId = detail.coverFileId || null
@@ -176,6 +221,73 @@ async function onImageChange(e) {
   }
 }
 
+/** 导入 Markdown 文档：本地读文本灌入正文，不经 im-file、零后端改动（正文本就是 Markdown 原文落库）。
+ * 守卫：≤5MB（防浏览器卡死）、必须 UTF-8（出现替换符 \uFFFD 即拒收，避免 GBK 文档灌成乱码）；
+ * 正文已有内容时询问「替换 / 追加 / 放弃」；标题为空时取文档首个标题行，退化用文件名（截 120 对齐后端 TITLE_MAX）。 */
+const MD_MAX_SIZE = 5 * 1024 * 1024
+const mdInput = ref(null)
+function pickMarkdown() {
+  mdInput.value && mdInput.value.click()
+}
+async function onMdFileChange(e) {
+  const file = e.target.files && e.target.files[0]
+  e.target.value = ''
+  if (!file) {
+    return
+  }
+  if (file.size > MD_MAX_SIZE) {
+    ElMessage.error('文档过大，请控制在 5MB 以内')
+    return
+  }
+  let text = ''
+  try {
+    text = await file.text()
+  } catch {
+    ElMessage.error('读取文档失败')
+    return
+  }
+  if (text.includes('\uFFFD')) {
+    ElMessage.error('文档不是 UTF-8 编码，已出现乱码，请转存为 UTF-8 后重试')
+    return
+  }
+  if (!text.trim()) {
+    ElMessage.warning('文档内容为空')
+    return
+  }
+  if (form.content.trim()) {
+    try {
+      await ElMessageBox.confirm('正文已有内容，导入的文档如何处理？', '导入文档', {
+        distinguishCancelAndClose: true,
+        confirmButtonText: '替换正文',
+        cancelButtonText: '追加到末尾',
+        type: 'warning'
+      })
+      form.content = text
+    } catch (act) {
+      if (act !== 'cancel') {
+        return // 点 X 关闭 = 放弃导入
+      }
+      form.content = `${form.content.replace(/\s+$/, '')}\n\n${text}`
+    }
+  } else {
+    form.content = text
+  }
+  if (!form.title.trim()) {
+    form.title = deriveTitle(text, file.name)
+  }
+  ElMessage.success(`已导入「${file.name}」`)
+}
+
+/** 从文档提取标题：首个 Markdown 标题行（# …）优先，否则用去扩展名的文件名 */
+function deriveTitle(text, fileName) {
+  const heading = text
+    .split('\n')
+    .map((l) => l.trim())
+    .find((l) => /^#+\s+/.test(l))
+  const base = heading ? heading.replace(/^#+\s*/, '') : fileName.replace(/\.(md|markdown|txt)$/i, '')
+  return base.trim().slice(0, 120)
+}
+
 function insertAtCursor(text) {
   const el = contentArea.value
   const snippet = `\n\n${text}\n`
@@ -206,6 +318,7 @@ async function saveArticle(action) {
   try {
     const body = {
       title: form.title.trim(),
+      category: (form.category || '').trim() || undefined,
       summary: form.summary.trim() || undefined,
       content: form.content,
       coverFileId: form.coverFileId || undefined,
@@ -257,6 +370,7 @@ async function onRemove(item) {
 }
 
 /* ---------- 首次挂载 ---------- */
+loadCategories()
 loadList()
 </script>
 
@@ -274,6 +388,18 @@ loadList()
         <span class="article-panel__count">共 {{ query.total }} 篇</span>
         <el-button type="primary" :icon="EditPen" @click="openCreate">写文章</el-button>
       </div>
+    </div>
+
+    <!-- 分类栏（仅广场）：与图片/音乐/小说同形态的胶囊按钮组 -->
+    <div v-if="subTab === 'square'" class="article-panel__cats">
+      <button
+        v-for="cat in categories"
+        :key="cat"
+        type="button"
+        class="article-cat"
+        :class="{ 'article-cat--active': filter.category === cat }"
+        @click="switchCategory(cat)"
+      >{{ cat }}</button>
     </div>
 
     <!-- 列表卡片 -->
@@ -300,6 +426,7 @@ loadList()
           <div class="article-card__meta">
             <UserAvatar :src="item.authorAvatar" :name="item.authorName" :size="20" />
             <span class="im-ellipsis article-card__author">{{ item.authorName }}</span>
+            <span v-if="item.category" class="article-card__cat">{{ item.category }}</span>
             <span class="article-card__views">👁 {{ item.viewCount || 0 }}</span>
           </div>
           <div v-if="item.status === 3 && item.rejectReason" class="article-card__reject">
@@ -351,6 +478,7 @@ loadList()
           <div class="article-read__meta">
             <UserAvatar :src="reading.authorAvatar" :name="reading.authorName" :size="26" />
             <span class="article-read__author">{{ reading.authorName }}</span>
+            <el-tag v-if="reading.category" size="small" effect="plain">{{ reading.category }}</el-tag>
             <span class="article-read__views">👁 {{ reading.viewCount || 0 }}</span>
             <el-tag :type="STATUS_TAG[reading.status]" size="small">{{ STATUS_TEXT[reading.status] }}</el-tag>
           </div>
@@ -371,6 +499,16 @@ loadList()
     >
       <div class="article-edit">
         <el-input v-model="form.title" maxlength="120" show-word-limit placeholder="标题（必填，最多 120 字）" />
+        <el-select
+          v-model="form.category"
+          class="article-edit__category"
+          filterable
+          allow-create
+          default-first-option
+          placeholder="选择分类（可输入新分类）"
+        >
+          <el-option v-for="cat in categories.filter((c) => c !== '全部')" :key="cat" :label="cat" :value="cat" />
+        </el-select>
         <el-input
           v-model="form.summary"
           type="textarea"
@@ -392,13 +530,23 @@ loadList()
           </el-button>
           <input ref="coverInput" type="file" accept="image/*" hidden @change="onCoverChange" />
           <input ref="imgInput" type="file" accept="image/*" hidden @change="onImageChange" />
+          <input
+            ref="mdInput"
+            type="file"
+            accept=".md,.markdown,.txt,text/markdown,text/plain"
+            hidden
+            @change="onMdFileChange"
+          />
         </div>
         <!-- 正文 + 实时预览 -->
         <div class="article-edit__editor">
           <div class="article-edit__pane">
             <div class="article-edit__pane-bar">
               <span>Markdown 正文</span>
-              <el-button size="small" :loading="imgUploading" :icon="Picture" @click="pickImage">插入图片</el-button>
+              <div class="article-edit__pane-ops">
+                <el-button size="small" :icon="Upload" @click="pickMarkdown">导入文档</el-button>
+                <el-button size="small" :loading="imgUploading" :icon="Picture" @click="pickImage">插入图片</el-button>
+              </div>
             </div>
             <el-input
               ref="contentArea"
@@ -444,6 +592,47 @@ loadList()
 .article-panel__count {
   color: var(--el-text-color-secondary);
   font-size: 13px;
+}
+
+.article-panel__cats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.article-cat {
+  border: 1px solid var(--el-border-color-lighter);
+  background: var(--el-bg-color-overlay);
+  color: var(--el-text-color-regular);
+  border-radius: 16px;
+  padding: 4px 14px;
+  font-size: 13px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.article-cat:hover {
+  border-color: var(--el-color-primary-light-5);
+  color: var(--el-color-primary);
+}
+
+.article-cat--active {
+  background: var(--el-color-primary);
+  border-color: var(--el-color-primary);
+  color: #fff;
+}
+
+.article-card__cat {
+  padding: 1px 8px;
+  border-radius: 10px;
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
+  font-size: 11px;
+}
+
+.article-edit__category {
+  width: 240px;
 }
 
 .article-grid {
@@ -631,6 +820,11 @@ loadList()
   justify-content: space-between;
   font-size: 13px;
   color: var(--el-text-color-secondary);
+}
+
+.article-edit__pane-ops {
+  display: flex;
+  align-items: center;
 }
 
 .article-edit__preview {

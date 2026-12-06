@@ -16,6 +16,7 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -73,6 +74,15 @@ public class LiveVideoController {
     @DeleteMapping("/{id}")
     public Result<Void> delete(@PathVariable("id") Long id) {
         videoService.delete(id);
+        return Result.ok();
+    }
+
+    @Operation(summary = "修改视频分类",
+            description = "仅上传者本人：把自己的一条视频改挂到另一个启用分类下；category 须是 /categories 里的启用项，停用/孤儿分类被拒")
+    @PutMapping("/{id}/category")
+    public Result<Void> updateCategory(@PathVariable("id") Long id,
+                                       @RequestParam("category") String category) {
+        videoService.updateCategory(id, category);
         return Result.ok();
     }
 

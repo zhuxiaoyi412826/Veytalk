@@ -870,6 +870,14 @@ INSERT INTO `im_live_video_category` (`id`, `type`, `name`, `sort`, `status`) VA
 (147, 'novel', '言情', 7, 1), (148, 'novel', '武侠', 8, 1), (149, 'novel', '短篇', 9, 1),
 (150, 'novel', '同人', 10, 1);
 
+-- 文章板块的初始分类：id 161~170 一段（图片 101~110、音乐 121~130、小说 141~150 之后的下一段），
+-- 首项固定「综合」，与 im_article.category 的缺省值同一口径。后台可自由增删改。
+INSERT INTO `im_live_video_category` (`id`, `type`, `name`, `sort`, `status`) VALUES
+(161, 'article', '综合', 1, 1), (162, 'article', '技术', 2, 1), (163, 'article', '生活', 3, 1),
+(164, 'article', '随笔', 4, 1), (165, 'article', '教程', 5, 1), (166, 'article', '资讯', 6, 1),
+(167, 'article', '书评', 7, 1), (168, 'article', '历史', 8, 1), (169, 'article', '心理', 9, 1),
+(170, 'article', '职场', 10, 1);
+
 -- =====================================================================================
 --  直播页「图片 / 音乐 / 小说」三个内容板块（im-live 持有）：与视频板块同一形态——
 --  媒体与封面本体存 im_file（bizType=image_work / music / music_cover / novel_cover，对所有登录用户公开），
@@ -966,6 +974,7 @@ CREATE TABLE `im_article`
     `id`            BIGINT       NOT NULL COMMENT '文章 ID',
     `author_id`     BIGINT       NOT NULL COMMENT '作者用户 ID',
     `title`         VARCHAR(120) NOT NULL COMMENT '文章标题',
+    `category`      VARCHAR(32)  NOT NULL DEFAULT '综合' COMMENT '分类（文章板块二级分类标签），缺省 综合',
     `summary`       VARCHAR(255)          DEFAULT NULL COMMENT '列表摘要，空则服务端从正文截取',
     `content`       LONGTEXT     NOT NULL COMMENT 'Markdown 原文',
     `cover_file_id` BIGINT                DEFAULT NULL COMMENT '封面图文件 ID（im_file.id，bizType=article_cover），可空',

@@ -128,6 +128,44 @@ public class VideoAdminSpiImpl implements AdminVideoSpi {
                 operatorId, id, video.getUploaderId(), video.getTitle());
     }
 
+    @Override
+    public AdminVideoDTO setVideoCategory(Long id, String category, Long operatorId) {
+        LiveVideo video = videoMapper.selectById(id);
+        if (video == null) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "视频不存在或已被删除");
+        }
+        String value = requireEnabledCategory(category);
+        // 幂等：分类已一致就不重复写库——后台连点两次「保存」不该产出两条审计
+        if (!value.equals(video.getCategory())) {
+            LiveVideo patch = new LiveVideo();
+            patch.setId(video.getId());
+            patch.setCategory(value);
+            videoMapper.updateById(patch);
+            video.setCategory(value);
+        }
+        log.info("[后台视频管理] operator={} 将视频 {} 分类改为 {}: uploaderId={}, title={}",
+                operatorId, video.getId(), value, video.getUploaderId(), video.getTitle());
+        return toDTO(video, briefOf(video.getUploaderId()));
+    }
+
+    /**
+     * 改分类的校验：trim 后非空、截断到列宽，且必须是视频板块<b>启用</b>字典项——
+     * 后台下拉与用户端都只列启用项，服务端不兼底就能把已停用分类塞回视频上。
+     */
+    private String requireEnabledCategory(String category) {
+        if (TextUtil.isBlank(category)) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "请选择分类");
+        }
+        String value = category.trim();
+        if (value.length() > 32) {
+            value = value.substring(0, 32);
+        }
+        if (!categoryService.enabledNames(WorkBoardType.VIDEO.getCode()).contains(value)) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "分类不存在或已停用：" + value);
+        }
+        return value;
+    }
+
     /* ==================== 二级分类字典 ==================== */
 
     /**
@@ -184,6 +222,7 @@ public class VideoAdminSpiImpl implements AdminVideoSpi {
                 .uploaderId(video.getUploaderId())
                 .uploaderName(name)
                 .title(video.getTitle())
+                .category(video.getCategory())
                 .fileUrl(video.getFileUrl())
                 .coverUrl(video.getCoverUrl())
                 .duration(video.getDuration())

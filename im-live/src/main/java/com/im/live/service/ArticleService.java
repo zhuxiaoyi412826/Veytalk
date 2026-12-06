@@ -15,8 +15,10 @@ public interface ArticleService {
 
     /**
      * 广场分页：仅 {@code status=2} 的已发布文章，按创建时间倒序；批量补全作者昵称/头像，不含正文。
+     *
+     * @param category 二级分类精确过滤，{@code null}/空/「全部」不限
      */
-    Page<ArticleVO> pagePublic(long current, long size);
+    Page<ArticleVO> pagePublic(long current, long size, String category);
 
     /**
      * 我的文章：当前登录用户所写，含全部状态（草稿/待审/驳回/已发布/已下架），按创建时间倒序，不含正文。

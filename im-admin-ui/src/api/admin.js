@@ -251,6 +251,11 @@ export function deleteVideo(id) {
   return http.delete(`/admin/video/${id}`)
 }
 
+/** 修改视频分类：category 必须是启用字典项（与分类管理页签同一份），返回更新后的档案 */
+export function setVideoCategory(id, category) {
+  return http.put(`/admin/video/${id}/category`, null, { params: { category } })
+}
+
 /* ==================== 视频二级分类字典（控制栏可增删改） ==================== */
 
 /** 分类列表：含停用项，按 sort 升序 */
@@ -937,6 +942,30 @@ export function onlineArticle(id) {
 /** 逻辑删除，不可自助恢复——前端必须二次确认 */
 export function deleteArticle(id) {
   return http.delete(`/admin/article/${id}`)
+}
+
+/* ---------- 文章二级分类字典（文章管理页「分类管理」页签） ----------
+ * 走 /api/admin/article/category/**（复用类级 system:article:manage），与图片/音乐/小说
+ * 那组 /admin/work/{type}/category 同形状，只是 type 由服务端写死为 article、不进 URL。 */
+
+/** 分类列表：含停用项，按 sort 升序 */
+export function fetchArticleCategories() {
+  return http.get('/admin/article/category/list')
+}
+
+/** 新增分类：name 必填，sort 为空则排最后 */
+export function createArticleCategory(name, sort) {
+  return http.post('/admin/article/category', null, { params: { name, sort } })
+}
+
+/** 修改分类：改名 / 调序 / 启停，不传的项不改 */
+export function updateArticleCategory(id, { name, sort, status } = {}) {
+  return http.put(`/admin/article/category/${id}`, null, { params: { name, sort, status } })
+}
+
+/** 删除分类（逻辑删除）：不动历史文章的分类文本，幂等 */
+export function deleteArticleCategory(id) {
+  return http.delete(`/admin/article/category/${id}`)
 }
 
 /* ==================== 法定文本与同意留痕 ==================== */

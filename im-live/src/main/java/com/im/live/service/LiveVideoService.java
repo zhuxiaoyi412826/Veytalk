@@ -34,6 +34,12 @@ public interface LiveVideoService {
     void delete(Long id);
 
     /**
+     * 修改分类（仅上传者本人）：把自己的一条视频改挂到另一个<b>启用</b>分类下，
+     * 否则 {@code FORBIDDEN}；分类不在启用字典内回 {@code BAD_REQUEST}。目标分类与当前一致时幂等不写库。
+     */
+    void updateCategory(Long id, String category);
+
+    /**
      * 播放计数 +1。记录不存在时静默返回——播放是展示侧的锦上添花，不该因并发删除而报错。
      */
     void increasePlayCount(Long id);

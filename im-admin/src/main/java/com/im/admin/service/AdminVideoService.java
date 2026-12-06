@@ -49,6 +49,12 @@ public class AdminVideoService {
         log.info("[后台视频管理] 视频 {} 已删除: operator={}", id, operatorId);
     }
 
+    public AdminVideoDTO setVideoCategory(Long id, String category, Long operatorId) {
+        AdminVideoDTO video = requireSpi().setVideoCategory(id, category, operatorId);
+        log.info("[后台视频管理] 视频 {} 分类改为 {}: operator={}", id, category, operatorId);
+        return video;
+    }
+
     /* ==================== 二级分类字典 ==================== */
 
     public List<AdminVideoCategoryDTO> listCategories() {

@@ -13,6 +13,7 @@ import com.im.common.spi.UserQuerySpi;
 import com.im.common.util.TextUtil;
 import com.im.live.entity.Article;
 import com.im.live.mapper.ArticleMapper;
+import com.im.live.service.WorkRules;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -65,6 +66,8 @@ public class ArticleAdminSpiImpl implements AdminArticleSpi {
         LambdaQueryWrapper<Article> wrapper = new LambdaQueryWrapper<Article>()
                 .eq(query.getStatus() != null, Article::getStatus, query.getStatus())
                 .eq(query.getAuthorId() != null, Article::getAuthorId, query.getAuthorId())
+                .eq(!TextUtil.isBlank(query.getCategory()), Article::getCategory,
+                        TextUtil.isBlank(query.getCategory()) ? null : query.getCategory().trim())
                 .orderByDesc(Article::getCreateTime);
         if (keyword != null) {
             // 数字关键词额外认「作者 ID 精确匹配」：运营从工单里拿到的是 uid，不会去猜昵称
@@ -112,6 +115,7 @@ public class ArticleAdminSpiImpl implements AdminArticleSpi {
         Article article = new Article();
         article.setAuthorId(dto.getAuthorId() == null ? operatorId : dto.getAuthorId());
         article.setTitle(resolveTitle(dto.getTitle()));
+        article.setCategory(WorkRules.category(dto.getCategory()));
         article.setSummary(TextUtil.isBlank(dto.getSummary()) ? "" : dto.getSummary().trim());
         article.setContent(dto.getContent() == null ? "" : dto.getContent());
         // 管理员代写不落封面 fileId：只存展示用的受控地址（封面本体由前端先用 article_cover 上传）
@@ -135,6 +139,9 @@ public class ArticleAdminSpiImpl implements AdminArticleSpi {
         }
         if (!TextUtil.isBlank(dto.getTitle())) {
             article.setTitle(resolveTitle(dto.getTitle()));
+        }
+        if (dto.getCategory() != null) {
+            article.setCategory(WorkRules.category(dto.getCategory()));
         }
         if (dto.getSummary() != null) {
             article.setSummary(dto.getSummary().trim());
@@ -262,6 +269,7 @@ public class ArticleAdminSpiImpl implements AdminArticleSpi {
                 .authorId(article.getAuthorId())
                 .authorName(name)
                 .title(article.getTitle())
+                .category(article.getCategory())
                 .summary(article.getSummary())
                 .coverUrl(article.getCoverUrl())
                 .status(article.getStatus())

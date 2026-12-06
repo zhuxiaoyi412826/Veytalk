@@ -35,6 +35,10 @@ public class ArticleSaveRequest implements Serializable {
     @Size(max = 120, message = "文章标题最多 120 字")
     private String title;
 
+    @Schema(description = "分类（文章板块二级分类，可空——为空时服务端兑底「综合」）", example = "技术")
+    @Size(max = 32, message = "分类最多 32 字")
+    private String category;
+
     @Schema(description = "列表摘要，可空——为空时服务端从正文截取")
     @Size(max = 255, message = "摘要最多 255 字")
     private String summary;

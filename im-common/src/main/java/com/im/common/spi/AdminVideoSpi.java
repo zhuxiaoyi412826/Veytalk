@@ -53,6 +53,17 @@ public interface AdminVideoSpi {
      */
     void delete(Long id, Long operatorId);
 
+    /**
+     * 修改一条视频的分类（运营纠偏：上传者选错分类或字典调整后重新归档）。
+     *
+     * <p>幂等：目标分类与当前一致时不重复写库。记录不存在抛业务异常。
+     *
+     * @param category   目标分类名，必须是启用字典项，否则实现方拒绝
+     * @param operatorId 操作管理员，只进服务端审计日志
+     * @return 变更后的视频档案
+     */
+    AdminVideoDTO setVideoCategory(Long id, String category, Long operatorId);
+
     /* ==================== 二级分类字典（后台可增删改） ==================== */
 
     /** 全部分类（含停用），按 sort 升序 */

@@ -42,6 +42,7 @@ import {
   fetchVideoCategories,
   createVideo,
   deleteVideo,
+  updateVideoCategory,
   reportVideoPlay,
   fetchLinkmicList,
   fetchMuteList,
@@ -294,6 +295,35 @@ async function onRemoveVideo(v) {
       closePlayer()
     }
     ElMessage.success('已删除')
+  } catch {
+    // request.js 已弹过提示
+  }
+}
+
+/* ---------- 视频板块：改分类（仅本人视频，入口在卡片悬停层） ---------- */
+const catDialog = reactive({ visible: false, video: null, category: '' })
+
+function openCatDialog(v) {
+  catDialog.video = v
+  // 默认选中当前分类；老数据缺分类时落到第一项，保证保存按钮可用
+  catDialog.category = v.category || videoCategories.value[0] || ''
+  catDialog.visible = true
+}
+
+async function submitCatDialog() {
+  const v = catDialog.video
+  if (!v || !catDialog.category) {
+    return
+  }
+  try {
+    await updateVideoCategory(v.id, catDialog.category)
+    v.category = catDialog.category
+    catDialog.visible = false
+    ElMessage.success('分类已修改')
+    // 正按分类过滤时，改完的视频已不属于当前这一栏，重拉避免它还挂在旧分类下
+    if (videoFilter.category !== '全部' && videoFilter.category !== v.category) {
+      loadVideos()
+    }
   } catch {
     // request.js 已弹过提示
   }
@@ -2798,6 +2828,7 @@ watch(() => route.params.roomId, () => syncRoute())
                   <span class="video-card__duration">{{ fmtDuration(v.duration) }}</span>
                   <span v-if="playingVideo && playingVideo.id === v.id" class="video-card__playing">播放中</span>
                   <span v-if="v.mine" class="video-card__del" @click.stop="onRemoveVideo(v)">删除</span>
+                  <span v-if="v.mine" class="video-card__cat" @click.stop="openCatDialog(v)">改分类</span>
                 </div>
                 <div class="video-card__info">
                   <div class="video-card__title">{{ v.title }}</div>
@@ -2809,6 +2840,17 @@ watch(() => route.params.roomId, () => syncRoute())
               </div>
               <el-empty v-if="!videoLoading && !videos.length" description="该频道下还没有视频" class="live-grid__empty" />
             </div>
+
+            <!-- 改分类弹层：选项与顶部分类栏同源（启用字典）；入口只在自己的视频卡片上 -->
+            <el-dialog v-model="catDialog.visible" title="修改视频分类" width="360px" append-to-body>
+              <el-select v-model="catDialog.category" class="video-cat-dialog__select" placeholder="选择分类">
+                <el-option v-for="cat in videoCategories" :key="cat" :value="cat" :label="cat" />
+              </el-select>
+              <template #footer>
+                <el-button @click="catDialog.visible = false">取消</el-button>
+                <el-button type="primary" :disabled="!catDialog.category" @click="submitCatDialog">保存</el-button>
+              </template>
+            </el-dialog>
 
             <div v-if="videoQuery.total > videoQuery.size" class="live-lobby__pager">
               <el-pagination
@@ -4614,6 +4656,28 @@ html.dark .video-feed__nav-item:hover {
 
 .video-card:hover .video-card__del {
   opacity: 1;
+}
+
+/* 改分类与删除同属本人视频的悬停操作：删除占右上角，改分类放左上角避免叠在一起 */
+.video-card__cat {
+  position: absolute;
+  left: 6px;
+  top: 6px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  font-size: 12px;
+  opacity: 0;
+  transition: opacity 0.2s;
+}
+
+.video-card:hover .video-card__cat {
+  opacity: 1;
+}
+
+.video-cat-dialog__select {
+  width: 100%;
 }
 
 .video-card__info {

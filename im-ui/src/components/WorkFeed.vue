@@ -36,7 +36,6 @@ import {
 } from '@/utils/novelImport'
 import { guardImage } from '@/utils/nsfw'
 import UserAvatar from '@/components/UserAvatar.vue'
-import MarkdownView from '@/components/MarkdownView.vue'
 
 const props = defineProps({
   /** 板块标识，同时决定接口前缀与卡片形态 */
@@ -236,6 +235,48 @@ const readVisible = ref(false)
 const readLoading = ref(false)
 const reading = ref(null)
 
+/** 阅读器字号档：A-/A/A+ 调整，落 localStorage 下次打开还是这个大小（无痕模式存储会抛，try/catch 降级为不记忆） */
+const FONT_STEPS = [16, 18, 20, 22, 24]
+const FONT_DEFAULT = 18
+const FONT_KEY = 'im-novel-font'
+function readFont() {
+  try {
+    return Number(localStorage.getItem(FONT_KEY)) || FONT_DEFAULT
+  } catch {
+    return FONT_DEFAULT
+  }
+}
+function writeFont(size) {
+  try {
+    localStorage.setItem(FONT_KEY, String(size))
+  } catch {
+    // 无痕模式写不进就不记忆，字号本次会话内仍生效
+  }
+}
+const novelFont = ref(readFont())
+function stepFont(delta) {
+  const i = FONT_STEPS.indexOf(novelFont.value)
+  const next = FONT_STEPS[Math.min(FONT_STEPS.length - 1, Math.max(0, (i === -1 ? 1 : i) + delta))]
+  novelFont.value = next
+  writeFont(next)
+}
+function resetFont() {
+  novelFont.value = FONT_DEFAULT
+  writeFont(FONT_DEFAULT)
+}
+
+/** 纯文本段落：按行切、去空行；旧版导入首行拼的 `## 篇名` Markdown 标题行在这里剩掉（兼容存量数据） */
+const novelParagraphs = computed(() => {
+  const content = reading.value && reading.value.content
+  if (!content) {
+    return []
+  }
+  return content
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l && !/^#{1,6}\s/.test(l))
+})
+
 /**
  * 点开才取正文：列表响应刻意不含 LONGTEXT，正文与阅读数都由这一次详情请求带回来，
  * 所以这里不能再补 reportWorkPlay，否则计数翻倍。
@@ -336,6 +377,10 @@ async function openEdit(w) {
     form.title = detail.title || ''
     form.category = detail.category || '综合'
     form.summary = detail.summary || ''
+    // 小说纯文本编辑：回填正文；旧版导入首行拼的 `## 篇名` 标题行剩掉，不留 Markdown 痕迹在纯文本框里
+    if (isNovel.value) {
+      form.content = (detail.content || '').replace(/^#{1,6}[^\n]*\n*/, '')
+    }
     originMeta.size = detail.size ?? null
     originMeta.ext = detail.ext || ''
     originMeta.contentType = detail.contentType || ''
@@ -838,19 +883,29 @@ onBeforeUnmount(releaseUrls)
       </div>
     </el-dialog>
 
-    <!-- 小说阅读弹层：正文经 MarkdownView 渲染（与文章板块同一个渲染器） -->
-    <el-dialog v-model="readVisible" title="正文" width="760px" top="6vh" class="work-read__dialog">
-      <div v-loading="readLoading" class="work-read">
+    <!-- 小说阅读弹层：小说站阅读器式排版（章名头 + 元信息 + 首行缩进纯文本段落 + 字号调节），不走 Markdown 渲染 -->
+    <el-dialog v-model="readVisible" title="小说阅读" width="860px" top="4vh" class="novel-read__dialog">
+      <div v-loading="readLoading" class="novel-read">
         <template v-if="reading">
-          <h2 class="work-read__title">{{ reading.title }}</h2>
-          <div class="work-read__meta">
-            <UserAvatar :src="reading.uploaderAvatar" :name="reading.uploaderName" :size="26" />
-            <span class="work-read__author">{{ reading.uploaderName }}</span>
-            <span class="work-read__views">👁 {{ reading.playCount || 0 }}</span>
-            <span class="work-read__words">{{ reading.wordCount || 0 }} 字</span>
-            <span v-if="reading.category" class="work-read__cat">{{ reading.category }}</span>
+          <div class="novel-read__head">
+            <h2 class="novel-read__title">{{ reading.title }}</h2>
+            <div class="novel-read__meta">
+              <span v-if="reading.category">📖 {{ reading.category }}</span>
+              <span>✍ {{ reading.uploaderName }}</span>
+              <span>≡ {{ reading.wordCount || 0 }} 字</span>
+              <span v-if="reading.createTime">🕒 {{ String(reading.createTime).slice(0, 10) }}</span>
+              <span>👁 {{ reading.playCount || 0 }}</span>
+            </div>
+            <div class="novel-read__font" title="调整字号">
+              <button type="button" @click="stepFont(-1)">A-</button>
+              <button type="button" @click="resetFont">A</button>
+              <button type="button" @click="stepFont(1)">A+</button>
+            </div>
           </div>
-          <MarkdownView :content="reading.content" class="work-read__content" />
+          <div class="novel-read__body" :style="{ fontSize: `${novelFont}px` }">
+            <p v-for="(p, i) in novelParagraphs" :key="i" class="novel-read__p">{{ p }}</p>
+            <el-empty v-if="!novelParagraphs.length" description="没有正文内容" :image-size="60" />
+          </div>
         </template>
       </div>
     </el-dialog>
@@ -859,7 +914,7 @@ onBeforeUnmount(releaseUrls)
     <el-dialog
       v-model="editVisible"
       :title="`${editingId ? '编辑' : '发布'}${label}`"
-      :width="isNovel ? '920px' : '620px'"
+      :width="isNovel ? '760px' : '620px'"
       top="5vh"
       :close-on-click-modal="false"
       class="work-edit__dialog"
@@ -947,27 +1002,22 @@ onBeforeUnmount(releaseUrls)
             <el-button v-if="book" text type="danger" :disabled="saving" @click="clearBook">清除导入</el-button>
             <input ref="bookInput" type="file" accept=".txt,text/plain" hidden @change="onBookChange" />
           </div>
-          <div v-if="!book" class="work-edit__editor">
-            <div class="work-edit__pane">
-              <div class="work-edit__pane-bar"><span>Markdown 正文</span></div>
-              <el-input
-                v-model="form.content"
-                type="textarea"
-                :autosize="{ minRows: 14, maxRows: 22 }"
-                placeholder="支持 Markdown：# 标题、**加粗**、- 列表、`代码`…"
-              />
+          <div v-if="!book" class="work-edit__plain">
+            <div class="work-edit__pane-bar">
+              <span>纯文本正文（小说不走 Markdown 渲染，换行即段落）</span>
+              <span>{{ form.content.length }} 字</span>
             </div>
-            <div class="work-edit__pane">
-              <div class="work-edit__pane-bar"><span>实时预览</span></div>
-              <div class="work-edit__preview">
-                <MarkdownView :content="form.content" />
-              </div>
-            </div>
+            <el-input
+              v-model="form.content"
+              type="textarea"
+              :autosize="{ minRows: 16, maxRows: 26 }"
+              placeholder="纯文本：一段一段写，换行即段落；不需要 Markdown 语法…"
+            />
           </div>
 
           <div v-if="book" class="work-edit__pieces">
             <div class="work-edit__pieces-bar">
-              <span>将按章发布 {{ book.pieces.length }} 篇，顺序即章节顺序；每篇首行自动带「## 篇名」</span>
+              <span>将按章发布 {{ book.pieces.length }} 篇，顺序即章节顺序；篇名进标题、正文纯文本</span>
               <span v-if="book.submitted" class="work-edit__pieces-done">
                 已发布 {{ book.submitted }} 篇，再点发布从第 {{ book.submitted + 1 }} 篇继续
               </span>
@@ -1407,36 +1457,71 @@ onBeforeUnmount(releaseUrls)
   color: #303133;
 }
 
-/* 阅读弹层 */
-.work-read {
+/* 阅读弹层：小说阅读器式（居中栏、首行缩进、行高 1.9、字号可调） */
+.novel-read {
   min-height: 160px;
 }
 
-.work-read__title {
-  font-size: 20px;
+.novel-read__head {
+  position: relative;
+  text-align: center;
+  padding: 4px 56px 14px;
+  border-bottom: 1px solid var(--im-border, #e4e7ed);
+  margin-bottom: 18px;
+}
+
+.novel-read__title {
+  font-size: 22px;
   margin: 0 0 10px;
   color: #18191c;
 }
 
-.work-read__meta {
+.novel-read__meta {
   display: flex;
   align-items: center;
-  gap: 10px;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 14px;
   font-size: 12px;
   color: #909399;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--im-border, #e4e7ed);
-  margin-bottom: 14px;
 }
 
-.work-read__author {
-  color: #303133;
-  font-size: 13px;
+.novel-read__font {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: flex;
+  gap: 6px;
 }
 
-.work-read__content {
-  max-height: 62vh;
+.novel-read__font button {
+  min-width: 30px;
+  height: 26px;
+  border: 1px solid var(--im-border, #e4e7ed);
+  border-radius: 4px;
+  background: var(--el-fill-color-light, #f5f7fa);
+  color: #4e5969;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.novel-read__font button:hover {
+  color: var(--el-color-primary, #409eff);
+  border-color: var(--el-color-primary, #409eff);
+}
+
+.novel-read__body {
+  max-height: 68vh;
   overflow-y: auto;
+  padding: 0 8px;
+  line-height: 1.9;
+  color: #26282c;
+}
+
+.novel-read__p {
+  margin: 0 0 0.6em;
+  text-indent: 2em;
+  text-align: justify;
 }
 
 /* 发布弹窗 */
@@ -1554,14 +1639,7 @@ onBeforeUnmount(releaseUrls)
   line-height: 16px;
 }
 
-.work-edit__editor {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px;
-}
-
-.work-edit__pane {
-  min-width: 0;
+.work-edit__plain {
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -1573,15 +1651,6 @@ onBeforeUnmount(releaseUrls)
   justify-content: space-between;
   font-size: 13px;
   color: #4e5969;
-}
-
-.work-edit__preview {
-  border: 1px solid var(--im-border, #e4e7ed);
-  border-radius: 4px;
-  padding: 10px 12px;
-  min-height: 320px;
-  max-height: 480px;
-  overflow-y: auto;
 }
 
 /* 篇章清单只用来核对「切得对不对」，不是正文预览，所以限高自己滚 */

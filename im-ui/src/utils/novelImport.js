@@ -12,8 +12,8 @@
  */
 
 /**
- * 单篇正文字符上限。刻意留余量不贴着后端的 20 万：每片首行还要拼 `## 章节名` 的 Markdown
- * 前缀，而且后端算的是 trim 之后的长度，贴线算容易出现「前端以为刚好、后端刚好超」的边界。
+ * 单篇正文字符上限。刻意留余量不贴着后端的 20 万：后端算的是 trim 之后的长度，
+ * 贴线算容易出现「前端以为刚好、后端刚好超」的边界。
  */
 export const CHAPTER_MAX_CHARS = 195000
 
@@ -143,8 +143,8 @@ export function countWords(text) {
 /**
  * 把整本文本切成待发布的篇章。
  *
- * <p>返回的每一片都是一条小说记录的内容体，首行已经带上 {@code ## 篇名}，这样阅读器里
- * 翻到任意一篇都能看到自己是谁的哪一章，二次切分出来的续篇也不会变成没有标题的一坨字。
+ * <p>返回的每一片都是一条小说记录的内容体：纯文本正文，不再拼 Markdown 前缀
+ * （小说已改纯文本阅读器渲染，篇名走记录标题，阅读器不认 Markdown）。
  *
  * @param {string} text 解码后的整本正文
  * @returns {{ title: string, content: string, words: number }[]} 每篇一片，顺序即书籍顺序
@@ -195,7 +195,7 @@ export function splitIntoPieces(text) {
     for (const part of chunkBody(item.title, item.body)) {
       pieces.push({
         title: part.title,
-        content: `## ${part.title}\n\n${part.body}`,
+        content: part.body,
         words: countWords(part.body)
       })
     }

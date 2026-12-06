@@ -7,6 +7,8 @@ import com.im.common.security.ratelimit.RateLimit;
 import com.im.live.dto.req.ArticleSaveRequest;
 import com.im.live.dto.vo.ArticleVO;
 import com.im.live.service.ArticleService;
+import com.im.live.service.LiveVideoCategoryService;
+import com.im.common.enums.WorkBoardType;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -20,6 +22,8 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+
+import java.util.List;
 
 /**
  * 直播页「文章」板块 REST 接口（作者侧）：广场分页、我的分页、详情、新建、编辑、提交审核与删除。
@@ -39,12 +43,21 @@ import org.springframework.web.bind.annotation.RestController;
 public class ArticleController {
 
     private final ArticleService articleService;
+    private final LiveVideoCategoryService categoryService;
 
-    @Operation(summary = "文章广场分页", description = "仅已发布（status=2），按创建时间倒序；列表不含正文；分页上限 100")
+    @Operation(summary = "文章分类列表",
+            description = "文章板块顶部分类栏与撰写分类下拉的数据源：仅启用项、按 sort 升序；板块由服务端写死，不接前端传值")
+    @GetMapping("/categories")
+    public Result<List<String>> categories() {
+        return Result.ok(categoryService.enabledNames(WorkBoardType.ARTICLE.getCode()));
+    }
+
+    @Operation(summary = "文章广场分页", description = "仅已发布（status=2），按创建时间倒序；category 二级分类精确过滤（空/「全部」不限）；列表不含正文；分页上限 100")
     @GetMapping("/page")
     public Result<Page<ArticleVO>> page(@RequestParam(defaultValue = "1") long current,
-                                        @RequestParam(defaultValue = "12") long size) {
-        return Result.ok(articleService.pagePublic(current, Math.min(size, 100)));
+                                        @RequestParam(defaultValue = "12") long size,
+                                        @RequestParam(required = false) String category) {
+        return Result.ok(articleService.pagePublic(current, Math.min(size, 100), category));
     }
 
     @Operation(summary = "我的文章", description = "当前用户所写，含草稿/待审/驳回/已发布/已下架全部状态；列表不含正文")

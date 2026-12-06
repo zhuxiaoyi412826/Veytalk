@@ -29,6 +29,9 @@ public class AdminArticleQueryDTO implements Serializable {
     /** 状态过滤：null 全部，0 草稿 1 待审 2 已发布 3 驳回 4 已下架 */
     private Integer status;
 
+    /** 分类过滤：null / 空不限，否则按分类名精确匹配（与字典 type='article' 同一口径） */
+    private String category;
+
     /** 作者过滤：null 不限 */
     private Long authorId;
 

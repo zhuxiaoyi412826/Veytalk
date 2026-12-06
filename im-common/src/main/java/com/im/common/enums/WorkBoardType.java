@@ -5,7 +5,7 @@ import com.im.common.constant.ImConstants;
 import lombok.Getter;
 
 /**
- * 直播页的四个内容板块，写进 {@code im_live_video_category.type}。
+ * 直播页的内容板块，写进 {@code im_live_video_category.type}。
  *
  * <p>用字符串而不是 TINYINT：这一列要与 {@code im_file.biz_type}（image_work / music /
  * novel_cover…）、后台 URL 里的 {@code /api/admin/work/{type}}、前端 tab 名三处对齐，
@@ -15,14 +15,16 @@ import lombok.Getter;
  * <ul>
  *   <li>后台通用接口把路径里的 {@code type} 映射成权限点（{@link #permCode()}），
  *       未知 code 直接拒——不写三个同构控制器，但「一屏一个权限点」的约定不能因此松掉；</li>
- *   <li>分类字典的 {@code type} 校验（只接受这四个值，脏值会让某个板块的分类栏永远为空）；</li>
+ *   <li>分类字典的 {@code type} 校验（只接受这几个值，脏值会让某个板块的分类栏永远为空）；</li>
  *   <li>im-live 的 SPI 实现按它分发到三张作品表（{@link #isAdminWork()}）。</li>
  * </ul>
  *
  * <p>{@link #VIDEO} 也在枚举里，但不走通用后台接口：视频板块先于这套机制上线，
  * 已有 {@code /api/admin/video/**} 一套端点、DTO 与前端页面，迁过来只换来回归风险、
  * 拿不到任何好处。它留在这里的理由是「分类字典那一列确实有 video 这一种值」，
- * 少了它字典校验就得在别处再写一份白名单。
+ * 少了它字典校验就得在别处再写一份白名单。{@link #ARTICLE} 同理：文章板块的后台管理
+ * 早有自己的 {@code /api/admin/article/**}（带审核状态机），分类字典端点也挂在那下面
+ * （{@code /api/admin/article/category/**}），故 {@code adminWork=false}。
  */
 @Getter
 public enum WorkBoardType {
@@ -34,7 +36,9 @@ public enum WorkBoardType {
     /** 音乐板块：一行一首音频，表 {@code im_live_music} */
     MUSIC("music", "音乐", ImConstants.PERM_SYSTEM_MUSIC_MANAGE, true),
     /** 小说板块：一行一篇 Markdown 长篇，表 {@code im_live_novel} */
-    NOVEL("novel", "小说", ImConstants.PERM_SYSTEM_NOVEL_MANAGE, true);
+    NOVEL("novel", "小说", ImConstants.PERM_SYSTEM_NOVEL_MANAGE, true),
+    /** 文章板块：后台走自己的 {@code /api/admin/article/**}（含分类字典端点），通用接口不接 */
+    ARTICLE("article", "文章", ImConstants.PERM_SYSTEM_ARTICLE_MANAGE, false);
 
     @JsonValue
     private final String code;
@@ -68,7 +72,7 @@ public enum WorkBoardType {
     }
 
     /**
-     * 反查「通用后台接口能接」的板块：{@code video} 与未知值都返回 {@code null}，
+     * 反查「通用后台接口能接」的板块：{@code video}、{@code article} 与未知值都返回 {@code null}，
      * 调用方据此拒请求，不必自己再写一遍白名单。
      */
     public static WorkBoardType ofAdminWork(String code) {

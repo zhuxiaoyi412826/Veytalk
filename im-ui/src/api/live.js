@@ -270,6 +270,15 @@ export function deleteVideo(id) {
   return http.delete(`/live/video/${id}`)
 }
 
+/**
+ * 修改视频分类：仅上传者本人；category 须是启用项（与顶部分类栏同源），后端再校验一道。
+ * @param {string|number} id 视频记录 ID
+ * @param {string} category 目标分类名
+ */
+export function updateVideoCategory(id, category) {
+  return http.put(`/live/video/${id}/category`, null, { params: { category } })
+}
+
 /** 播放上报：点开视频时 +1，静默失败不打扰观看 */
 export function reportVideoPlay(id) {
   return http.post(`/live/video/${id}/play`, {}, { silent: true })

@@ -80,6 +80,16 @@ public class AdminVideoController {
         return Result.ok(null, "视频已删除");
     }
 
+    @Operation(summary = "修改视频分类",
+            description = "改一条视频挂在哪个二级分类下（运营纠偏/字典调整后重新归档）；category 必须是启用字典项，与分类管理页签同一份字典")
+    @AdminOperation(module = "video", action = "修改视频分类", targetExpr = "#id")
+    @PutMapping("/{id}/category")
+    public Result<AdminVideoDTO> updateVideoCategory(
+            @Parameter(description = "视频记录 ID") @PathVariable("id") Long id,
+            @Parameter(description = "目标分类名") @RequestParam("category") String category) {
+        return Result.ok(adminVideoService.setVideoCategory(id, category, SecurityUtil.getUserId()), "视频分类已修改");
+    }
+
     /* ==================== 二级分类字典（控制栏可增删改） ==================== */
 
     @Operation(summary = "分类列表",

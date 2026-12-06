@@ -4,12 +4,17 @@ import com.im.common.api.PageResult;
 import com.im.common.api.ResultCode;
 import com.im.common.domain.AdminArticleDTO;
 import com.im.common.domain.AdminArticleQueryDTO;
+import com.im.common.domain.AdminWorkCategoryDTO;
+import com.im.common.enums.WorkBoardType;
 import com.im.common.exception.BusinessException;
 import com.im.common.spi.AdminArticleSpi;
+import com.im.common.spi.AdminWorkCategorySpi;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
+
+import java.util.List;
 
 /**
  * 后台文章管理：全状态翻页、详情、代写、编辑、审核通过/驳回、上下架、删除。
@@ -27,6 +32,10 @@ import org.springframework.stereotype.Service;
 public class AdminArticleService {
 
     private final ObjectProvider<AdminArticleSpi> articleSpiProvider;
+    private final ObjectProvider<AdminWorkCategorySpi> categorySpiProvider;
+
+    /** 本屏分类字典固定为文章板块，不接前端传值（防跨板块越权） */
+    private static final String BOARD = WorkBoardType.ARTICLE.getCode();
 
     public PageResult<AdminArticleDTO> page(AdminArticleQueryDTO query) {
         return requireSpi().pageArticles(query);
@@ -70,6 +79,38 @@ public class AdminArticleService {
         AdminArticleSpi spi = articleSpiProvider.getIfAvailable();
         if (spi == null) {
             throw new BusinessException(ResultCode.BUSINESS_ERROR, "文章模块未装配，后台无法管理文章");
+        }
+        return spi;
+    }
+
+    /* ==================== 二级分类字典（文章管理页「分类管理」页签） ==================== */
+
+    public List<AdminWorkCategoryDTO> listCategories() {
+        return requireCategorySpi().listCategories(BOARD);
+    }
+
+    public AdminWorkCategoryDTO createCategory(String name, Integer sort, Long operatorId) {
+        AdminWorkCategoryDTO category = requireCategorySpi().createCategory(BOARD, name, sort, operatorId);
+        log.info("[后台文章管理] 新增分类 {}: operator={}", category.getName(), operatorId);
+        return category;
+    }
+
+    public AdminWorkCategoryDTO updateCategory(Long id, String name, Integer sort, Integer status, Long operatorId) {
+        AdminWorkCategoryDTO category = requireCategorySpi().updateCategory(BOARD, id, name, sort, status, operatorId);
+        log.info("[后台文章管理] 修改分类 {}（name={}, sort={}, status={}）: operator={}",
+                id, category.getName(), category.getSort(), category.getStatus(), operatorId);
+        return category;
+    }
+
+    public void deleteCategory(Long id, Long operatorId) {
+        requireCategorySpi().deleteCategory(BOARD, id, operatorId);
+        log.info("[后台文章管理] 删除分类 {}: operator={}", id, operatorId);
+    }
+
+    private AdminWorkCategorySpi requireCategorySpi() {
+        AdminWorkCategorySpi spi = categorySpiProvider.getIfAvailable();
+        if (spi == null) {
+            throw new BusinessException(ResultCode.BUSINESS_ERROR, "直播模块未装配，后台无法管理文章分类");
         }
         return spi;
     }
