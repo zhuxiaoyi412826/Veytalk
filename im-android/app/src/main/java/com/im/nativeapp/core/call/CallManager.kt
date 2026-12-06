@@ -2,6 +2,7 @@ package com.im.nativeapp.core.call
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
 import android.media.AudioManager
 import android.util.Log
 import com.im.nativeapp.core.log.AppLog
@@ -11,6 +12,7 @@ import com.im.nativeapp.core.network.CallApi
 import com.im.nativeapp.core.network.MessageExtra
 import com.im.nativeapp.core.network.unwrap
 import com.im.nativeapp.core.ws.ImWebSocket
+import com.im.nativeapp.data.AuthRepository
 import com.im.nativeapp.data.FriendRepository
 import com.im.nativeapp.data.MessageRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -49,7 +51,8 @@ class CallManager @Inject constructor(
     private val ws: ImWebSocket,
     private val apiClient: ApiClient,
     private val messages: MessageRepository,
-    private val friends: FriendRepository
+    private val friends: FriendRepository,
+    private val auth: AuthRepository
 ) {
     companion object {
         private const val TAG = "CallManager"
@@ -68,12 +71,26 @@ class CallManager @Inject constructor(
         val mediaType: String = "audio",    // audio | video
         val peerUserId: String? = null,
         val peerName: String = "",
+        /** 本端昵称：交换大小画面后顶部要显示「我」这一侧 */
+        val selfName: String = "",
         val conversationId: String? = null,
         val seconds: Int = 0,
         val hint: String = "",
         val muted: Boolean = false,
         val cameraOff: Boolean = false,
         val speaker: Boolean = true,
+        /** 背景虚化（仅视频）：真分割虚化，开关状态由 CallEngine 执行 */
+        val backgroundBlur: Boolean = false,
+        /** 当前是否前置摄像头：决定本地预览是否镜像 */
+        val frontCamera: Boolean = true,
+        /** 摄像头切换中：按钮显示进度并禁重复点击（硬件重开约 0.3~1s） */
+        val switchingCamera: Boolean = false,
+        /** 大小画面互换：false=远端大、本地小；true=本地大、远端小 */
+        val swapped: Boolean = false,
+        /** 最小化为应用内可拖动悬浮小窗 */
+        val minimized: Boolean = false,
+        /** 本端是否正在共享屏幕 */
+        val sharingScreen: Boolean = false,
         val enabled: Boolean = false,
         val iceServers: List<IceServerCfg> = emptyList(),
         val localStream: org.webrtc.MediaStream? = null,
@@ -94,6 +111,7 @@ class CallManager @Inject constructor(
     private var tickJob: Job? = null
     private var failJob: Job? = null
     private var startedAtTs = 0L
+    private var switchStartedAt = 0L
     private var wasConnected = false
     /** 当前是否已 connected（看门狗据此判断是否真卡在握手中） */
     private var connOk = false
@@ -157,6 +175,7 @@ class CallManager @Inject constructor(
             mediaType = type,
             peerUserId = userId,
             peerName = peerName,
+            selfName = myName(),
             conversationId = conversationId,
             hint = "正在呼叫…",
             enabled = _state.value.enabled,
@@ -257,6 +276,96 @@ class CallManager @Inject constructor(
         setSpeaker(!_state.value.speaker)
     }
 
+    /** 背景虚化开关（仅视频） */
+    fun toggleBackgroundBlur() {
+        if (_state.value.mediaType != "video") return
+        val next = !_state.value.backgroundBlur
+        engine?.setBackgroundBlur(next)
+        _state.value = _state.value.copy(backgroundBlur = next)
+    }
+
+    /** 前后摄像头切换：先乐观翻转镜像给即时反馈，相机硬件重开完成后再校正 */
+    fun switchCamera() {
+        if (_state.value.mediaType != "video") return
+        if (_state.value.switchingCamera) return
+        val engine = engine ?: return
+        switchStartedAt = System.currentTimeMillis()
+        _state.value = _state.value.copy(
+            frontCamera = !_state.value.frontCamera,
+            switchingCamera = true
+        )
+        engine.switchCamera()
+        // 个别机型 switchCamera 回调可能不返回：2.5s 后兜底清掉进度态，避免按钮一直转
+        scope.launch {
+            delay(2500)
+            if (_state.value.switchingCamera) {
+                _state.value = _state.value.copy(switchingCamera = false)
+            }
+        }
+    }
+
+    /** 点击小画面：大小画面互换（微信同款） */
+    fun toggleSwapped() {
+        if (_state.value.mediaType != "video") return
+        _state.value = _state.value.copy(swapped = !_state.value.swapped)
+    }
+
+    /** 应用内最小化 / 恢复 */
+    fun setMinimized(minimized: Boolean) {
+        _state.value = _state.value.copy(minimized = minimized)
+    }
+
+    /**
+     * 发起屏幕共享：授权结果由 CallOverlay 的 MediaProjection 弹窗传入。
+     * 真正的采集器在 CallScreenShareService（mediaProjection 前台服务）里创建，
+     * 通过 CallScreenShareBridge 回传给引擎换轨。
+     */
+    fun startScreenShare(resultCode: Int, data: Intent) {
+        val s = _state.value
+        if (s.status != Status.ACTIVE || s.mediaType != "video" || s.sharingScreen) return
+        CallScreenShareBridge.onCapturerReady = { capturer ->
+            val dm = context.resources.displayMetrics
+            val longest = maxOf(dm.widthPixels, dm.heightPixels).coerceAtLeast(1)
+            val scale = minOf(1f, 1280f / longest)
+            val w = ((dm.widthPixels * scale).toInt() / 2 * 2).coerceAtLeast(2)
+            val h = ((dm.heightPixels * scale).toInt() / 2 * 2).coerceAtLeast(2)
+            val started = runCatching { engine?.startScreenShare(capturer, w, h) }.isSuccess
+            if (started) {
+                AppLog.i("CALL", "屏幕共享已开启 ${w}x$h")
+                _state.value = _state.value.copy(sharingScreen = true)
+                signal("screen", buildJsonObject { put("sharing", "true") })
+            } else {
+                CallScreenShareService.stop(context)
+            }
+        }
+        CallScreenShareBridge.onStopped = {
+            // 用户在系统界面终止共享，或服务被回收
+            engine?.stopScreenShare()
+            if (_state.value.sharingScreen) {
+                _state.value = _state.value.copy(sharingScreen = false)
+                signal("screen", buildJsonObject { put("sharing", "false") })
+            }
+        }
+        runCatching { CallScreenShareService.start(context, resultCode, data) }
+            .onFailure { AppLog.w("CALL", "屏幕共享服务启动失败：${it.message}") }
+    }
+
+    /** 停止屏幕共享：换回摄像头轨并停掉前台服务 */
+    fun stopScreenShare() {
+        if (!_state.value.sharingScreen) return
+        engine?.stopScreenShare()
+        _state.value = _state.value.copy(sharingScreen = false)
+        signal("screen", buildJsonObject { put("sharing", "false") })
+        CallScreenShareService.stop(context)
+        AppLog.i("CALL", "屏幕共享已停止")
+    }
+
+    /** 本端展示名：昵称优先，没设昵称用用户名 */
+    private fun myName(): String {
+        val me = auth.currentUser.value
+        return me.nickname.ifBlank { me.username }.ifBlank { "我" }
+    }
+
     @SuppressLint("Deprecated")
     private fun setSpeaker(on: Boolean) {
         runCatching {
@@ -303,6 +412,21 @@ class CallManager @Inject constructor(
                     }
                     "failed" -> reportIceFailureAndArmHangup()
                 }
+            },
+            onCameraFacing = { front ->
+                // 回调可能来自相机线程，StateFlow 赋值本身线程安全
+                val cost = if (switchStartedAt > 0) System.currentTimeMillis() - switchStartedAt else 0
+                if (cost > 0) AppLog.i("CALL", "摄像头切换完成 front=$front 耗时=${cost}ms")
+                switchStartedAt = 0
+                _state.value = _state.value.copy(frontCamera = front, switchingCamera = false)
+            },
+            onCameraSwitchError = {
+                switchStartedAt = 0
+                // 切换失败：把乐观翻转的镜像回滚
+                _state.value = _state.value.copy(
+                    frontCamera = !_state.value.frontCamera,
+                    switchingCamera = false
+                )
             }
         ).also { it.initMedia() }
     }
@@ -385,6 +509,7 @@ class CallManager @Inject constructor(
                 mediaType = media,
                 peerUserId = fromId,
                 peerName = name,
+                selfName = myName(),
                 hint = "邀请你通话",
                 enabled = s.enabled,
                 iceServers = s.iceServers
@@ -484,6 +609,7 @@ class CallManager @Inject constructor(
 
         tickJob?.cancel(); tickJob = null
         failJob?.cancel(); failJob = null
+        if (s.sharingScreen) CallScreenShareService.stop(context)
         iceWatchJob?.cancel(); iceWatchJob = null
         connOk = false
         engine?.close()
@@ -495,6 +621,11 @@ class CallManager @Inject constructor(
             remoteStream = null,
             muted = false,
             cameraOff = false,
+            backgroundBlur = false,
+            frontCamera = true,
+            swapped = false,
+            minimized = false,
+            sharingScreen = false,
             status = Status.ENDED
         )
         scope.launch {

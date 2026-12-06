@@ -94,14 +94,24 @@ class VoicePlayer @Inject constructor(
     private val _playingId = MutableStateFlow<String?>(null)
     val playingId: StateFlow<String?> = _playingId
 
-    fun play(messageId: String, url: String) {
+    fun play(messageId: String, url: String, onError: (String) -> Unit = {}) {
         stop()
         val p = ExoPlayer.Builder(context)
             .setMediaSourceFactory(
                 androidx.media3.exoplayer.source.DefaultMediaSourceFactory(context)
                     .setDataSourceFactory(factory)
             )
-            .build()
+            .build().apply {
+                // 明确媒体用途：部分机型不设 AudioAttributes 会走通话通道，表现为「点了没声音」
+                setAudioAttributes(
+                    androidx.media3.common.AudioAttributes.Builder()
+                        .setUsage(androidx.media3.common.C.USAGE_MEDIA)
+                        .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MUSIC)
+                        .build(),
+                    true
+                )
+                setHandleAudioBecomingNoisy(true)
+            }
         player = p
         p.setMediaItem(MediaItem.fromUri(Uri.parse(url)))
         p.prepare()
@@ -113,7 +123,17 @@ class VoicePlayer @Inject constructor(
                     if (_playingId.value == messageId) _playingId.value = null
                 }
             }
+
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                if (_playingId.value == messageId) _playingId.value = null
+                onError(error.message ?: "语音播放失败")
+            }
         })
+    }
+
+    /** 单条语音点击行为：正在播同一条时再点 = 停止 */
+    fun toggle(messageId: String, url: String, onError: (String) -> Unit = {}) {
+        if (_playingId.value == messageId) stop() else play(messageId, url, onError)
     }
 
     fun stop() {

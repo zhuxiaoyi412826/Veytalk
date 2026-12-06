@@ -7,11 +7,14 @@ import com.im.nativeapp.core.network.ApiClient
 import com.im.nativeapp.core.network.ApiError
 import com.im.nativeapp.core.network.ConvReadRequest
 import com.im.nativeapp.core.network.DeliveredRequest
+import com.im.nativeapp.core.network.FavoriteRequest
 import com.im.nativeapp.core.network.FileApi
 import com.im.nativeapp.core.network.FileVO
+import com.im.nativeapp.core.network.ForwardMessageRequest
 import com.im.nativeapp.core.network.MessageApi
 import com.im.nativeapp.core.network.MessageExtra
 import com.im.nativeapp.core.network.MessageVO
+import com.im.nativeapp.core.network.PageResult
 import com.im.nativeapp.core.network.SendMessageRequest
 import com.im.nativeapp.core.network.unwrap
 import com.im.nativeapp.core.network.unwrapUnit
@@ -441,6 +444,58 @@ class MessageRepository @Inject constructor(
             buckets[cid]?.let { flow -> flow.value = flow.value.filter { it.messageId != messageId } }
             runCatching { db.messageDao().deleteByMessageId(messageId) }
             Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /** 转发到指定会话；回包按新消息追加到目标会话分桶 */
+    suspend fun forward(targetCid: String, messageId: String): Result<MessageVO> {
+        return try {
+            val vo: MessageVO = apiClient.service(MessageApi::class.java)
+                .forward(ForwardMessageRequest(messageId = messageId, conversationId = targetCid))
+                .unwrap(json)
+            vo.conversationId?.let { appendMessage(it, vo, fallbackSelf = true) }
+            Result.success(vo)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /** 语音转文字：仅返回文本供本端展示，不落库 */
+    suspend fun toText(messageId: String): Result<String> {
+        return try {
+            val text: String = apiClient.service(MessageApi::class.java).toText(messageId).unwrap(json)
+            Result.success(text)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /** 收藏 / 取消收藏，成功后同步本端内存里的 favorite 标记 */
+    suspend fun markFavorite(cid: String, messageId: String, favorite: Boolean): Result<MessageVO> {
+        return try {
+            val vo: MessageVO = apiClient.service(MessageApi::class.java)
+                .markFavorite(messageId, FavoriteRequest(favorite)).unwrap(json)
+            applyFavorite(cid, messageId, favorite)
+            Result.success(vo)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    fun applyFavorite(cid: String, messageId: String, favorite: Boolean) {
+        buckets[cid]?.let { flow ->
+            flow.value = flow.value.map { m -> if (m.messageId == messageId) m.copy(favorite = favorite) else m }
+        }
+    }
+
+    /** 我的收藏（按收藏时间倒序分页） */
+    suspend fun favorites(conversationId: String?, current: Long = 1, size: Long = 20): Result<List<MessageVO>> {
+        return try {
+            val page: PageResult<MessageVO> = apiClient.service(MessageApi::class.java)
+                .favorites(conversationId, current, size).unwrap(json)
+            Result.success(page.records)
         } catch (e: Exception) {
             Result.failure(e)
         }

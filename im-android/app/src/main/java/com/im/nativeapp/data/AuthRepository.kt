@@ -88,6 +88,16 @@ class AuthRepository @Inject constructor(
     private val _currentUser = kotlinx.coroutines.flow.MutableStateFlow(UserInfoVO())
     val currentUser: kotlinx.coroutines.flow.StateFlow<UserInfoVO> = _currentUser
 
+    /**
+     * 权限判断：交友域的三个码是 user:profile:update / friend:apply / message:send。
+     * 后端没下发 permissions（老版本）时按「有权限」处理，避免把所有入口都藏掉。
+     */
+    fun hasPerm(code: String): Boolean {
+        val perms = _currentUser.value.permissions ?: return true
+        if (perms.isEmpty()) return true
+        return perms.contains(code)
+    }
+
     suspend fun logout() {
         runCatching { apiClient.api().logout().unwrapUnit() }
         teardownLocal()

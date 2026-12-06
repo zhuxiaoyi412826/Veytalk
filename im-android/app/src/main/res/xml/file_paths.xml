@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 长按图片「复制」：原图先落到 cache/clip，再经 FileProvider 授权给剪贴板接收方 -->
+    <cache-path name="clip" path="clip/" />
+</paths>

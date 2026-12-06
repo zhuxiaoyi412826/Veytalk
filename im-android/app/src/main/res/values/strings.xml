@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">IM 原生版</string>
+    <!-- 无障碍设置页展示给用户的说明：必须如实描述用途，否则审核/用户会直接关闭 -->
+    <string name="accessibility_service_desc">用于「远程协助」：别人经你同意远程查看本机屏幕，并代为点按/滑动。仅在远控会话进行中生效，你可随时关闭。</string>
 </resources>

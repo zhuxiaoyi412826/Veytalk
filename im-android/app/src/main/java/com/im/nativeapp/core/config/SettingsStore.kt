@@ -47,7 +47,7 @@ object UiPrefs {
     @Volatile var chatBgOpacity: Float = 1.0f       // 0.3~1.0（背景图不透明度）
     @Volatile var enterToSend: Boolean = false      // true=回车发送，false=回车换行
     @Volatile var autoLoadHistory: Boolean = true
-    @Volatile var autoPlayVideo: Boolean = false
+    @Volatile var autoPlayVideo: Boolean = true
     @Volatile var pollUnread: Boolean = true
     @Volatile var mediaCacheEnabled: Boolean = true
     @Volatile var mediaCacheLimitMb: Int = 0        // 0=不限
@@ -134,7 +134,7 @@ class SettingsStore @Inject constructor(
         UiPrefs.chatBgOpacity = p[KEY_CHAT_BG_OPACITY] ?: 1.0f
         UiPrefs.enterToSend = p[KEY_ENTER_TO_SEND] ?: false
         UiPrefs.autoLoadHistory = p[KEY_AUTO_LOAD_HISTORY] ?: true
-        UiPrefs.autoPlayVideo = p[KEY_AUTO_PLAY_VIDEO] ?: false
+        UiPrefs.autoPlayVideo = p[KEY_AUTO_PLAY_VIDEO] ?: true
         UiPrefs.pollUnread = p[KEY_POLL_UNREAD] ?: true
         UiPrefs.mediaCacheEnabled = p[KEY_MEDIA_CACHE_ON] ?: true
         UiPrefs.mediaCacheLimitMb = p[KEY_MEDIA_CACHE_MB] ?: 0

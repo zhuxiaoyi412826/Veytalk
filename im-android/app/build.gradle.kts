@@ -90,6 +90,9 @@ dependencies {
     // M3：图内文字 OCR（ML Kit 端侧中文识别，替代 Web 端 tesseract.js，无 wasm 依赖）
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
 
+    // 通话背景虚化：ML Kit 人像分割（端侧，无网络依赖），配合 libwebrtc 采集帧做 I420 模糊
+    implementation("com.google.mlkit:segmentation-selfie:16.0.0-beta6")
+
     // M4：扫一扫（扫码登录网页）。CameraX 负责预览/取帧，ML Kit 负责二维码解码——
     // 与 zxing 相比不用自己扛相机生命周期与旋转，端侧解码也不上传画面
     val cameraxVersion = "1.4.2"
@@ -98,6 +101,11 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:$cameraxVersion")
     implementation("androidx.camera:camera-view:$cameraxVersion")
     implementation("com.google.mlkit:barcode-scanning:17.3.0")
+
+    // M5：手机开播（RTMP 推流到 SRS）。RootEncoder 负责相机/麦克风采集 + H.264/AAC 编码 + RTMP 打包，
+    // 自研这套 MediaCodec 管线不现实；它只在 JitPack 发布，仓库地址见 settings.gradle.kts。
+    // 固定在 2.7.0：2.8.0 起 AAR 元数据要求 compileSdk 37，而本工程用 AGP 8.11.1 + compileSdk 36
+    implementation("com.github.pedroSG94.RootEncoder:library:2.7.0")
 
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
 }

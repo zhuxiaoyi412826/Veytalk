@@ -1,5 +1,6 @@
 package com.im.nativeapp.core.network
 
+import kotlinx.serialization.Serializable
 import okhttp3.MultipartBody
 import okhttp3.ResponseBody
 import retrofit2.http.Body
@@ -98,6 +99,26 @@ interface MessageApi {
     /** 单端删除：只对自己不可见 */
     @DELETE("message/{id}")
     suspend fun delete(@Path("id") id: String): ApiEnvelope
+
+    /** 转发到目标会话（附件复用原文件，不重新上传） */
+    @POST("message/forward")
+    suspend fun forward(@Body body: ForwardMessageRequest): ApiEnvelope
+
+    /** 语音转文字（后端调外部 ASR，仅展示不落库），data 为识别文本字符串 */
+    @POST("message/{id}/to-text")
+    suspend fun toText(@Path("id") id: String): ApiEnvelope
+
+    /** 标记 / 取消收藏（用户维度私有） */
+    @PUT("message/{id}/favorite")
+    suspend fun markFavorite(@Path("id") id: String, @Body body: FavoriteRequest): ApiEnvelope
+
+    /** 我的收藏列表：conversationId 为空跨全部会话，返回 PageResult<MessageVO> */
+    @GET("message/favorites")
+    suspend fun favorites(
+        @Query("conversationId") conversationId: String? = null,
+        @Query("current") current: Long = 1,
+        @Query("size") size: Long = 20
+    ): ApiEnvelope
 }
 
 interface FriendApi {
@@ -223,11 +244,20 @@ interface LiveApi {
     @GET("live/{roomId}/replay")
     suspend fun replay(@Path("roomId") roomId: String): ApiEnvelope
 
-    /** 短视频分页（对齐 live.js fetchVideoPage） */
+    /**
+     * 视频分类栏数据源：仅启用项、按 sort 升序；由后台 CRUD 维护，前端不再硬编码。
+     * 返回 data 为 List<String>（分类名）。
+     */
+    @GET("live/video/categories")
+    suspend fun categories(): ApiEnvelope
+
+    /** 短视频分页（对齐 live.js fetchVideoPage）：category 精确过滤、sort=hot 按播放量否则按时间 */
     @GET("live/video/page")
     suspend fun videoPage(
         @Query("current") current: Int = 1,
-        @Query("size") size: Int = 24
+        @Query("size") size: Int = 24,
+        @Query("category") category: String? = null,
+        @Query("sort") sort: String? = null
     ): ApiEnvelope
 
     /** 发布视频（对齐 live.js createVideo；fileId/coverFileId 来自 file/upload 的 bizType=video / video_cover） */
@@ -241,7 +271,55 @@ interface LiveApi {
     /** 播放上报：点开视频时 +1，静默失败不打扰观看 */
     @POST("live/video/{id}/play")
     suspend fun reportVideoPlay(@Path("id") id: String): ApiEnvelope
+
+    // ---------- 主播端（手机开播） ----------
+
+    /** 开播：返回 roomId/streamKey/pushUrl(HTTP-PUT)/rtmpPushUrl(手机推流)/playUrl/心跳间隔/弹幕端点 */
+    @POST("live/start")
+    suspend fun startRoom(@Body body: LiveStartRequest): ApiEnvelope
+
+    /** 主动关播（幂等）；只有主播本人可调 */
+    @POST("live/{roomId}/stop")
+    suspend fun stopRoom(@Path("roomId") roomId: String): ApiEnvelope
+
+    /**
+     * 撤销「建房成功但从未推流」的房间：推流地址错/相机打不开时用，
+     * 房间会被直接删除而不是留一条「已结束」记录在列表里
+     */
+    @POST("live/{roomId}/abort")
+    suspend fun abortRoom(@Path("roomId") roomId: String): ApiEnvelope
+
+    /** 推流心跳续期；返回 false 表示房间已被关（超时/封禁），推流端应停止 */
+    @POST("live/{roomId}/heartbeat")
+    suspend fun roomHeartbeat(@Path("roomId") roomId: String): ApiEnvelope
 }
+
+/** 开播入参：sourceType 用 camera（手机相机推 RTMP）/ screen（桌面屏幕推 HLS-PUT） */
+@Serializable
+data class LiveStartRequest(
+    val title: String,
+    val cover: String? = null,
+    val notice: String? = null,
+    val sourceType: String = "camera",
+    val resolution: String? = null,
+    val bitrateKbps: Int? = null
+)
+
+/** 开播返回：rtmpPushUrl 需要后端新增（本次按可选字段兼容读取） */
+@Serializable
+data class LiveStartVO(
+    @Serializable(IdAsString::class) val roomId: String = "",
+    val streamKey: String? = null,
+    val pushUrl: String? = null,
+    /** SRS 推流地址：rtmp://host:1935/live/{roomId}?token=...；后端未上线时为空 */
+    val rtmpPushUrl: String? = null,
+    /** 方案 B：WHIP 推流地址（https://host/whip/?app=live&stream=...）；未启用时为空 */
+    val whipUrl: String? = null,
+    val playUrl: String? = null,
+    val heartbeatSeconds: Int = 20,
+    val danmakuWs: String? = null,
+    val replayEnabled: Boolean? = null
+)
 
 // ============================== AI 面试助手（api/ai.js + InterviewController 事实源） ==============================
 

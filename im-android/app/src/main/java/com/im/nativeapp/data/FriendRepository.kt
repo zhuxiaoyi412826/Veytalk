@@ -5,6 +5,7 @@ import com.im.nativeapp.core.network.FriendApi
 import com.im.nativeapp.core.network.FriendApplyRequest
 import com.im.nativeapp.core.network.FriendRequestVO
 import com.im.nativeapp.core.network.FriendVO
+import com.im.nativeapp.core.network.PageResult
 import com.im.nativeapp.core.network.unwrap
 import com.im.nativeapp.core.network.unwrapUnit
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,10 +40,12 @@ class FriendRepository @Inject constructor(
     }
 
     suspend fun fetchRequests() {
-        val r: List<FriendRequestVO> = apiClient.service(FriendApi::class.java).received().unwrap(apiClient.json)
-        val s: List<FriendRequestVO> = apiClient.service(FriendApi::class.java).sent().unwrap(apiClient.json)
-        _received.value = r
-        _sent.value = s
+        // 后端 received/sent 返回的是 PageResult（records/total/...），列表在 records 字段；
+        // 此前直接按 List 解码会抛 SerializationException 并被上层 runCatching 吞掉，导致永远空白。
+        val rPage: PageResult<FriendRequestVO> = apiClient.service(FriendApi::class.java).received().unwrap(apiClient.json)
+        val sPage: PageResult<FriendRequestVO> = apiClient.service(FriendApi::class.java).sent().unwrap(apiClient.json)
+        _received.value = rPage.records
+        _sent.value = sPage.records
         refreshPendingCount()
     }
 

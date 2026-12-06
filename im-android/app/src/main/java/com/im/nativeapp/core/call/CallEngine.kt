@@ -79,7 +79,9 @@ class CallEngine(
     private val onLocalSignal: (action: String, data: JsonObject) -> Unit,
     private val onLocalStream: (MediaStream) -> Unit,
     private val onRemoteStream: (MediaStream) -> Unit,
-    private val onConnectionState: (String) -> Unit
+    private val onConnectionState: (String) -> Unit,
+    private val onCameraFacing: (Boolean) -> Unit = {},
+    private val onCameraSwitchError: () -> Unit = {}
 ) {
     private val appContext = context.applicationContext
     private val callFactory = WebRtcSupport.factory(context)
@@ -95,6 +97,18 @@ class CallEngine(
     private var localVideoTrack: VideoTrack? = null
     private var ownsStream = false
     private var localStreamRef: MediaStream? = null
+
+    /** 采集帧包装器：背景虚化开关只改它持有的 processor，不用重开相机 */
+    private var capturerObserver: SwitchableCapturerObserver? = null
+    private var blurProcessor: BackgroundBlurProcessor? = null
+    private var frontCamera = true
+
+    /** 视频 sender：屏幕共享时用它把摄像头轨换成屏幕轨（不重新协商） */
+    private var videoSender: org.webrtc.RtpSender? = null
+    private var screenCapturer: org.webrtc.ScreenCapturerAndroid? = null
+    private var screenHelper: SurfaceTextureHelper? = null
+    private var screenSource: VideoSource? = null
+    private var screenTrack: VideoTrack? = null
 
     /** 远端 candidate 早于 remoteDescription 到达时暂存，setRemote 后冲刷（对齐 pendingCandidates） */
     private val pendingCandidates = mutableListOf<IceCandidate>()
@@ -199,12 +213,16 @@ class CallEngine(
             val name = enumerator.deviceNames.firstOrNull { enumerator.isFrontFacing(it) }
                 ?: enumerator.deviceNames.firstOrNull()
                 ?: throw IllegalStateException("没有可用摄像头")
+            frontCamera = enumerator.isFrontFacing(name)
             val capturer0 = enumerator.createCapturer(name, null)
                 ?: throw IllegalStateException("摄像头打开失败")
             capturer = capturer0
             videoSource = callFactory.createVideoSource(false)
             surfaceHelper = SurfaceTextureHelper.create("CaptureThread", egl)
-            capturer0.initialize(surfaceHelper, appContext, videoSource!!.capturerObserver)
+            // 采集帧先经过包装器（可挂背景虚化），再交给 VideoSource 的原生 observer
+            val wrapper = SwitchableCapturerObserver(videoSource!!.capturerObserver)
+            capturerObserver = wrapper
+            capturer0.initialize(surfaceHelper, appContext, wrapper)
             capturer0.startCapture(1280, 720, 30)
             localVideoTrack = callFactory.createVideoTrack("video0", videoSource)
             stream.addTrack(localVideoTrack)
@@ -215,7 +233,7 @@ class CallEngine(
         onLocalStream(stream)
         val conn = ensurePc()
         // Unified Plan 的 addTrack 签名是 (track, streamIds: List<String>)
-        stream.videoTracks.forEach { conn.addTrack(it, listOf("local")) }
+        stream.videoTracks.forEach { videoSender = conn.addTrack(it, listOf("local")) }
         stream.audioTracks.forEach { conn.addTrack(it, listOf("local")) }
     }
 
@@ -287,10 +305,75 @@ class CallEngine(
         localVideoTrack?.setEnabled(enabled)
     }
 
+    /** 前后摄像头切换：回调里把当前朝向抛给上层，用于决定预览镜像 */
+    fun switchCamera() {
+        val c = capturer ?: return
+        c.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
+            override fun onCameraSwitchDone(isFrontFacing: Boolean) {
+                frontCamera = isFrontFacing
+                onCameraFacing(isFrontFacing)
+            }
+
+            override fun onCameraSwitchError(errorDescription: String?) {
+                AppLog.w("CALL", "摄像头切换失败：$errorDescription")
+                onCameraSwitchError()
+            }
+        })
+    }
+
+    /** 开始屏幕共享：把视频 sender 的轨道换成屏幕采集轨（不触发重新协商） */
+    fun startScreenShare(capturer: org.webrtc.ScreenCapturerAndroid, width: Int, height: Int) {
+        if (closed || screenTrack != null) return
+        val source = callFactory.createVideoSource(true)
+        val helper = SurfaceTextureHelper.create("ScreenCapture", egl)
+        capturer.initialize(helper, appContext, source.capturerObserver)
+        val track = callFactory.createVideoTrack("screen0", source)
+        capturer.startCapture(width, height, 20)
+        // takeOwnership=false：Track 生命周期由本类管理，避免停止时 sender 与这里重复释放
+        videoSender?.setTrack(track, false)
+        screenCapturer = capturer
+        screenHelper = helper
+        screenSource = source
+        screenTrack = track
+        AppLog.i("CALL", "屏幕共享开始 ${width}x$height")
+    }
+
+    /** 停止屏幕共享：sender 换回摄像头轨并释放屏幕采集资源 */
+    fun stopScreenShare() {
+        if (screenTrack == null) return
+        videoSender?.setTrack(localVideoTrack, false)
+        runCatching { screenCapturer?.stopCapture() }
+        runCatching { screenTrack?.dispose() }
+        runCatching { screenSource?.dispose() }
+        runCatching { screenHelper?.dispose() }
+        screenCapturer = null
+        screenTrack = null
+        screenSource = null
+        screenHelper = null
+        AppLog.i("CALL", "屏幕共享已停止")
+    }
+
+    /** 背景虚化开关：首次开启才创建分割器（ML Kit 模型加载有成本） */
+    fun setBackgroundBlur(enabled: Boolean) {
+        if (mediaType != "video") return
+        val wrapper = capturerObserver ?: return
+        if (enabled) {
+            val processor = blurProcessor ?: BackgroundBlurProcessor(appContext).also { blurProcessor = it }
+            wrapper.processor = processor
+        } else {
+            wrapper.processor = null
+        }
+    }
+
     /** 释放媒体资源：停采集轨、释放 source、关闭 pc（对齐 close） */
     fun close() {
         if (closed) return
+        stopScreenShare()
         closed = true
+        capturerObserver?.processor = null
+        capturerObserver = null
+        blurProcessor?.close()
+        blurProcessor = null
         runCatching { capturer?.stopCapture() }
         runCatching { capturer?.dispose() }
         capturer = null
@@ -303,6 +386,39 @@ class CallEngine(
         localStreamRef = null
         runCatching { pc?.close() }
         pc = null
+    }
+}
+
+/**
+ * 采集帧转发器：processor 为空时零开销直接透传；
+ * 非空时在采集线程同步改写，改写后的帧交给原生 observer 后立即释放。
+ */
+private class SwitchableCapturerObserver(
+    private val delegate: org.webrtc.CapturerObserver
+) : org.webrtc.CapturerObserver {
+
+    @Volatile var processor: BackgroundBlurProcessor? = null
+
+    override fun onCapturerStarted(success: Boolean) = delegate.onCapturerStarted(success)
+
+    override fun onCapturerStopped() = delegate.onCapturerStopped()
+
+    override fun onFrameCaptured(frame: org.webrtc.VideoFrame) {
+        val p = processor
+        if (p == null) {
+            delegate.onFrameCaptured(frame)
+            return
+        }
+        val out = try {
+            p.process(frame)
+        } catch (t: Throwable) {
+            frame
+        }
+        try {
+            delegate.onFrameCaptured(out)
+        } finally {
+            if (out !== frame) out.release()
+        }
     }
 }
 

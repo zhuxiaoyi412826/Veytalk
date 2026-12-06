@@ -38,7 +38,8 @@ class WsDispatcher @Inject constructor(
     private val groups: GroupRepository,
     private val auth: AuthRepository,
     private val calls: com.im.nativeapp.core.call.CallManager,
-    private val notifier: MessageNotifier
+    private val notifier: MessageNotifier,
+    private val dating: DatingRepository
 ) {
     companion object { private const val TAG = "WsDispatcher" }
 
@@ -205,6 +206,16 @@ class WsDispatcher @Inject constructor(
                 // 对方同意后后端已建好单聊会话，本地列表跟着补上
                 friends.refreshPendingCount()
                 conversations.fetchList()
+            }
+            // 配对成功：后端已建好会话，先补本地会话列表，再抛事件给 UI 弹「去聊天」
+            "match-success" -> {
+                conversations.fetchList()
+                dating.onMatched(
+                    peerUserId = data["userId"]?.jsonPrimitive?.content.orEmpty(),
+                    nickname = data["nickname"]?.jsonPrimitive?.content.orEmpty(),
+                    avatar = data["avatar"]?.jsonPrimitive?.content,
+                    conversationId = data["conversationId"]?.jsonPrimitive?.content
+                )
             }
         }
         if (data["biz"]?.jsonPrimitive?.content == "group") {

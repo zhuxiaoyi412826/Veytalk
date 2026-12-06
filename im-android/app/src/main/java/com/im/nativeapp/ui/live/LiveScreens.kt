@@ -3,6 +3,8 @@ package com.im.nativeapp.ui.live
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,18 +14,27 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material3.AlertDialog
@@ -45,12 +56,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -70,15 +84,17 @@ import com.im.nativeapp.core.network.VideoVO
 import com.im.nativeapp.ui.components.Avatar
 
 /**
- * 直播/视频页（对齐 Web /live）：顶部只保留「直播|视频」板块切换条，不再有「直播」标题栏；
- * 直播列表与视频列表都保留，列表整体上移一屏。
- * 视频板块：网格 + 上传 + 删自己的视频。
+ * 视频页：顶部标签栏 = 「直播」固定入口 + 后端 categories 返回的分类（后台可 CRUD，前端不硬编码）。
+ * 选中「直播」展示直播间列表；选中任一分类展示该分类的视频信息流（B 站风格双列网格）。
+ * 点视频卡片进全屏播放页，退出返回时停在原分类与原滚动位置。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LiveTab(
     onOpenRoom: (String) -> Unit = {},
     onOpenVideoPlayer: (VideoVO) -> Unit = {},
+    uploadRequest: Int = 0,
+    onUploadHandled: () -> Unit = {},
     vm: LiveViewModel = hiltViewModel()
 ) {
     val list by vm.list.collectAsStateWithLifecycle()
@@ -87,34 +103,146 @@ fun LiveTab(
     val videos by vm.videos.collectAsStateWithLifecycle()
     val videoLoading by vm.videoLoading.collectAsStateWithLifecycle()
     val videoTotal by vm.videoTotal.collectAsStateWithLifecycle()
+    val categories by vm.categories.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    var tab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(0) }
-    // 视频列表滚动位置持久化：导航去播放页再返回时回到原小窗位置
-    val videoListState = androidx.compose.foundation.lazy.rememberLazyListState()
+    var selectedIndex by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(0) }
+    // 标签：直播固定在首项，其余来自后台 categories；若后台也建了「直播」则去重，避免出现两个
+    val tabs = remember(categories) { listOf("直播") + categories.filterNot { it == "直播" } }
+    // 网格滚动位置：进播放页再返回时保持原位（Composable 未销毁，state 保留）
+    val gridState = rememberLazyGridState()
     var uploadDialog by remember { mutableStateOf(false) }
+    // 底部「+」直达上传：先系统选片，选完再进发布弹窗
+    var seedDrafts by remember { mutableStateOf<List<VideoDraft>>(emptyList()) }
+    // 顶部搜索：与抖音一致放在最左侧，输入即筛当前分类的视频
+    var searchOpen by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    val searchFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    val shownVideos = remember(videos, query) {
+        if (query.isBlank()) videos
+        else videos.filter {
+            it.title?.contains(query, true) == true || it.uploaderName?.contains(query, true) == true
+        }
+    }
 
-    LaunchedEffect(Unit) { vm.refreshList() }
+    val quickVideoPicker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(maxItems = 9)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            seedDrafts = uris.mapNotNull { videoDraftOf(context, it) }
+            if (seedDrafts.isNotEmpty()) uploadDialog = true
+        }
+    }
+    // 底部导航「+」触发：直接拉起系统视频选择器（抖音式一步到位）
+    LaunchedEffect(uploadRequest) {
+        if (uploadRequest > 0) {
+            onUploadHandled()
+            seedDrafts = emptyList()
+            quickVideoPicker.launch(
+                androidx.activity.result.PickVisualMediaRequest(
+                    androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.VideoOnly
+                )
+            )
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        vm.refreshList()
+        vm.loadCategoriesIfNeeded()
+    }
+    // 切到非直播分类时拉取该分类视频；相同分类已有数据则不重复请求
+    LaunchedEffect(selectedIndex) {
+        if (selectedIndex in 1 until tabs.size) vm.selectCategory(tabs[selectedIndex])
+    }
     LaunchedEffect(toast) {
         toast?.let {
             Toast.makeText(context, it, Toast.LENGTH_SHORT).show()
             vm.consumeToast()
         }
     }
+    // 搜索框展开后自动聚焦
+    LaunchedEffect(searchOpen) {
+        if (searchOpen) runCatching { searchFocus.requestFocus() }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        androidx.compose.material3.TabRow(selectedTabIndex = tab) {
-            androidx.compose.material3.Tab(
-                selected = tab == 0,
-                onClick = { tab = 0 },
-                text = { Text("直播") }
-            )
-            androidx.compose.material3.Tab(
-                selected = tab == 1,
-                onClick = { tab = 1; vm.loadVideosIfNeeded() },
-                text = { Text("视频") }
-            )
+        // 顶部栏：最左侧搜索，其后紧凑标签（抖音式间距）
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (searchOpen) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    singleLine = true,
+                    placeholder = { Text("搜索视频", style = MaterialTheme.typography.labelMedium) },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Default.Search,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    trailingIcon = {
+                        IconButton(onClick = { query = ""; searchOpen = false }) {
+                            Icon(Icons.Default.Close, contentDescription = "关闭搜索", modifier = Modifier.size(16.dp))
+                        }
+                    },
+                    textStyle = MaterialTheme.typography.labelMedium,
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusRequester(searchFocus)
+                )
+            } else {
+                // 搜索框（收起态）：一个紧凑圆角胶囊，点击展开
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                        .clickable {
+                            // 搜索只作用于视频流：在「直播」页点搜索时先切到首个视频分类
+                            if (selectedIndex == 0 && tabs.size > 1) selectedIndex = 1
+                            searchOpen = true
+                        }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Default.Search,
+                        contentDescription = "搜索",
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        "搜索",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    tabs.forEachIndexed { idx, title ->
+                        VideoTabItem(
+                            title = title,
+                            selected = selectedIndex == idx,
+                            onClick = { selectedIndex = idx }
+                        )
+                    }
+                }
+            }
         }
-        if (tab == 0) {
+
+        if (selectedIndex == 0) {
             if (loading && list.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator()
@@ -139,7 +267,7 @@ fun LiveTab(
             }
         } else {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
@@ -148,26 +276,29 @@ fun LiveTab(
                     color = MaterialTheme.colorScheme.secondary,
                     modifier = Modifier.weight(1f)
                 )
-                Button(onClick = { uploadDialog = true }) { Text("上传视频") }
             }
-        // 视频列表：卡片即入口，点击进全屏播放页（横版横屏/竖版竖屏沉浸播放）
-                if (videoLoading && videos.isEmpty()) {
+                if (videoLoading && shownVideos.isEmpty()) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator()
                     }
-                } else if (videos.isEmpty()) {
+                } else if (shownVideos.isEmpty()) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("还没有视频，点右上角上传", color = MaterialTheme.colorScheme.secondary)
+                        Text(
+                            if (query.isNotBlank()) "没有找到相关视频" else "该分类下还没有视频",
+                            color = MaterialTheme.colorScheme.secondary
+                        )
                     }
                 } else {
-                    LazyColumn(
-                        state = videoListState,
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(2),
+                        state = gridState,
                         modifier = Modifier.fillMaxSize(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp)
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                     ) {
-                        items(videos, key = { it.id ?: it.hashCode().toString() }) { video ->
-                            VideoCard(
+                        items(shownVideos, key = { it.id ?: it.hashCode().toString() }) { video ->
+                            VideoGridCard(
                                 video = video,
                                 coverUrl = vm.mediaUrl(video.coverUrl),
                                 onClick = { vm.reportPlay(video); onOpenVideoPlayer(video) },
@@ -181,12 +312,168 @@ fun LiveTab(
 
     if (uploadDialog) {
         VideoUploadDialog(
-            onDismiss = { uploadDialog = false },
-            onConfirm = { vUri, cUri, title, dur, w, h ->
-                vm.uploadVideo(vUri, cUri, title, dur, w, h) { ok -> if (ok) uploadDialog = false }
+            initialDrafts = seedDrafts,
+            onDismiss = {
+                uploadDialog = false
+                seedDrafts = emptyList()
+            },
+            onPublish = { drafts, onAllDone ->
+                // 批量顺序发布，全部完成后关闭对话框（对话框内已显示「发布中…」）
+                vm.uploadVideos(
+                    drafts,
+                    onProgress = { _, _ -> },
+                    onAllDone = { _, _ -> onAllDone() }
+                )
             }
         )
     }
+}
+
+/** 顶部标签项：文字 + 选中下划线，横向内边距压小（对齐抖音的紧凑间距） */
+@Composable
+private fun VideoTabItem(title: String, selected: Boolean, onClick: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            title,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.secondary,
+            maxLines = 1
+        )
+        Spacer(Modifier.height(2.dp))
+        Box(
+            Modifier
+                .width(16.dp)
+                .height(2.dp)
+                .clip(RoundedCornerShape(1.dp))
+                .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
+        )
+    }
+}
+
+/** 从相册选中的 uri 构造发布草稿：标题默认取文件名（去扩展名） */
+private fun videoDraftOf(context: android.content.Context, uri: android.net.Uri): VideoDraft? {
+    val name = runCatching {
+        context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+            val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0 && c.moveToFirst()) c.getString(idx) else null
+        }
+    }.getOrNull()
+    val title = (name ?: "video").replace(Regex("\\.[^.]+$"), "").take(60)
+    return VideoDraft(uri, title, null)
+}
+
+/** B 站风格双列视频卡片：封面（播放数/时长角标） + 标题两行 + UP 主 */
+@Composable
+private fun VideoGridCard(
+    video: VideoVO,
+    coverUrl: String,
+    onClick: () -> Unit,
+    onDelete: (() -> Unit)? = null
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(4f / 3f)
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color(0xFF1B1B1F))
+        ) {
+            if (coverUrl.isNotEmpty()) {
+                AsyncImage(
+                    model = coverUrl,
+                    contentDescription = video.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Icon(
+                    Icons.Default.Videocam,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.4f),
+                    modifier = Modifier.align(Alignment.Center).size(30.dp)
+                )
+            }
+            // 播放数（左下角）
+            Text(
+                formatPlayCount(video.playCount ?: 0),
+                color = Color.White,
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(6.dp)
+                    .background(Color.Black.copy(alpha = 0.5f), RoundedCornerShape(4.dp))
+                    .padding(horizontal = 4.dp)
+            )
+            // 时长（右下角）
+            video.duration?.let { dur ->
+                val m = dur / 60
+                val s = dur % 60
+                Text(
+                    "%d:%02d".format(m, s),
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(6.dp)
+                        .background(Color.Black.copy(alpha = 0.5f), RoundedCornerShape(4.dp))
+                        .padding(horizontal = 4.dp)
+                )
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            video.title ?: "未命名视频",
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(Modifier.height(3.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Avatar(
+                url = video.uploaderAvatar,
+                name = video.uploaderName ?: "?",
+                size = 16.dp
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                video.uploaderName ?: "",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.secondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+            if (onDelete != null) {
+                Text(
+                    "删除",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable(onClick = onDelete)
+                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                )
+            }
+        }
+    }
+}
+
+/** 播放数展示：≥10000 显示 x.x 万，否则原值 */
+private fun formatPlayCount(count: Int): String = when {
+    count >= 10000 -> "%.1f万".format(count / 10000.0)
+    else -> count.toString()
 }
 
 @Composable
@@ -279,63 +566,99 @@ private fun VideoCard(
 @Composable
 private fun VideoUploadDialog(
     onDismiss: () -> Unit,
-    onConfirm: (android.net.Uri, android.net.Uri?, String, Int?, Int?, Int?) -> Unit
+    onPublish: (List<VideoDraft>, onAllDone: () -> Unit) -> Unit,
+    initialDrafts: List<VideoDraft> = emptyList()
 ) {
     val context = LocalContext.current
-    var videoUri by remember { mutableStateOf<android.net.Uri?>(null) }
-    var coverUri by remember { mutableStateOf<android.net.Uri?>(null) }
-    var title by remember { mutableStateOf("") }
+    val drafts = remember {
+        mutableStateListOf<VideoDraft>().apply { addAll(initialDrafts.take(9)) }
+    }
+    var pendingCoverIndex by remember { mutableStateOf<Int?>(null) }
     var uploading by remember { mutableStateOf(false) }
 
+    // 视频多选：一次最多 9 个，仅视频（Photo Picker）
     val videoPicker = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.GetContent()
-    ) { uri ->
-        if (uri != null) {
-            videoUri = uri
-            if (title.isBlank()) {
-                // 默认标题取文件名去扩展名（对齐 Web 端 onVideoPicked 的行为）
-                val name = runCatching {
-                    context.contentResolver.query(uri, null, null, null, null)?.use { c ->
-                        val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
-                        if (idx >= 0 && c.moveToFirst()) c.getString(idx) else null
-                    }
-                }.getOrNull()
-                title = (name ?: "video").replace(Regex("\\.[^.]+$"), "").take(60)
-            }
+        androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(maxItems = 9)
+    ) { uris ->
+        uris.forEach { uri ->
+            if (drafts.size >= 9) return@forEach
+            if (drafts.any { it.uri == uri }) return@forEach
+            videoDraftOf(context, uri)?.let { drafts.add(it) }
         }
     }
     val coverPicker = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.GetContent()
-    ) { uri -> if (uri != null) coverUri = uri }
+    ) { uri ->
+        val idx = pendingCoverIndex
+        if (uri != null && idx != null && idx in drafts.indices) {
+            drafts[idx] = drafts[idx].copy(coverUri = uri)
+        }
+        pendingCoverIndex = null
+    }
 
     AlertDialog(
         onDismissRequest = { if (!uploading) onDismiss() },
-        title = { Text("上传视频") },
+        title = { Text("上传视频（最多 9 个）") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(onClick = { videoPicker.launch("video/*") }, modifier = Modifier.fillMaxWidth()) {
-                    Text(if (videoUri != null) "已选视频 ✓" else "选择视频文件 *")
-                }
-                OutlinedButton(onClick = { coverPicker.launch("image/*") }, modifier = Modifier.fillMaxWidth()) {
-                    Text(if (coverUri != null) "已选封面 ✓" else "选择封面（可选，默认自动抽帧）")
-                }
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { if (it.length <= 60) title = it },
-                    label = { Text("视频标题") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "已选 ${drafts.size}/9",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.secondary
                 )
+                OutlinedButton(
+                    onClick = {
+                        videoPicker.launch(
+                            androidx.activity.result.PickVisualMediaRequest(
+                                androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.VideoOnly
+                            )
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = drafts.size < 9
+                ) { Text("添加视频") }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    drafts.forEachIndexed { index, draft ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = draft.title,
+                                onValueChange = { t ->
+                                    if (t.length <= 60 && index in drafts.indices) {
+                                        drafts[index] = drafts[index].copy(title = t)
+                                    }
+                                },
+                                label = { Text("标题 ${index + 1}") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedButton(onClick = { pendingCoverIndex = index; coverPicker.launch("image/*") }) {
+                                Text(if (draft.coverUri != null) "封面✓" else "封面")
+                            }
+                            TextButton(onClick = { if (index in drafts.indices) drafts.removeAt(index) }) {
+                                Text("移除")
+                            }
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
             TextButton(
-                enabled = videoUri != null && title.isNotBlank() && !uploading,
+                enabled = drafts.isNotEmpty() && !uploading,
                 onClick = {
                     uploading = true
-                    onConfirm(videoUri!!, coverUri, title, null, null, null)
+                    onPublish(drafts.toList()) { uploading = false; onDismiss() }
                 }
-            ) { Text(if (uploading) "上传中…" else "发布") }
+            ) { Text(if (uploading) "发布中…" else "发布 ${drafts.size} 个") }
         },
         dismissButton = {
             TextButton(onClick = { if (!uploading) onDismiss() }) { Text("取消") }

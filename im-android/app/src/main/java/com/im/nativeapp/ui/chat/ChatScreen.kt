@@ -7,6 +7,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.text.KeyboardActions
@@ -68,7 +69,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isShiftPressed
@@ -110,6 +113,7 @@ private fun uiFontFamily(): FontFamily = when (com.im.nativeapp.core.config.UiPr
 fun ChatScreen(
     onBack: () -> Unit,
     onOpenGroupManage: (String) -> Unit = {},
+    onOpenVideo: (url: String, title: String, w: Int, h: Int) -> Unit = { _, _, _, _ -> },
     vm: ChatViewModel = hiltViewModel()
 ) {
     val context = LocalContext.current
@@ -253,7 +257,8 @@ fun ChatScreen(
                             onRetry = { vm.resend(msg) },
                             onRecall = { vm.recall(msg) },
                             onDelete = { vm.deleteMessage(msg) },
-                            onDiscard = { vm.discard(msg) }
+                            onDiscard = { vm.discard(msg) },
+                            onOpenVideo = onOpenVideo
                         )
                     }
                     if (hasMore) {
@@ -316,13 +321,16 @@ private fun MessageRow(
     onRetry: () -> Unit,
     onRecall: () -> Unit,
     onDelete: () -> Unit,
-    onDiscard: () -> Unit
+    onDiscard: () -> Unit,
+    onOpenVideo: (url: String, title: String, w: Int, h: Int) -> Unit = { _, _, _, _ -> }
 ) {
     val context = LocalContext.current
     var menuOpen by remember { mutableStateOf(false) }
     var previewImage by remember { mutableStateOf<String?>(null) }
     var showOcrText by remember { mutableStateOf(false) }
+    var forwardDialog by remember { mutableStateOf(false) }
     val playingId by vm.voicePlayingId.collectAsStateWithLifecycle()
+    val transcripts by vm.transcripts.collectAsStateWithLifecycle()
 
     // 已撤回与系统通知：居中灰字
     if (msg.recalled == true || msg.msgType == 5) {
@@ -409,25 +417,65 @@ private fun MessageRow(
                         vm = vm,
                         contentColor = contentColor,
                         isPlaying = playingId == (msg.messageId ?: msg.clientMsgId),
-                        onPreviewImage = { previewImage = it }
+                        onPreviewImage = { previewImage = it },
+                        onOpenVideo = onOpenVideo,
+                        onLongPress = { menuOpen = true },
+                        transcript = msg.messageId?.let { transcripts[it] }
                     )
                 }
 
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                    // 回复：已落库且未撤回的普通消息可引用（对齐 ChatWindow 的 reply 菜单）
-                    if (msg.messageId != null && msg.recalled != true) {
+                    // 已落库且未撤回的普通消息才可回复/转发
+                    val live = msg.messageId != null && msg.recalled != true
+                    if (live) {
                         DropdownMenuItem(text = { Text("回复") }, onClick = { menuOpen = false; onReply() })
+                        DropdownMenuItem(text = { Text("转发") }, onClick = { menuOpen = false; forwardDialog = true })
+                    }
+                    // 复制：文本复制文字，图片复制图片本体到剪贴板
+                    if (live && (msg.msgType == 1 || msg.msgType == 2)) {
+                        DropdownMenuItem(
+                            text = { Text("复制") },
+                            onClick = {
+                                menuOpen = false
+                                if (msg.msgType == 2) vm.copyImage(msg) else vm.copyText(msg)
+                            }
+                        )
                     }
                     // 图内文字：发送端 OCR 的识别结果（已过敏感词），有才给入口（对齐 Web 端 ocr-text 菜单）
                     if (msg.msgType == 2 && !msg.extra?.ocrText.isNullOrBlank()) {
                         DropdownMenuItem(text = { Text("图内文字") }, onClick = { menuOpen = false; showOcrText = true })
                     }
+                    // 语音转文字（后端 ASR，本端展示不落库）
+                    if (msg.msgType == 4 && live) {
+                        DropdownMenuItem(
+                            text = { Text(if (msg.messageId?.let { transcripts[it] } != null) "重新转文字" else "转文字") },
+                            onClick = { menuOpen = false; vm.transcribeVoice(msg) }
+                        )
+                    }
                     if (msg.status == 5) {
                         DropdownMenuItem(text = { Text("重新发送") }, onClick = { menuOpen = false; onRetry() })
                         DropdownMenuItem(text = { Text("删除草稿") }, onClick = { menuOpen = false; onDiscard() })
                     }
-                    if (self && msg.messageId != null) {
+                    // 撤回：本人 + 2 分钟内（与后端 recallLimitSeconds 默认 120 秒一致）
+                    if (self && live && vm.withinRecallWindow(msg)) {
                         DropdownMenuItem(text = { Text("撤回") }, onClick = { menuOpen = false; onRecall() })
+                    }
+                    // 收藏：只有图片与文本开放
+                    if (live && (msg.msgType == 1 || msg.msgType == 2)) {
+                        DropdownMenuItem(
+                            text = { Text(if (msg.favorite == true) "取消收藏" else "收藏") },
+                            onClick = { menuOpen = false; vm.toggleFavorite(msg) }
+                        )
+                    }
+                    // 下载：图片存相册，视频/文件走下载管理器
+                    if (live && (msg.msgType == 2 || msg.msgType == 3)) {
+                        DropdownMenuItem(
+                            text = { Text("下载") },
+                            onClick = {
+                                menuOpen = false
+                                if (msg.msgType == 2) vm.saveImage(msg) else vm.downloadFile(msg)
+                            }
+                        )
                     }
                     if (msg.messageId != null) {
                         DropdownMenuItem(
@@ -487,6 +535,43 @@ private fun MessageRow(
         }
     }
 
+    // 转发：选一个目标会话（附件复用原文件，不重新上传）
+    if (forwardDialog) {
+        val conversations by vm.conversationList.collectAsStateWithLifecycle()
+        AlertDialog(
+            onDismissRequest = { forwardDialog = false },
+            title = { Text("转发到") },
+            text = {
+                LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
+                    items(conversations, key = { it.conversationId ?: it.hashCode().toString() }) { c ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    forwardDialog = false
+                                    c.conversationId?.let { vm.forward(msg, it) }
+                                }
+                                .padding(horizontal = 4.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Avatar(url = vm.resolveUrl(c.avatar), name = c.name.ifEmpty { "会话" }, size = 32.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                c.name.ifEmpty { "会话" },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { forwardDialog = false }) { Text("取消") }
+            }
+        )
+    }
+
     // 图内文字弹窗（由发送端自动识别，仅供参考）
     if (showOcrText) {
         Dialog(onDismissRequest = { showOcrText = false }) {
@@ -531,7 +616,10 @@ private fun BubbleContent(
     vm: ChatViewModel,
     contentColor: Color,
     isPlaying: Boolean,
-    onPreviewImage: (String) -> Unit
+    onPreviewImage: (String) -> Unit,
+    onOpenVideo: (url: String, title: String, w: Int, h: Int) -> Unit = { _, _, _, _ -> },
+    onLongPress: () -> Unit = {},
+    transcript: String? = null
 ) {
     Column {
         // 引用块：只认 message.quote（占位阶段本地拼、回包服务端权威覆盖，对齐 ChatWindow）
@@ -561,7 +649,6 @@ private fun BubbleContent(
             val h = msg.extra?.height ?: 3
             val maxWidth = 220.dp
             val height = maxWidth * h.toFloat() / w.toFloat()
-            var saveDialog by remember { mutableStateOf(false) }
             AsyncImage(
                 model = url,
                 contentDescription = "图片",
@@ -573,30 +660,83 @@ private fun BubbleContent(
                             // 「图片点击放大预览」关闭后不响应
                             if (com.im.nativeapp.core.config.UiPrefs.imageZoom) url?.let(onPreviewImage)
                         },
-                        onLongClick = {
-                            if (com.im.nativeapp.core.config.UiPrefs.allowSaveImage) saveDialog = true
-                        }
+                        onLongClick = onLongPress
                     ),
                 contentScale = ContentScale.Crop
             )
-            if (saveDialog) {
-                AlertDialog(
-                    onDismissRequest = { saveDialog = false },
-                    title = { Text("保存图片") },
-                    text = { Text("将这张图片保存到手机相册？") },
-                    confirmButton = {
-                        TextButton(onClick = {
-                            saveDialog = false
-                            vm.saveImage(msg)
-                        }) { Text("保存") }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = { saveDialog = false }) { Text("取消") }
-                    }
-                )
-            }
         }
         3 -> {
+            val isVideoMsg = msg.extra?.contentType?.startsWith("video/") == true
+            if (isVideoMsg) {
+                // 微信式视频气泡：抽首帧当封面，竖版/横版取不同尺寸，右下角时长角标
+                val videoUrl = vm.resolveUrl(msg.extra?.fileUrl)
+                val vDuration = msg.extra?.duration ?: 0
+                var poster by remember(videoUrl) { mutableStateOf<com.im.nativeapp.core.media.VideoPoster?>(null) }
+                LaunchedEffect(videoUrl) {
+                    if (videoUrl != null) poster = vm.loadPoster(videoUrl)
+                }
+                // 先用消息记录的真实宽高占位（服务端会保留 width/height），
+                // 首帧封面只负责画面内容、不参与定尺寸，避免「先小框后变大框」的比例跳动
+                val metaW = msg.extra?.width ?: 0
+                val metaH = msg.extra?.height ?: 0
+                val hasMeta = metaW > 0 && metaH > 0
+                val pw = if (hasMeta) metaW else poster?.width ?: 0
+                val ph = if (hasMeta) metaH else poster?.height ?: 0
+                val portrait = pw > 0 && ph > pw
+                val ratio = if (pw > 0 && ph > 0) ph.toFloat() / pw else 9f / 16f
+                val boxW = if (portrait) 150.dp else 220.dp
+                val boxH = (boxW * ratio).coerceIn(
+                    if (portrait) 180.dp else 90.dp,
+                    if (portrait) 300.dp else 220.dp
+                )
+                Box(
+                    modifier = Modifier
+                        .padding(4.dp)
+                        .size(boxW, boxH)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xFF2A2A2E))
+                        .combinedClickable(
+                            onClick = {
+                                videoUrl?.let {
+                                    onOpenVideo(it, msg.extra?.fileName ?: "视频", pw.takeIf { v -> v > 0 } ?: 16, ph.takeIf { v -> v > 0 } ?: 9)
+                                }
+                            },
+                            onLongClick = onLongPress
+                        )
+                ) {
+                    poster?.let {
+                        Image(
+                            bitmap = it.bitmap.asImageBitmap(),
+                            contentDescription = "视频封面",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    // 中央播放按钮
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(42.dp)
+                            .background(Color.Black.copy(alpha = 0.35f), RoundedCornerShape(50)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = "播放", tint = Color.White, modifier = Modifier.size(28.dp))
+                    }
+                    // 右下角时长
+                    if (vDuration > 0) {
+                        Text(
+                            "%d:%02d".format(vDuration / 60, vDuration % 60),
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(6.dp)
+                                .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(3.dp))
+                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                        )
+                    }
+                }
+            } else {
             // 文件卡片：点击换票据直链交给系统下载管理器（M2 下载管理）
             // 高风险格式：常驻警示标签 + 下载前再确认（对齐 MessageBubble 需求 2）
             val risk = RiskFile.categoryOf(msg.extra?.fileName)
@@ -652,18 +792,20 @@ private fun BubbleContent(
                     }
                 )
             }
+            }
         }
         4 -> {
-            // 语音条：宽度随时长，点击播放
+            // 语音条：宽度随时长，点击播放（再点停止），长按出菜单（转文字等）
             val duration = msg.extra?.duration ?: 0
+            var transcriptOpen by remember(msg.messageId) { mutableStateOf(true) }
             Row(
                 modifier = Modifier
                     .padding(horizontal = 12.dp, vertical = 8.dp)
                     .width((60 + duration * 4).coerceAtMost(200).dp)
-                    .clickable {
-                        val url = vm.resolveUrl(msg.extra?.fileUrl)
-                        if (url != null) vm.playVoice(msg.messageId ?: msg.clientMsgId ?: "", url)
-                    },
+                    .combinedClickable(
+                        onClick = { vm.playVoice(msg) },
+                        onLongClick = onLongPress
+                    ),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
@@ -674,6 +816,25 @@ private fun BubbleContent(
                 )
                 Spacer(Modifier.width(6.dp))
                 Text("$duration″", style = MaterialTheme.typography.bodyMedium, color = contentColor)
+            }
+            if (!transcript.isNullOrBlank()) {
+                Column(modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp)) {
+                    if (transcriptOpen) {
+                        Text(
+                            transcript,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = contentColor
+                        )
+                    }
+                    Text(
+                        if (transcriptOpen) "收起文字" else "展开文字",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = contentColor.copy(alpha = 0.7f),
+                        modifier = Modifier
+                            .clickable { transcriptOpen = !transcriptOpen }
+                            .padding(top = 4.dp)
+                    )
+                }
             }
         }
         else -> {
@@ -772,8 +933,11 @@ private fun ChatInputBar(vm: ChatViewModel, enterToSend: Boolean = false) {
     val members by vm.members.collectAsStateWithLifecycle()
     val isGroup = vm.conversation.collectAsStateWithLifecycle().value?.type == 2
 
-    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) vm.sendImage(uri)
+    // 相册：一次最多选 9 个，图片+视频混合（微信风格）；图片走消息 type=2，视频走 type=3 文件通道
+    val mediaPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(maxItems = 9)
+    ) { uris ->
+        if (uris.isNotEmpty()) vm.sendMedia(uris.toList())
     }
     // 高风险文件发送前确认（对齐 ChatWindow stageFile 的风险格式确认）
     var pendingRiskFile by remember { mutableStateOf<Pair<Uri, String>?>(null) }
@@ -959,7 +1123,7 @@ private fun ChatInputBar(vm: ChatViewModel, enterToSend: Boolean = false) {
             ) {
                 PanelEntry(icon = { Icon(Icons.Default.Image, contentDescription = null) }, label = "相册") {
                     panelOpen = false
-                    imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    mediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
                 }
                 PanelEntry(icon = { Icon(Icons.Default.AttachFile, contentDescription = null) }, label = "文件") {
                     panelOpen = false

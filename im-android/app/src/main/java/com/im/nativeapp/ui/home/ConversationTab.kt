@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material3.Badge
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -59,6 +60,7 @@ fun ConversationTab(
     onOpenScan: () -> Unit = {},
     onOpenAddFriend: () -> Unit = {},
     onOpenCreateGroup: () -> Unit = {},
+    onOpenDating: () -> Unit = {},
     vm: ConversationViewModel = hiltViewModel()
 ) {
     val list by vm.list.collectAsStateWithLifecycle()
@@ -78,8 +80,10 @@ fun ConversationTab(
                 .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // 左侧留出与右侧图标等宽的空位，让标题真正居中
-            Spacer(Modifier.width(44.dp))
+            // 左侧交友入口（与右侧加号等宽，标题仍居中）：交友/滑动匹配是第一入口
+            IconButton(onClick = onOpenDating) {
+                Icon(Icons.Default.FavoriteBorder, contentDescription = "交友")
+            }
             Text(
                 "消息",
                 style = MaterialTheme.typography.titleMedium,

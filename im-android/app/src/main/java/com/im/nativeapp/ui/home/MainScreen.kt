@@ -1,12 +1,19 @@
 package com.im.nativeapp.ui.home
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Forum
-import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
@@ -21,7 +28,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.im.nativeapp.ui.friend.FriendTab
@@ -45,10 +56,23 @@ fun MainScreen(
     onOpenAi: () -> Unit = {},
     onOpenProfile: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
+    onOpenFavorites: () -> Unit = {},
+    onOpenDating: () -> Unit = {},
+    // 交友作为底部一级 Tab 后的页内跳转
+    onOpenDatingPeer: (String) -> Unit = {},
+    onOpenDatingChat: (String) -> Unit = {},
+    onOpenDatingPreferences: () -> Unit = {},
+    onOpenDatingMoments: () -> Unit = {},
+    onOpenDatingProfile: () -> Unit = {},
+    onOpenRemote: () -> Unit = {},
+    onOpenRemoteAgent: () -> Unit = {},
+    onOpenGoLive: () -> Unit = {},
     onLogout: () -> Unit,
     vm: MainViewModel = hiltViewModel()
 ) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    // 底部「+」上传请求：自增一次代表一次点击，视频页消费后立刻归零
+    var uploadRequest by rememberSaveable { mutableIntStateOf(0) }
     val totalUnread by vm.totalUnread.collectAsStateWithLifecycle()
     val pendingCount by vm.pendingCount.collectAsStateWithLifecycle()
 
@@ -91,17 +115,43 @@ fun MainScreen(
                 )
                 NavigationBarItem(
                     selected = tab == 2,
-                    onClick = { tab = 2 },
+                    // 视频页时这一格变成「+」发布入口；其它页保持「视频」用于切回视频页
+                    onClick = {
+                        if (tab == 2) uploadRequest++ else tab = 2
+                    },
                     colors = navItemColors,
-                    icon = { Icon(Icons.Default.PlayCircle, contentDescription = "视频") },
-                    label = { Text("视频") }
+                    icon = {
+                        if (tab == 2) {
+                            // 抖音式加号：圆角矩形块内一个白 +
+                            Box(
+                                modifier = Modifier
+                                    .width(44.dp)
+                                    .height(28.dp)
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(MaterialTheme.colorScheme.primary),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Default.Add,
+                                    contentDescription = "上传视频",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        } else {
+                            Icon(Icons.Default.PlayCircle, contentDescription = "视频")
+                        }
+                    },
+                    label = if (tab == 2) null else {
+                        { Text("视频") }
+                    }
                 )
                 NavigationBarItem(
                     selected = tab == 3,
                     onClick = { tab = 3 },
                     colors = navItemColors,
-                    icon = { Icon(Icons.Default.SmartToy, contentDescription = "AI") },
-                    label = { Text("AI") }
+                    icon = { Icon(Icons.Default.Favorite, contentDescription = "交友") },
+                    label = { Text("交友") }
                 )
                 NavigationBarItem(
                     selected = tab == 4,
@@ -119,7 +169,8 @@ fun MainScreen(
                     onOpenChat = onOpenChat,
                     onOpenScan = onOpenScan,
                     onOpenAddFriend = onOpenAddFriend,
-                    onOpenCreateGroup = onOpenCreateGroup
+                    onOpenCreateGroup = onOpenCreateGroup,
+                    onOpenDating = onOpenDating
                 )
                 1 -> FriendTab(
                     onOpenChat = onOpenChat,
@@ -127,10 +178,31 @@ fun MainScreen(
                     onOpenAddFriend = onOpenAddFriend,
                     onOpenCreateGroup = onOpenCreateGroup
                 )
-                2 -> LiveTab(onOpenRoom = onOpenLiveRoom, onOpenVideoPlayer = onOpenVideoPlayer)
-                // AI 与「视频」并列成一个 Tab（对应用户要求：AI 放在视频和我的之间并改名 AI）
-                3 -> com.im.nativeapp.ui.ai.AiScreen(onBack = {})
-                4 -> ProfileTab(onOpenSettings = onOpenSettings, onOpenProfile = onOpenProfile)
+                2 -> LiveTab(
+                    onOpenRoom = onOpenLiveRoom,
+                    onOpenVideoPlayer = onOpenVideoPlayer,
+                    uploadRequest = uploadRequest,
+                    onUploadHandled = { uploadRequest = 0 }
+                )
+                // 交友作为一级 Tab：不显示返回箭头，其余跳转走独立路由
+                3 -> com.im.nativeapp.ui.dating.DatingHomeScreen(
+                    onBack = {},
+                    onOpenPeer = onOpenDatingPeer,
+                    onOpenChat = onOpenDatingChat,
+                    onOpenPreferences = onOpenDatingPreferences,
+                    onOpenMoments = onOpenDatingMoments,
+                    onOpenMyProfile = onOpenDatingProfile,
+                    showBack = false
+                )
+                4 -> ProfileTab(
+                    onOpenSettings = onOpenSettings,
+                    onOpenProfile = onOpenProfile,
+                    onOpenFavorites = onOpenFavorites,
+                    onOpenAi = onOpenAi,
+                    onOpenRemote = onOpenRemote,
+                    onOpenRemoteAgent = onOpenRemoteAgent,
+                    onOpenGoLive = onOpenGoLive
+                )
             }
         }
     }

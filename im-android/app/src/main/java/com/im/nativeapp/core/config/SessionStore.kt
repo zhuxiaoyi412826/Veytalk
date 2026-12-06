@@ -35,8 +35,8 @@ class SessionStore @Inject constructor(
         const val PROD_SERVER = "https://120.78.126.132"
         /** 生产域名：备案接入完成后可切回（已备案域名解析到同一台机器） */
         const val PROD_DOMAIN = "https://im.dsaol.asia"
-        /** 测试环境：局域网直连后端，保留原有的出厂地址 */
-        const val TEST_SERVER = "http://192.168.1.2:8080"
+        /** 测试环境：局域网直连后端（10.84.51.197:8080） */
+        const val TEST_SERVER = "http://10.84.51.197:8080"
         /** 出厂默认后端地址：清空覆盖即恢复到这里 */
         const val DEFAULT_SERVER = PROD_SERVER
 
