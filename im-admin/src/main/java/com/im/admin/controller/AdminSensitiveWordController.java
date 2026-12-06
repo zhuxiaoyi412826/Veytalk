@@ -5,6 +5,7 @@ import cn.dev33.satoken.annotation.SaCheckPermission;
 import com.im.admin.dto.req.SensitiveWordAddRequest;
 import com.im.admin.dto.vo.SensitiveWordImportVO;
 import com.im.admin.dto.vo.SensitiveWordVO;
+import com.im.admin.audit.AdminOperation;
 import com.im.admin.service.SensitiveWordService;
 import com.im.common.api.PageResult;
 import com.im.common.api.Result;
@@ -57,6 +58,7 @@ public class AdminSensitiveWordController {
     @Operation(summary = "新增词条",
             description = "单个词或按顿号/逗号/换行分隔的一批词；返回拆出多少、入库多少、重复多少、非法多少，"
                     + "并带回重建后的生效总数。词条至少 2 个字符且只含汉字与小写字母数字")
+    @AdminOperation(module = "word", action = "新增词条", targetExpr = "#request.word")
     @PostMapping
     public Result<SensitiveWordImportVO> add(@RequestBody @Valid SensitiveWordAddRequest request) {
         return Result.ok(sensitiveWordService.add(request.getWord(), request.getRemark(), SecurityUtil.getUserId()),
@@ -65,6 +67,7 @@ public class AdminSensitiveWordController {
 
     @Operation(summary = "删除词条",
             description = "按 ID 删而不是按词删；删掉的是后台加的那一行，文件词库里的词不受影响（也不在这里显示）")
+    @AdminOperation(module = "word", action = "删除词条", targetExpr = "#id")
     @DeleteMapping("/{id}")
     public Result<Void> delete(@Parameter(description = "词条 ID") @PathVariable("id") Long id) {
         sensitiveWordService.delete(id, SecurityUtil.getUserId());

@@ -33,6 +33,12 @@ public class AdminModerationQueryDTO implements Serializable {
     /** 限定某个上报用户 */
     private Long userId;
 
+    /**
+     * 按用户名（昵称 / 账号，模糊）筛：实现方先经 {@code UserQuerySpi#searchUserIds} 把名字
+     * 反查成用户 ID 集再拼 {@code IN}。与 {@code userId} 可单独用也可共存（共存取交集）。
+     */
+    private String userName;
+
     /** 业务场景精确过滤：avatar / chat_image / video_cover；null 全部 */
     private String scene;
 

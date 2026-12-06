@@ -60,6 +60,13 @@ RUN set -eu; \
     mkdir -p /app/logs /app/upload-tmp /app/files /app/knowledge /app/extra; \
     chown -R "${IM_UID}:${IM_GID}" /app
 
+# 与 Dockerfile（路线 A）同层：服务端视频转码需要镜像内有 ffmpeg / ffprobe（见 im.file.transcode）。
+# 没有它转码会优雅降级为不转、保留原片，但 HEVC 视频退回「有音无画」，故两条路线都必须内置。
+# ★ 续行符 \ 前不加注释，注释写在 RUN 之外。
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+
 # 产物名来自 im-bootstrap/pom.xml 的 <finalName>im-server</finalName>
 COPY --from=build --chown=1000:1000 /src/im-bootstrap/target/im-server.jar /app/im-server.jar
 

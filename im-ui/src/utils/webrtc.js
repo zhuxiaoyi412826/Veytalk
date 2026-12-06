@@ -355,6 +355,29 @@ export function createCallPeer(options = {}) {
     return true
   }
 
+  /**
+   * 把视频 sender 换成调用方指定的轨（null = 摘掉视频），本引擎不采集也不销毁这条轨。
+   *
+   * 多人会议专用：9 路 mesh 共享同一路摄像头轨 / 同一路 screen 轨，所有权在会议 store
+   * （谁采集谁销毁）；floor 变更、开/停屏幕共享时由 store 对全部引擎各调一次 replaceTrack，
+   * 避免每路各自 getDisplayMedia 采出 N-1 份重复流。与 {@link setScreenShare} 的区别就在这个
+   * 所有权：setScreenShare 自己采自己停（1:1 通话一路连接够用），setVideoTrack 只换不停。
+   * @param {MediaStreamTrack|null} track kind 必须是 video；纯语音连接（无视频 sender）时返回 false
+   * @returns {Promise<boolean>} 是否切换成功
+   */
+  async function setVideoTrack(track) {
+    if (track && track.kind !== 'video') {
+      return false
+    }
+    const conn = ensurePc()
+    const videoSender = conn.getSenders().find((s) => s.track && s.track.kind === 'video')
+    if (!videoSender) {
+      return false
+    }
+    await videoSender.replaceTrack(track || null)
+    return true
+  }
+
   /** 释放媒体资源：停本地轨（仅自己采集的那些）、停共享轨、关闭 pc */
   function close() {
     if (closed) {
@@ -470,6 +493,7 @@ export function createCallPeer(options = {}) {
     setMuted,
     setCameraEnabled,
     setScreenShare,
+    setVideoTrack,
     close,
     /** 一行可读 ICE 诊断（浮层用） */
     iceSummary,

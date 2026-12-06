@@ -31,6 +31,7 @@ import com.im.common.spi.ConversationSpi;
 import com.im.common.spi.FileStorageSpi;
 import com.im.common.spi.FriendRelationSpi;
 import com.im.common.spi.GroupSpi;
+import com.im.common.spi.IntimacySpi;
 import com.im.common.spi.PushSpi;
 import com.im.common.spi.SpeechToTextSpi;
 import com.im.common.spi.TranslationSpi;
@@ -63,6 +64,7 @@ import com.im.message.mapper.MessageEssenceMapper;
 import com.im.message.mapper.MessageFavoriteMapper;
 import com.im.message.service.MessageSequenceService;
 import com.im.message.service.MessageService;
+import com.im.message.service.TextModerationService;
 import jakarta.annotation.PostConstruct;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -158,6 +160,7 @@ public class MessageServiceImpl implements MessageService {
     private final MessageEssenceMapper messageEssenceMapper;
     private final MessageFavoriteMapper messageFavoriteMapper;
     private final MessageSequenceService sequenceService;
+    private final TextModerationService textModerationService;
     private final UserQuerySpi userQuerySpi;
     private final ConversationSpi conversationSpi;
     private final RedisUtil redisUtil;
@@ -178,6 +181,8 @@ public class MessageServiceImpl implements MessageService {
     /** 语音转文字 / 翻译：依赖外部厂商，未接入时无 bean，getIfAvailable() 回 null 即降级 */
     private final ObjectProvider<SpeechToTextSpi> speechToTextSpiProvider;
     private final ObjectProvider<TranslationSpi> translationSpiProvider;
+    /** 交友侧的亲密度计数：im-friend 未装配时单聊照发，只是不再累计火花 */
+    private final ObjectProvider<IntimacySpi> intimacySpiProvider;
 
     /** 消息类型到内容处理器的路由表，启动时一次性摊平 */
     private final Map<MsgType, MessageContentHandler> handlerRegistry = new EnumMap<>(MsgType.class);
@@ -262,6 +267,28 @@ public class MessageServiceImpl implements MessageService {
             // 会话摘要与未读数必须和消息同生共死，放在事务内；
             // ConversationSpiImpl 的事务传播是 REQUIRED，会直接加入当前事务
             conversationSpi.onNewMessage(buildEvent(message, conversationType, extra, cmd));
+
+            // 文字审核留痕（chat_send）：仅当本条 TEXT 在 normalize 阶段真被敏感词遮罩过时才记。
+            // 遮罩前原文与命中词只在 cmd 的瞬态字段里带出（不落 im_message），落库拿到 messageId 后
+            // 于提交后 best-effort 写 im_text_moderation_log——与亲密度同一「提交后不回拖消息事务」模式
+            if (type == MsgType.TEXT && cmd.getSensitiveOriginal() != null) {
+                Long hitUserId = cmd.getFromUserId();
+                String contentBefore = cmd.getSensitiveOriginal();
+                String contentAfter = message.getContent();
+                List<String> hitWords = cmd.getSensitiveHitWords();
+                Long msgId = message.getId();
+                Long convId = conversationId;
+                afterCommit(() -> textModerationService.record(hitUserId,
+                        TextModerationService.SCENE_CHAT_SEND, contentBefore, contentAfter, hitWords, convId, msgId));
+            }
+
+            // 亲密度挂在事务提交之后：它写的是一张独立的计数表，既不该参与消息回滚，
+            // 也不能在回滚了的消息上留下「你们今天聊过」的痕迹
+            if (ConvType.SINGLE.getCode() == conversationType && countsAsIntimacy(type)) {
+                Long peerId = conversationSpi.getTargetId(conversationId, cmd.getFromUserId());
+                Long fromUserId = cmd.getFromUserId();
+                afterCommit(() -> accumulateIntimacy(fromUserId, peerId));
+            }
 
             MessageDTO dto = MessageConvert.toDTO(message, senderOf(message), conversationType, MessageStatus.SENT,
                     loadQuotePreview(message.getQuoteMsgId()));
@@ -1058,8 +1085,10 @@ public class MessageServiceImpl implements MessageService {
         String cleaned = TextUtil.sanitize(content);
         BusinessException.throwIf(TextUtil.isBlank(cleaned) || cleaned.length() > maxLength,
                 ResultCode.MESSAGE_CONTENT_ILLEGAL);
-        cleaned = sensitiveWordFilter.mask(cleaned);
-        if (cleaned.equals(message.getContent())) {
+        // 用 maskDetailed 而非 mask：编辑同样可能把敏感词填回来，命中时要带出遮罩前原文与命中词留痕
+        SensitiveWordFilter.MaskResult maskResult = sensitiveWordFilter.maskDetailed(cleaned);
+        String masked = maskResult.getMasked();
+        if (masked.equals(message.getContent())) {
             // 内容未变：不写库也不广播，直接回当前视图
             return MessageConvert.toVO(message, senderOf(message), userId, MessageStatus.SENT, 0);
         }
@@ -1072,13 +1101,24 @@ public class MessageServiceImpl implements MessageService {
         // 只补写 content + extra 两列：新建空实体带上 id + 两列，updateById 生成的 SET 子句不碰其他列
         Message patch = new Message();
         patch.setId(message.getId());
-        patch.setContent(cleaned);
+        patch.setContent(masked);
         patch.setExtra(extra);
         messageMapper.updateById(patch);
         // 回填内存实体，返回值与广播都用最新值
-        message.setContent(cleaned);
+        message.setContent(masked);
         message.setExtra(extra);
         log.info("[消息编辑] messageId={}, operator={}", messageId, userId);
+        // 文字审核留痕（chat_edit）：编辑后被遮到了词才记，与发送同一 best-effort 提交后模式
+        if (maskResult.isChanged()) {
+            Long editUserId = userId;
+            String contentBefore = cleaned;
+            String contentAfter = masked;
+            List<String> hitWords = maskResult.getHitWords();
+            Long msgId = message.getId();
+            Long convId = message.getConversationId();
+            afterCommit(() -> textModerationService.record(editUserId,
+                    TextModerationService.SCENE_CHAT_EDIT, contentBefore, contentAfter, hitWords, convId, msgId));
+        }
         afterCommit(() -> pushEdit(message, editTime));
         return MessageConvert.toVO(message, senderOf(message), userId, MessageStatus.SENT, 0);
     }
@@ -2112,6 +2152,31 @@ public class MessageServiceImpl implements MessageService {
             return;
         }
         runQuietly(action);
+    }
+
+    /**
+     * 这一类消息算不算「你们说过话」。
+     *
+     * <p>只看类型，<b>不看 {@code internal}</b>：转账与红包也是 internal（金额只能由服务端产生），
+     * 但它们确实是这两个人之间发生的一次来往；真正该排除的是系统通知与机器人消息——
+     * 那两样的发送方根本不是这段关系里的人，把它们算进去等于让每条平台公告都给火花续一天。
+     */
+    private static boolean countsAsIntimacy(MsgType type) {
+        return type != MsgType.SYSTEM && type != MsgType.ROBOT;
+    }
+
+    /**
+     * 递一次单聊事实给 im-friend 累计亲密度。
+     *
+     * <p>加多少分、火花怎么算全在那一侧，本方法只负责「不该算的情形不算」：
+     * 模块未装配、对端取不到、自己发给自己（文件传输助手一类的单人会话）都直接跳过。
+     */
+    private void accumulateIntimacy(Long fromUserId, Long toUserId) {
+        IntimacySpi intimacySpi = intimacySpiProvider.getIfAvailable();
+        if (intimacySpi == null || fromUserId == null || toUserId == null || fromUserId.equals(toUserId)) {
+            return;
+        }
+        intimacySpi.onChatMessage(fromUserId, toUserId);
     }
 
     private void runQuietly(Runnable action) {

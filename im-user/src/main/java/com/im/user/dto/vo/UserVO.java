@@ -51,6 +51,15 @@ public class UserVO implements Serializable {
     @Schema(description = "状态：1 正常 0 禁用")
     private Integer status;
 
+    @Schema(description = "违规标记位：bit0(1) 昵称已被重置为随机名 bit1(2) 头像已被清除；0=无标记，重新设置对应资料后自动解除")
+    private Integer violationType;
+
+    @Schema(description = "违规标记事由（后台填写）；无标记时为空")
+    private String violationReason;
+
+    @Schema(description = "最近一次违规标记时间；展示以 violationType 为准")
+    private LocalDateTime violationTime;
+
     @Schema(description = "是否已设置密码；验证码登录自动建号的账号为 false，需引导首次设置")
     private Boolean passwordSet;
 

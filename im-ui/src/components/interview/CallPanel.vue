@@ -1,9 +1,30 @@
 <template>
   <div class="call">
     <div class="call__top">
-      <button class="call__chip" :class="{ 'call__chip--active': textMode }" @click="textMode = !textMode">
-        {{ textMode ? '语音模式' : '文字模式' }}
-      </button>
+      <!-- 三态切换：文字=回主页面打字（会话不断）；语音/视频=同一通话环路换形态 -->
+      <div class="call__modes">
+        <button
+          class="call__chip"
+          :class="{ 'call__chip--active': mode === 'text' }"
+          @click="$emit('switch-mode', 'text')"
+        >
+          文字
+        </button>
+        <button
+          class="call__chip"
+          :class="{ 'call__chip--active': mode === 'voice' }"
+          @click="$emit('switch-mode', 'voice')"
+        >
+          语音
+        </button>
+        <button
+          class="call__chip"
+          :class="{ 'call__chip--active': mode === 'video' }"
+          @click="$emit('switch-mode', 'video')"
+        >
+          视频
+        </button>
+      </div>
       <div class="call__voices">
         <button
           class="call__chip"
@@ -23,18 +44,29 @@
     </div>
     <p v-if="!sysAvailable && engine !== 'system'" class="call__voice-tip">浏览器没有可用中文音色，已切到神经音色</p>
 
-    <div v-if="!textMode" class="call__stage">
+    <div class="call__stage">
       <div class="call__avatar" :class="avatarClass">
-        <el-icon :size="42"><Microphone /></el-icon>
+        <AiAvatar :phase="phase" :analyser="analyser" />
       </div>
+      <!-- 视频态：候选人本地预览 PiP（只回显不推流），AI 数字人居中出镜 -->
+      <video
+        v-show="mode === 'video'"
+        ref="camEl"
+        class="call__cam"
+        :class="{ 'call__cam--live': camOn }"
+        autoplay
+        playsinline
+        muted
+      ></video>
       <p class="call__who">AI 面试官 · 通话中</p>
-      <p class="call__duration">{{ durationText }}</p>
+      <p class="call__duration">
+        {{ durationText }}
+        <span v-if="remainingText" class="call__remain">本通体验剩 {{ remainingText }}</span>
+      </p>
       <p class="call__phase">{{ statusText }}</p>
     </div>
-    <!-- 文字态不挂舞台，但通话还在跑：用一行状态条把时长与提示补回来 -->
-    <p v-else class="call__status-line">{{ durationText }} · {{ statusText }}</p>
 
-    <div ref="scrollEl" class="call__captions" :class="{ 'call__captions--full': textMode }">
+    <div ref="scrollEl" class="call__captions">
       <div
         v-for="(line, index) in visibleCaptions"
         :key="index"
@@ -65,15 +97,18 @@
 </template>
 
 <script setup>
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { Microphone, Mute, Pointer, Phone } from '@element-plus/icons-vue'
+import AiAvatar from './AiAvatar.vue'
 
 /**
- * 电话面试全屏浮层：纯展示 + 事件上抛，音频环路状态机全部在主页面。
+ * 电话/视频面试全屏浮层：纯展示 + 事件上抛，音频环路状态机全部在主页面。
  *
- * phase 决定舞台动画与提示文案：connecting/listening/thinking/speaking/muted；
- * 「文字模式」只在浮层内收起/展开头像舞台，通话不断；两种模式都常驻完整问答史（带序号）可上滑查看，
- * 退出通话只由「挂断」触发。
+ * mode（text/voice/video）由主页面持有，这里只画 chip 与摄像头区：
+ *   voice=数字人舞台；video=数字人 + 本地摄像头 PiP（只回显不推流，零后端）；
+ *   text 由主页面解释为「收浮层回文字页」，会话与历史不断。
+ * phase 决定动画与提示文案：connecting/listening/thinking/speaking/muted。
+ * analyser 是神经音色播报中的 AnalyserNode（AiAvatar 真口型），系统音色为 null。
  * 移动端竖屏 + safe-area 适配，底部按钮统一 ≥44px 触控高度。
  */
 defineOptions({ name: 'CallPanel' })
@@ -84,13 +119,21 @@ const props = defineProps({
   durationText: { type: String, default: '00:00' },
   muted: { type: Boolean, default: false },
   engine: { type: String, default: 'system' },
-  sysAvailable: { type: Boolean, default: true }
+  sysAvailable: { type: Boolean, default: true },
+  /** 通话形态：text/voice/video（text 只是高亮 chip，退出由主页面处理） */
+  mode: { type: String, default: 'voice' },
+  /** 神经音色播报中的 AnalyserNode，供 AiAvatar 取实时口型 */
+  analyser: { type: Object, default: null },
+  /** 实时池剩余展示文案（mmss），空串不显示 */
+  remainingText: { type: String, default: '' }
 })
-defineEmits(['toggle-mute', 'interrupt', 'hangup', 'switch-engine'])
+const emit = defineEmits(['toggle-mute', 'interrupt', 'hangup', 'switch-engine', 'switch-mode', 'camera-error'])
 
-/** 文字态只收起头像舞台；问答史两种模式都给全量（含序号），长回答也不会被截成尾巴 */
-const textMode = ref(false)
 const scrollEl = ref(null)
+const camEl = ref(null)
+const camOn = ref(false)
+let camStream = null
+
 const visibleCaptions = computed(() => props.captions)
 
 /** 序号标签：面试官按出题顺序计「第 N 问」，我的回答与正在说的草稿都归属当前这题 */
@@ -105,19 +148,71 @@ function captionLabel(line) {
 }
 
 // 跟随最新消息滚到底，但只要用户上滑翻看历史就不再强行拽回底部（否则长回答的开头永远看不到）。
-// 切到文字态时滚到底是为了立刻看到当前这题。watch 数组本身而非 length：逐 token 追加条数不变、只有引用变。
-watch([() => props.captions, textMode], ([, toText], [, fromText]) => {
+// watch 数组本身而非 length：逐 token 追加条数不变、只有引用变。
+watch(() => props.captions, () => {
   nextTick(() => {
     const el = scrollEl.value
     if (!el) {
       return
     }
     const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 120
-    if (nearBottom || (toText && toText !== fromText)) {
+    if (nearBottom) {
       el.scrollTop = el.scrollHeight
     }
   })
 })
+
+/* ---------- 摄像头：进视频态开、离视频态/卸载严格 stop tracks（只回显，不与通话麦克风互抢） ---------- */
+async function startCam() {
+  if (camStream) {
+    return
+  }
+  if (!navigator.mediaDevices?.getUserMedia) {
+    // 非安全上下文（http://局域网IP）根本没有这个 API：别抛天书 TypeError，直接报相机不可用
+    emit('camera-error')
+    return
+  }
+  try {
+    camStream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+      audio: false // 麦克风归通话环路（createMicSource）管，这里再抢一路会和 VAD 打架
+    })
+    const el = camEl.value
+    if (!el || !camStream) {
+      stopCam() // 权限弹窗期间已切走形态/关浮层：当场释放，不留悬挂轨道
+      return
+    }
+    // 固定流绑定：srcObject 只在这个 video 元素上赋值，切态靠 v-show，不来回搬流
+    el.srcObject = camStream
+    await el.play().catch(() => { /* autoplay 被拦时画面静止，轨道已开不算失败 */ })
+    camOn.value = true
+  } catch {
+    camStream = null
+    camOn.value = false
+    emit('camera-error')
+  }
+}
+
+function stopCam() {
+  if (camStream) {
+    camStream.getTracks().forEach((track) => track.stop())
+    camStream = null
+  }
+  if (camEl.value) {
+    camEl.value.srcObject = null
+  }
+  camOn.value = false
+}
+
+watch(() => props.mode, (mode) => {
+  if (mode === 'video') {
+    startCam()
+  } else {
+    stopCam()
+  }
+}, { immediate: true })
+
+onBeforeUnmount(stopCam)
 
 const STATUS_TEXT = {
   connecting: '正在接通…',
@@ -149,8 +244,10 @@ const avatarClass = computed(() => 'call__avatar--' + props.phase)
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex-wrap: wrap; /* 窄屏下两组 chip 自然换行 */
 }
 
+.call__modes,
 .call__voices {
   display: flex;
   gap: 6px;
@@ -187,17 +284,19 @@ const avatarClass = computed(() => 'call__avatar--' + props.phase)
   align-items: center;
   gap: 6px;
   padding: 24px 0 12px;
+  position: relative;
 }
 
 .call__avatar {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 92px;
-  height: 92px;
+  width: 128px;
+  height: 128px;
   border-radius: 50%;
   background: rgba(255, 255, 255, 0.08);
   color: #9ecbff;
+  overflow: hidden;
 }
 
 /* listening 呼吸、speaking 声波脉冲；其余状态静止 */
@@ -228,6 +327,24 @@ const avatarClass = computed(() => 'call__avatar--' + props.phase)
   }
 }
 
+/* 本地摄像头 PiP：右下角小窗，圆角描边，视频态之外的模式 v-show 掉但不销毁元素 */
+.call__cam {
+  position: absolute;
+  right: 4px;
+  top: 8px;
+  width: 96px;
+  height: 128px;
+  object-fit: cover;
+  border-radius: 12px;
+  background: #0c141d;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+}
+
+.call__cam:not(.call__cam--live) {
+  /* 轨道还没开成时给个占位底色，别露出透明块 */
+  background: #101a26;
+}
+
 .call__who {
   margin: 8px 0 0;
   font-size: 15px;
@@ -241,19 +358,15 @@ const avatarClass = computed(() => 'call__avatar--' + props.phase)
   font-variant-numeric: tabular-nums;
 }
 
+.call__remain {
+  margin-left: 8px;
+  color: #79c0ff;
+}
+
 .call__phase {
   margin: 4px 0 0;
   font-size: 13px;
   color: #79c0ff;
-}
-
-.call__status-line {
-  flex: none;
-  margin: 6px 0 0;
-  text-align: center;
-  font-size: 12px;
-  color: #79c0ff;
-  font-variant-numeric: tabular-nums;
 }
 
 .call__captions {
@@ -266,11 +379,6 @@ const avatarClass = computed(() => 'call__avatar--' + props.phase)
   justify-content: flex-start;
   gap: 10px;
   padding: 10px 0;
-}
-
-/* 兼容旧类名：文字态与语音态现在都是完整转写，此处与基类保持一致 */
-.call__captions--full {
-  justify-content: flex-start;
 }
 
 .call__caption {

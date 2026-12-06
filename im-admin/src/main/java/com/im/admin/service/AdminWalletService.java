@@ -2,13 +2,18 @@ package com.im.admin.service;
 
 import com.im.common.api.PageResult;
 import com.im.common.api.ResultCode;
+import com.im.common.domain.AdminAiWalletOverviewDTO;
+import com.im.common.domain.AdminAiWalletUsageDTO;
+import com.im.common.domain.AdminBatchAdjustResultDTO;
 import com.im.common.domain.AdminGiftDTO;
 import com.im.common.domain.AdminGiftRecordDTO;
 import com.im.common.domain.AdminGiftRecordQueryDTO;
+import com.im.common.domain.AdminRechargePackageDTO;
 import com.im.common.domain.AdminWalletDTO;
 import com.im.common.domain.AdminWalletOverviewDTO;
 import com.im.common.domain.AdminWalletQueryDTO;
 import com.im.common.domain.AdminWalletTxDTO;
+import com.im.common.domain.AdminWalletTxFlagDTO;
 import com.im.common.domain.AdminWalletTxQueryDTO;
 import com.im.common.exception.BusinessException;
 import com.im.common.spi.AdminLiveSpi;
@@ -18,6 +23,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
 /**
@@ -111,6 +117,81 @@ public class AdminWalletService {
             throw new BusinessException(ResultCode.BUSINESS_ERROR, "直播模块未装配，无法查询送礼流水");
         }
         return spi.pageGiftRecords(query);
+    }
+
+    /* ==================== 资金运营台（V1.0.11） ==================== */
+
+    /**
+     * 批量调整余额：名单去重与单批上限都在实现方（im-user）夹死，本层不重复校验。
+     *
+     * <p>不整批回滚：每人一个独立事务，失败行进结果明细——后台一百人里有三人被冻结跳过，
+     * 操作人必须看见那三个名字，而不是收到一句笼统的失败。
+     */
+    public AdminBatchAdjustResultDTO batchAdjust(List<Long> userIds, Long delta, String reason, Long adminId) {
+        BusinessException.throwIf(userIds == null || userIds.isEmpty(), ResultCode.BAD_REQUEST, "名单必填");
+        BusinessException.throwIf(delta == null, ResultCode.BAD_REQUEST, "调整额度必填");
+        AdminBatchAdjustResultDTO result = requireWalletSpi().batchAdjust(userIds, delta, reason, adminId);
+        log.info("[后台钱包管理] 批量调账: admin={}, delta={}, attempted={}, success={}, fail={}",
+                adminId, delta, result.getAttempted(), result.getSuccessCount(), result.getFailCount());
+        return result;
+    }
+
+    /** 冻结 / 解冻钱包：事由必填（进审计），拦截语义见 {@code AdminWalletSpi#setFrozen} */
+    public AdminWalletDTO setFrozen(Long userId, boolean frozen, String reason, Long adminId) {
+        BusinessException.throwIf(userId == null, ResultCode.BAD_REQUEST, "用户 ID 必填");
+        AdminWalletDTO wallet = requireWalletSpi().setFrozen(userId, frozen, reason, adminId);
+        log.info("[后台钱包管理] 钱包{}: userId={}, admin={}", frozen ? "冻结" : "解冻", userId, adminId);
+        return wallet;
+    }
+
+    /** 标记流水异常：写附表 im_wallet_tx_flag，账本本体不动 */
+    public AdminWalletTxFlagDTO markTransactionFlag(Long txId, Integer status, String reason, Long adminId) {
+        BusinessException.throwIf(txId == null, ResultCode.BAD_REQUEST, "流水 ID 必填");
+        BusinessException.throwIf(status == null, ResultCode.BAD_REQUEST, "标记状态必填");
+        return requireWalletSpi().markTransactionFlag(txId, status, reason, adminId);
+    }
+
+    /** 导出口径的流水全量：硬上限在实现方夹住（防把全表拉进内存），筛选与列表页同源 */
+    public List<AdminWalletTxDTO> listTransactionsForExport(AdminWalletTxQueryDTO query, int limit) {
+        return requireWalletSpi().listTransactionsForExport(query, limit);
+    }
+
+    /* ==================== AI 积分与充值套餐（V1.0.14） ==================== */
+
+    /** AI 积分使用（按人聚合）：时间区间可空，总扣分倒序 */
+    public PageResult<AdminAiWalletUsageDTO> aiUsagePage(LocalDateTime startTime, LocalDateTime endTime,
+                                                         long current, long size) {
+        return requireWalletSpi().aiUsagePage(startTime, endTime, current, size);
+    }
+
+    /** AI 积分使用顶部概览：全站 AI 总扣分/今日/分类与充值盘子 */
+    public AdminAiWalletOverviewDTO aiOverview() {
+        return requireWalletSpi().aiOverview();
+    }
+
+    /** 充值套餐列表（后台含已下架） */
+    public List<AdminRechargePackageDTO> listPackages() {
+        return requireWalletSpi().listPackages(true);
+    }
+
+    /** 新增 / 修改充值套餐 */
+    public AdminRechargePackageDTO savePackage(AdminRechargePackageDTO pkg) {
+        BusinessException.throwIf(pkg == null, ResultCode.BAD_REQUEST, "套餐内容必填");
+        AdminRechargePackageDTO saved = requireWalletSpi().savePackage(pkg);
+        log.info("[后台钱包管理] 保存套餐: id={}, name={}", saved == null ? null : saved.getId(),
+                saved == null ? null : saved.getName());
+        return saved;
+    }
+
+    /** 套餐上架 / 下架：只改状态，不删行 */
+    public AdminRechargePackageDTO setPackageStatus(Long packageId, boolean onShelf) {
+        BusinessException.throwIf(packageId == null, ResultCode.BAD_REQUEST, "套餐 ID 必填");
+        AdminRechargePackageDTO pkg = requireWalletSpi().setPackageStatus(packageId, onShelf);
+        if (pkg == null) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "套餐不存在");
+        }
+        log.info("[后台钱包管理] 套餐{}: packageId={}", onShelf ? "上架" : "下架", packageId);
+        return pkg;
     }
 
     private AdminWalletSpi requireWalletSpi() {

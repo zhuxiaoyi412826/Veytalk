@@ -5,6 +5,9 @@
         <el-icon :size="20"><Microphone /></el-icon>
         <span>后端 Java 全栈面试</span>
         <el-tag v-if="status.model" size="small" type="info">{{ status.model }}</el-tag>
+        <el-tooltip v-if="aiQuota.text.value" :content="aiQuota.tip.value" placement="bottom">
+          <el-tag :type="aiQuota.tagType.value" size="small" effect="light">{{ aiQuota.text.value }}</el-tag>
+        </el-tooltip>
       </div>
       <div class="interview__meta">
         <span v-if="status.dirExists === false" class="interview__warn">知识库目录不存在</span>
@@ -35,13 +38,24 @@
               size="small"
               type="primary"
               plain
-              :disabled="!audioAvailable || finished || streaming"
-              @click="openCall"
+              :disabled="!audioAvailable || finished || streaming || aiQuota.voiceInsufficient.value"
+              @click="openCall(false)"
             >
               📞 电话面试
             </el-button>
           </span>
         </el-tooltip>
+        <!-- 视频面试 = 电话同一套语音环 + 本地摄像头预览 + AI 数字人出镜，两态共用实时额度池 -->
+        <el-button
+          v-if="audioAvailable"
+          size="small"
+          type="primary"
+          plain
+          :disabled="finished || streaming || aiQuota.videoInsufficient.value"
+          @click="openCall(true)"
+        >
+          📹 视频面试
+        </el-button>
         <el-button size="small" :disabled="!started || finished || streaming" @click="finish">
           结束面试
         </el-button>
@@ -66,7 +80,25 @@
           知识库中有相关内容时优先结合命题，最后给出打分总结。
         </p>
         <p v-if="proctorNotice" class="interview__notice">{{ proctorNotice }}</p>
-        <el-button type="primary" :loading="streaming" :disabled="finished" @click="send()">开始面试</el-button>
+        <!-- 开场前先把计费说清楚：一个「开始面试」点下去就是付费调用，事后才知道余额不够会格外恼火 -->
+        <p v-if="aiQuota.text.value && !aiQuota.unlimited.value" class="interview__notice">
+          本场面试按积分计费：文字 {{ aiQuota.textPoints.value }} 积分/条、电话 {{ aiQuota.voicePointsPerMinute.value }} 积分/分钟、视频 {{ aiQuota.videoPointsPerMinute.value }} 积分/分钟；
+          当前余额 {{ aiQuota.balance.value }} 积分{{ aiQuota.affordableText.value >= 0 ? `，约可发 ${aiQuota.affordableText.value} 条` : '' }}
+        </p>
+        <p v-else-if="aiQuota.text.value" class="interview__notice">{{ aiQuota.text.value }}（护栏关闭或未接钱包，不扣积分）</p>
+        <el-button
+          v-if="!aiQuota.textInsufficient.value"
+          type="primary"
+          :loading="streaming"
+          :disabled="finished"
+          @click="send()"
+        >
+          开始面试{{ aiQuota.unlimited.value ? '' : `（扣 ${aiQuota.textPoints.value} 积分）` }}
+        </el-button>
+        <p v-else class="interview__notice">
+          {{ aiQuota.insufficientTip }}
+          <el-button type="primary" link @click="goRecharge">去充值</el-button>
+        </p>
       </div>
 
       <div
@@ -109,10 +141,10 @@
       <el-button
         v-if="!streaming"
         type="primary"
-        :disabled="!draft.trim() || finished"
+        :disabled="!draft.trim() || finished || aiQuota.textInsufficient.value"
         @click="onSendKey"
       >
-        发送
+        {{ aiQuota.textInsufficient.value ? '积分不足' : '发送' }}
       </el-button>
       <el-button v-else type="danger" plain @click="stop">停止</el-button>
     </footer>
@@ -125,10 +157,15 @@
       :muted="callMuted"
       :engine="callEngine"
       :sys-available="ttsSysAvailable"
+      :mode="callMode"
+      :analyser="callAnalyser"
+      :remaining-text="aiQuota.callRemainingMs.value >= 0 ? aiQuota.mmss(aiQuota.callRemainingMs.value) : ''"
       @toggle-mute="toggleCallMute"
       @interrupt="interruptCall"
       @hangup="hangupCall"
       @switch-engine="switchCallEngine"
+      @switch-mode="switchCallMode"
+      @camera-error="onCameraError"
     />
   </div>
 </template>
@@ -146,6 +183,8 @@ import {
   reportInterviewEvents,
   saveInterviewTurn,
   startInterviewSession,
+  startRealtime,
+  stopRealtime,
   streamInterviewChat,
   transcribeAudio
 } from '@/api/ai'
@@ -153,6 +192,8 @@ import { createMicSource, encodeWav16k } from '@/utils/audioRec'
 import { createEnergyVad } from '@/utils/vad'
 import { canSystemSpeak, createSpeech, loadEngine, saveEngine } from '@/utils/speech'
 import { isNarrowViewport } from '@/utils/device'
+import { useRouter } from 'vue-router'
+import { applyQuota, applyRealtime, beginCallQuota, beginQuotaCall, chargeTextLocal, endCallQuota, endQuotaCall, syncQuota, useAiQuota } from '@/utils/aiQuota'
 
 defineOptions({ name: 'Interview' })
 
@@ -165,6 +206,12 @@ const messages = ref([])
 const draft = ref('')
 const streaming = ref(false)
 const status = ref({})
+const aiQuota = useAiQuota()
+const router = useRouter()
+/** 余额不足时把用户送去设置页的钱包/充值套餐区 */
+function goRecharge() {
+  router.push({ name: 'settings' })
+}
 const listEl = ref(null)
 let abortController = null
 
@@ -184,7 +231,8 @@ const audioAvailable = computed(() => !!status.value.audio?.enabled)
 const voiceBarDisabled = computed(
   // 不再把 !started 算进来：未开场时录音只是往草稿里填字，与输入框同性质，
   // 拦着它只会换来触屏上「按住没反应」的困惑（发送环节仍有 onSendKey 把关）
-  () => !audioAvailable.value || streaming.value || finished.value
+  // 文字条数用尽后按住说话也发不出去（同走 text 通道），不如直接置灰说清楚
+  () => !audioAvailable.value || streaming.value || finished.value || aiQuota.textInsufficient.value
 )
 const voiceBarHint = computed(() => {
   if (!audioAvailable.value) {
@@ -195,6 +243,9 @@ const voiceBarHint = computed(() => {
   }
   if (finished.value) {
     return '本次面试已结束，可点「重新开始面试」再来一场'
+  }
+  if (aiQuota.textInsufficient.value) {
+    return aiQuota.insufficientTip
   }
   return ''
 })
@@ -292,6 +343,7 @@ const proctorNotice = computed(() => {
 onMounted(async () => {
   try {
     status.value = (await fetchInterviewStatus()) || {}
+    applyQuota(status.value.quota)
   } catch {
     // 状态条只是辅助信息，拉取失败不打扰用户
     status.value = {}
@@ -350,10 +402,17 @@ function onSendKey() {
 /**
  * 发送一轮对话。text 为空表示「开始面试」——历史为空数组，
  * 后端会让面试官直接输出阶段 1 的开场问题。
+ * channel：text=文字通道（扣文字条数池，本地拦截+落账）；realtime=电话/视频通话内
+ * （时长由 realtime start/stop 结算，这里不逐条扣，耗尽时由 watch 自动挂断）。
  * 返回本轮面试官的最终文本（电话模式要用它朗读；失败/被停返回 null 或部分内容）。
  */
-async function send(text) {
+async function send(text, channel = 'text') {
   if (streaming.value || finished.value) {
+    return
+  }
+  // 余额不够一条就不再发起付费调用：本地拦一次，省一个必然失败的来回
+  if (channel === 'text' && aiQuota.textInsufficient.value) {
+    ElMessage.warning(aiQuota.insufficientTip)
     return
   }
   if (text) {
@@ -370,6 +429,7 @@ async function send(text) {
 
   streaming.value = true
   abortController = new AbortController()
+  beginQuotaCall()
   try {
     await streamInterviewChat(history, {
       onDelta: (delta) => {
@@ -379,10 +439,15 @@ async function send(text) {
         last.content += delta
         scrollToBottom()
       },
-      signal: abortController.signal
+      signal: abortController.signal,
+      channel
     })
     if (!finished.value && aiMessage.content.trim()) {
       await persistTurn(aiMessage.content.trim())
+      if (channel === 'text') {
+        // 服务端在 SSE 收尾时才落账：本地先按 textPoints 扣让徽章立刻在动，延迟 sync 对账
+        chargeTextLocal()
+      }
     }
   } catch (error) {
     if (error?.name === 'AbortError') {
@@ -395,8 +460,11 @@ async function send(text) {
         messages.value.splice(index, 1)
       }
       messages.value.push({ role: 'error', content: error?.message || 'AI 服务异常，请稍后重试' })
+      // 服务端拒绝很可能意味着额度状态变了（10009/10007）：静默对一次账让门控追上真账
+      syncQuota(true)
     }
   } finally {
+    endQuotaCall()
     streaming.value = false
     abortController = null
     // 本题从面试官说完这一刻开始计时，不是从前端发起请求算：
@@ -758,6 +826,8 @@ const callMuted = ref(false)
 const callDuration = ref('00:00')
 const callEngine = ref('system')
 const ttsSysAvailable = ref(true)
+/** 通话形态：voice=语音（默认），video=在语音基础上开摄像头本地预览 + AI 数字人出镜 */
+const callMode = ref('voice')
 let callMic = null
 let callVad = null
 let callTimer = null
@@ -795,6 +865,19 @@ const speechCtl = createSpeech({
     ElMessage.error(error?.message || '播报失败')
     resumeAfterSpeech()
   }
+})
+
+/**
+ * 传给 CallPanel → AiAvatar 的神经音色 AnalyserNode：
+ * 只在「播报中 + 神经音色」时取（speak 同步置起 speakingFlag，此时拿得到），
+ * 系统音色/非播报拿 null，AiAvatar 自动回退按 phase 的口型动画。
+ * 依 callPhase/callEngine 重算，而非轮询。
+ */
+const callAnalyser = computed(() => {
+  if (callPhase.value === 'speaking' && callEngine.value === 'remote') {
+    return speechCtl.getAnalyser()
+  }
+  return null
 })
 
 function formatDuration(ms) {
@@ -881,7 +964,8 @@ function pumpCallChunks(token) {
   }
   callChunkBusy = true
   const segment = callChunkQueue.shift()
-  transcribeAudio(encodeWav16k([segment.samples], segment.sampleRate))
+  beginQuotaCall()
+  transcribeAudio(encodeWav16k([segment.samples], segment.sampleRate), 'realtime')
     .then((text) => {
       if (token !== callToken || !callVisible.value) {
         return
@@ -901,6 +985,7 @@ function pumpCallChunks(token) {
       ElMessage.warning('有段话没转写成功，可继续说，或停顿几秒先送出已说部分')
     })
     .finally(() => {
+      endQuotaCall()
       callChunkBusy = false
       pumpCallChunks(token)
     })
@@ -928,7 +1013,7 @@ function tryFinalizeCallAnswer(token) {
     return
   }
   callDraft.value = '' // 先清草稿：send 会把同文本作为正式用户气泡入列，不双显
-  runCallRound(() => send(answer), token)
+  runCallRound(() => send(answer, 'realtime'), token)
 }
 
 /** 一轮完整通话：thinking → send（SSE）→ speaking（朗读 onEnd 自动回 listening） */
@@ -971,10 +1056,29 @@ function onCallBackKey() {
   }
 }
 
-async function openCall() {
+async function openCall(video = false) {
   if (!audioAvailable.value || callVisible.value) {
     return
   }
+  if (aiQuota.callInsufficientFor(video)) {
+    ElMessage.warning(aiQuota.insufficientTip)
+    goRecharge()
+    return
+  }
+  // 服务端先按余额推导最长通话时长并记开始：余额不够一分钟拒 10010，这里拦下不进入通话
+  let view = null
+  try {
+    view = await startRealtime(video ? 'video' : 'voice')
+  } catch (err) {
+    ElMessage.error(err?.message || '积分余额不足，无法开始通话，请先充值')
+    syncQuota(true)
+    return
+  }
+  if (view) {
+    applyRealtime(view)
+  }
+  beginCallQuota()
+  callMode.value = video ? 'video' : 'voice'
   ttsSysAvailable.value = canSystemSpeak()
   callEngine.value = loadEngine()
   if (callEngine.value === 'system' && !ttsSysAvailable.value) {
@@ -996,7 +1100,7 @@ async function openCall() {
   const token = ++callToken
   if (!started.value) {
     // 还没开场：面试官先出第一题并朗读（复用主管线的空历史语义）
-    await runCallRound(() => send(''), token)
+    await runCallRound(() => send('', 'realtime'), token)
     return
   }
   const last = messages.value[messages.value.length - 1]
@@ -1023,6 +1127,7 @@ function closeCall() {
   callVisible.value = false
   callMuted.value = false
   callPhase.value = 'connecting'
+  callMode.value = 'voice'
   // 在途的分段转写与 5 秒送答定时器一并作废
   if (callSilenceTimer) {
     clearTimeout(callSilenceTimer)
@@ -1034,6 +1139,34 @@ function closeCall() {
   document.removeEventListener('visibilitychange', onCallVisibility)
   window.removeEventListener('popstate', onCallBackKey)
   window.removeEventListener('hashchange', onCallBackKey)
+  // 收尾实时通话：服务端按墙钟入账本通时长，停本地心跳并用回包对齐倒计时
+  endCallQuota()
+  stopRealtime()
+    .then((v) => v && applyRealtime(v))
+    .catch(() => { /* 收尾失败交服务端兜底（下次 start 会先结算遗留） */ })
+}
+
+/**
+ * 三态无缝切换（不重进通话、不断会话）：
+ *   text → 收起浮层回文字页（closeCall 会结算实时时长，面试历史保留）；
+ *   voice / video → 只切形态，语音环路继续跑；video 的摄像头由 CallPanel 自管。
+ */
+function switchCallMode(mode) {
+  if (mode === 'text') {
+    closeCall()
+    return
+  }
+  if (mode === 'video' && aiQuota.videoInsufficient.value) {
+    ElMessage.warning(aiQuota.insufficientTip)
+    return
+  }
+  callMode.value = mode
+}
+
+/** 摄像头开启失败（权限拒绝/无设备）：CallPanel 内部已回退语音态，这里只补一句提示 */
+function onCameraError() {
+  callMode.value = 'voice'
+  ElMessage.warning('无法访问摄像头，已切回语音面试')
 }
 
 function toggleCallMute() {
@@ -1080,6 +1213,14 @@ function switchCallEngine(engine) {
 // 面试被结束（强制/总结收尾）→ 通话环路必须跟着下台
 watch(finished, (ended) => {
   if (ended && callVisible.value) {
+    closeCall()
+  }
+})
+
+// 本通可通话时长归零（服务端推导上限 + 本地心跳推出来的）：通话中自动挂断并提示，不能让用户以为还在说
+watch(() => aiQuota.callExhausted.value, (out) => {
+  if (out && callVisible.value) {
+    ElMessage.warning('本通可通话时长已用尽，正在挂断结算')
     closeCall()
   }
 })

@@ -48,6 +48,13 @@
     <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
 
     <!--
+      %piiMsg：把日志正文在落盘前过一遍值级 PII 脱敏（手机/身份证/银行卡/邮箱中段打码），
+      见 com.im.common.log.PiiMessageConverter。FILE_PATTERN / CONSOLE_PATTERN 用它替掉了 %msg，
+      于是落盘原文就不再有裸 PII，而不只在后台读取/审计时才遮。转换词必须在任何用到它的 pattern 之前注册。
+    -->
+    <conversionRule conversionWord="piiMsg" converterClass="com.im.common.log.PiiMessageConverter"/>
+
+    <!--
       目录与滚动参数从 Environment 取。logback 的初始化早于 Spring 容器，拿不到 ImProperties
       实例，只能按属性名约定读——im.log.* 这几个 key 的真正定义处是 ImProperties.Log。
     -->
@@ -59,9 +66,9 @@
     <springProperty scope="context" name="ERROR_MAX_HISTORY" source="im.log.error-max-history" defaultValue="60"/>
 
     <property name="CONSOLE_PATTERN"
-              value="%clr(%d{yyyy-MM-dd HH:mm:ss.SSS}){faint} %clr(%-5level) %clr([%15.15thread]){magenta} %clr([%X{traceId:--}]){cyan} %clr([uid:%X{userId:--}]){blue} %clr(%-40.40logger{39}){faint} %clr(:){faint} %msg%n"/>
+              value="%clr(%d{yyyy-MM-dd HH:mm:ss.SSS}){faint} %clr(%-5level) %clr([%15.15thread]){magenta} %clr([%X{traceId:--}]){cyan} %clr([uid:%X{userId:--}]){blue} %clr(%-40.40logger{39}){faint} %clr(:){faint} %piiMsg%n"/>
     <property name="FILE_PATTERN"
-              value="%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level [%15.15thread] [%X{traceId:--}] [uid:%X{userId:--}] %-40.40logger{39} : %msg%n"/>
+              value="%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level [%15.15thread] [%X{traceId:--}] [uid:%X{userId:--}] %-40.40logger{39} : %piiMsg%n"/>
 
     <!-- ==================== 控制台 ==================== -->
     <!--
@@ -397,5 +404,50 @@
         <appender-ref ref="ASYNC_WARN"/>
         <appender-ref ref="ASYNC_ERROR"/>
     </root>
+
+    <!--
+      ==================== JSON 采集通道（可选，仅 json profile 激活）====================
+      新增一路供采集器机读的 JSON 日志（写 ${LOG_HOME}/json/app.log），<b>不替换</b>上面那七档人看的纯文本。
+      默认没有 json profile 时整段不生效——既不双写、也不多占磁盘；启用方式见部署文档（SPRING_PROFILES_ACTIVE=prod,json）。
+
+      口径说明：
+      · JSON 只给采集器/ELK 机读，<b>不接入后台日志查看页</b>（页面读的还是分档纯文本）；
+      · LogstashEncoder 不走 pattern，因此 %piiMsg 那道值级脱敏<b>不作用于 JSON 正文</b>——
+        JSON 通道的 PII 防护依赖上游 SensitiveMasker（WebLogAspect/SlowSql 已按字段名遮）与采集链路的传输/访问控制；
+        要机读保真与要脱敏不可兼得，默认把 JSON 当受控内网通道对待；
+      · neverBlock=true：JSON 只是给采集器的一份副本，队满直接丢，绝不为它拖慢业务线程。
+    -->
+    <springProfile name="json">
+        <appender name="LOGSTASH_FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
+            <file>${LOG_HOME}/json/app.log</file>
+            <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
+                <fileNamePattern>${LOG_HOME}/json/app-%d{yyyy-MM-dd}.%i.log.gz</fileNamePattern>
+                <maxFileSize>${MAX_FILE_SIZE}</maxFileSize>
+                <maxHistory>${MAX_HISTORY}</maxHistory>
+                <totalSizeCap>${TOTAL_SIZE_CAP}</totalSizeCap>
+                <cleanHistoryOnStart>true</cleanHistoryOnStart>
+            </rollingPolicy>
+            <encoder class="net.logstash.logback.encoder.LogstashEncoder"/>
+        </appender>
+        <appender name="ASYNC_JSON" class="ch.qos.logback.classic.AsyncAppender">
+            <queueSize>4096</queueSize>
+            <discardingThreshold>0</discardingThreshold>
+            <neverBlock>true</neverBlock>
+            <appender-ref ref="LOGSTASH_FILE"/>
+        </appender>
+        <!-- 挂到 root 与三个专用通道；appender-ref 在 logback 里对同名 logger 是累加的，不影响上面已挂的分档 appender -->
+        <root>
+            <appender-ref ref="ASYNC_JSON"/>
+        </root>
+        <logger name="com.im.slowsql" additivity="false">
+            <appender-ref ref="ASYNC_JSON"/>
+        </logger>
+        <logger name="com.im.slowapi" additivity="false">
+            <appender-ref ref="ASYNC_JSON"/>
+        </logger>
+        <logger name="com.im.moderation" additivity="false">
+            <appender-ref ref="ASYNC_JSON"/>
+        </logger>
+    </springProfile>
 
 </configuration>

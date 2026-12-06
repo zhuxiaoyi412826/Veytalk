@@ -106,6 +106,16 @@
             <artifactId>javase</artifactId>
         </dependency>
 
+        <!--
+          JSON 日志通道：logback-spring.xml 的 LOGSTASH_FILE appender 用 LogstashEncoder，
+          仅在 <springProfile name="json"> 内才会被加载——不开 json profile 时这个类不会被引用，
+          但依赖仍需常驻 classpath 以备启用。版本由父 POM 统一管理。
+        -->
+        <dependency>
+            <groupId>net.logstash.logback</groupId>
+            <artifactId>logstash-logback-encoder</artifactId>
+        </dependency>
+
         <!-- Lombok 与 spring-boot-configuration-processor 已在父 POM 全局声明 -->
     </dependencies>
 </project>

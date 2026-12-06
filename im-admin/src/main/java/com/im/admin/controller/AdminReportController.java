@@ -2,6 +2,7 @@ package com.im.admin.controller;
 
 import cn.dev33.satoken.annotation.SaCheckLogin;
 import cn.dev33.satoken.annotation.SaCheckPermission;
+import com.im.admin.audit.AdminOperation;
 import com.im.admin.dto.req.ReportAdminQuery;
 import com.im.admin.dto.req.ReportHandleRequest;
 import com.im.admin.dto.req.ReportRejectRequest;
@@ -104,6 +105,7 @@ public class AdminReportController {
     @Operation(summary = "受理",
             description = "待处理 → 已受理，表示「有人在查」。不写处理时间，因此「已受理且处理时间为空」就是还没有结论；"
                     + "该状态纯人工推进，没有人受理就会一直停在待处理")
+    @AdminOperation(module = "report", action = "受理工单", targetExpr = "#id")
     @PostMapping("/{id}/accept")
     public Result<Void> accept(@Parameter(description = "工单 ID") @PathVariable("id") Long id) {
         reportService.accept(id, SecurityUtil.getUserId());
@@ -113,6 +115,7 @@ public class AdminReportController {
 
     @Operation(summary = "驳回",
             description = "判定举报不成立：只改工单状态，不动被举报对象，也不写 disposition")
+    @AdminOperation(module = "report", action = "驳回工单", targetExpr = "#id")
     @PostMapping("/{id}/reject")
     public Result<String> reject(@Parameter(description = "工单 ID") @PathVariable("id") Long id,
                                  @RequestBody @Valid ReportRejectRequest request) {
@@ -125,6 +128,7 @@ public class AdminReportController {
             description = "执行一个动作并置为已处置：none/warn 由后台完成，ban_user/unban_user/recall_message/close_room "
                     + "经 SPI 交给对象归属模块执行。先执行动作再落工单状态，"
                     + "所以归属模块执行失败时工单仍停在原状态、原因原样回显（动作本身要求幂等，可安全重试）")
+    @AdminOperation(module = "report", action = "处置工单", critical = true, targetExpr = "#id")
     @PostMapping("/{id}/handle")
     public Result<String> handle(@Parameter(description = "工单 ID") @PathVariable("id") Long id,
                                 @RequestBody @Valid ReportHandleRequest request) {

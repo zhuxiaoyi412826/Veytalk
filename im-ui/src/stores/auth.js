@@ -82,6 +82,26 @@ export const useAuthStore = defineStore('auth', {
       return vo
     },
 
+    /**
+     * 扫码登录收口：登录包来自 /auth/qr-login/status 在 status=2 时的一次性下发。
+     *
+     * 与密码 / 短信 / 邮箱三条路径不同，这里后端只给 token 不给 userInfo，
+     * 所以落完 token 必须补拉一次资料：MainLayout 见 resolved 已置位就跳过
+     * loadCurrentUser，不补这一刀侧栏会一直空着昵称头像，直到用户刷新页面。
+     *
+     * @returns 是否真的拿到了可用登录态（拉资料失败会被 loadCurrentUser 清回未登录）
+     */
+    async loginByQr(token, tokenName) {
+      if (!token) {
+        return false
+      }
+      setToken(token, tokenName)
+      resetRedirectFlag()
+      connect()
+      await this.loadCurrentUser()
+      return !!getToken()
+    },
+
     /** 注册。后端注册成功即返回登录态，不必再调一次 login */
     async register(form) {
       const vo = await authApi.register({ ...form, deviceId: getDeviceId() })

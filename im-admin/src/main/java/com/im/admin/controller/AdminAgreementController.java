@@ -2,6 +2,7 @@ package com.im.admin.controller;
 
 import cn.dev33.satoken.annotation.SaCheckLogin;
 import cn.dev33.satoken.annotation.SaCheckPermission;
+import com.im.admin.audit.AdminOperation;
 import com.im.admin.service.AdminAgreementService;
 import com.im.common.api.PageResult;
 import com.im.common.api.Result;
@@ -67,12 +68,14 @@ public class AdminAgreementController {
     @Operation(summary = "起草新版本",
             description = "在指定 code 下追加一个草稿，版本号由服务端取「历史最大 + 1」；"
                     + "required 缺省时隐私政策与用户协议为必签、服务条款为可拒")
+    @AdminOperation(module = "agreement", action = "起草版本", targetExpr = "#dto.code")
     @PostMapping("/draft")
     public Result<AdminAgreementDTO> createDraft(@RequestBody AdminAgreementDTO dto) {
         return Result.ok(adminAgreementService.createDraft(dto, SecurityUtil.getUserId()), "草稿已创建");
     }
 
     @Operation(summary = "编辑草稿", description = "只能改草稿；已发布与已归档的版本不可修改（改了会让既有同意留痕变成伪证）")
+    @AdminOperation(module = "agreement", action = "编辑草稿", targetExpr = "#id")
     @PutMapping("/{id}")
     public Result<AdminAgreementDTO> updateDraft(@Parameter(description = "版本行 ID") @PathVariable("id") Long id,
                                                  @RequestBody AdminAgreementDTO dto) {
@@ -83,6 +86,7 @@ public class AdminAgreementController {
     @Operation(summary = "发布生效",
             description = "<b>全端即时生效的高危动作</b>：草稿→已发布并盖生效时间，同 code 原生效版自动转归档。"
                     + "没有撤回——对外公示的合同文本只能被新版本顶替。发布后所有已同意过旧版的人会被要求重新同意")
+    @AdminOperation(module = "agreement", action = "发布生效", critical = true, targetExpr = "#id")
     @PostMapping("/{id}/publish")
     public Result<AdminAgreementDTO> publish(@Parameter(description = "版本行 ID") @PathVariable("id") Long id,
                                              @Parameter(description = "本版变更说明") @RequestParam(value = "remark", required = false) String remark) {

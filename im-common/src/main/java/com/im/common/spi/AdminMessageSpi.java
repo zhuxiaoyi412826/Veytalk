@@ -75,6 +75,14 @@ public interface AdminMessageSpi {
     AdminMessageDTO detail(Long messageId);
 
     /**
+     * 附件消息（图片 / 文件 / 语音）的文件 ID，供后台取附件本体字节。
+     *
+     * <p>不交出正文，只把 {@code content} 里存的文件 ID 解析出来；非附件类型或消息不存在回 {@code null}。
+     * 字节由调用方（im-admin）拿 {@code FileStorageSpi#openStream} 自己开，与审核证据图同一做法。
+     */
+    Long attachmentFileId(Long messageId);
+
+    /**
      * 顶部概览：今日 / 本周消息量、今日撤回数（区分用户自撤与后台强撤）、
      * 保留天数、最早留存时间、按类型分布。
      *

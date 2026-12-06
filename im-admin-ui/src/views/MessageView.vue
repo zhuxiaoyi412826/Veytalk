@@ -86,7 +86,7 @@
       :closable="false"
       type="error"
       title="这一屏能读到任意两个人的聊天正文，权限点与 system:log 同级对待，且不随「群组管理」「举报处置」顺带给出"
-      description="强制撤回无视时限与发送者身份，但转账 / 红包与系统通知仍会被后端拒绝——那两条拦的不是权限，而是「撤回会把已经生效的资金凭证抹掉」这个事实。响应不含 fileUrl：图片 / 文件 / 语音的 content 存的是文件 ID 而不是可读文本，所以要看的是扩展摘要（文件名、尺寸、时长）。想看附件本体要走文件那一屏的鉴权路径。"
+      description="强制撤回无视时限与发送者身份，但转账 / 红包与系统通知仍会被后端拒绝——那两条拦的不是权限，而是「撤回会把已经生效的资金凭证抹掉」这个事实。图片 / 文件 / 语音的 content 存的是文件 ID，所以列表看的是扩展摘要（文件名、尺寸、时长）；本体走本屏的受控端点（行末「查看 / 播放」、全文弹窗里的「下载」），权限点仍是 system:message:manage，每次取附件都会在后台留一行只读留痕。源文件已被物理清理时取不到字节，界面提示「源文件已被删除」。"
     />
 
     <div class="filters">
@@ -100,14 +100,18 @@
         @keyup.enter="reload"
       />
       <el-input
-        v-model="query.fromUserId"
-        :maxlength="20"
+        v-model="query.participantName"
+        :maxlength="30"
         clearable
-        class="uid"
-        placeholder="发送者用户 ID"
+        class="uname"
+        placeholder="用户名（发送方或接收方）"
         @clear="reload"
         @keyup.enter="reload"
-      />
+      >
+        <template #prefix>
+          <el-icon><Search /></el-icon>
+        </template>
+      </el-input>
       <el-select v-model="query.msgType" class="status" clearable placeholder="全部类型" @change="reload">
         <el-option v-for="item in MSG_TYPES" :key="item.value" :value="item.value" :label="item.label" />
       </el-select>
@@ -147,8 +151,8 @@
       class="hint"
       :closable="false"
       type="warning"
-      title="带关键词就必须同时限定会话、发送者或时间范围，否则这一条查不了"
-      description="这不是界面摆设：同一条硬闸在服务端（回 1001「按关键词检索消息必须同时限定会话、发送者或时间范围」），因为提示会被绕过，而 curl 不会读注释。那条 LIKE 是对全库最大的一张表做顺序扫描，im_message 没有全文索引，content 也进不了普通二级索引。"
+      title="带关键词就必须同时限定会话、参与人或时间范围，否则这一条查不了"
+      description="这不是界面摆设：同一条硬闸在服务端（回 1001「按关键词检索消息必须同时限定会话、发送者、参与人或时间范围」），因为提示会被绕过，而 curl 不会读注释。那条 LIKE 是对全库最大的一张表做顺序扫描，im_message 没有全文索引，content 也进不了普通二级索引。"
     />
 
     <el-card shadow="never">
@@ -169,12 +173,22 @@
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="发送者" min-width="140">
+        <el-table-column label="发送者" min-width="130">
           <template #default="{ row }">
             <div class="stack">
               <span class="ellipsis">{{ row.fromName || EMPTY_TEXT }}</span>
               <span v-if="row.fromUserId" class="muted">#{{ row.fromUserId }}</span>
             </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="接收者" min-width="130">
+          <template #default="{ row }">
+            <!-- 接收者只在单聊有意义（会话成员里非发送者那一位）；群聊没有单一接收者 -->
+            <div v-if="row.toName || row.toUserId" class="stack">
+              <span class="ellipsis">{{ row.toName || EMPTY_TEXT }}</span>
+              <span v-if="row.toUserId" class="muted">#{{ row.toUserId }}</span>
+            </div>
+            <span v-else class="muted">{{ row.conversationType === 2 ? '群聊' : EMPTY_TEXT }}</span>
           </template>
         </el-table-column>
         <el-table-column label="类型" width="100">
@@ -203,9 +217,11 @@
             <div v-if="row.recallTime" class="muted num">{{ formatListTime(row.recallTime) }}</div>
           </template>
         </el-table-column>
-        <el-table-column fixed="right" label="操作" width="150">
+        <el-table-column fixed="right" label="操作" width="200">
           <template #default="{ row }">
             <el-button text type="primary" @click="openDetail(row.messageId)">全文</el-button>
+            <el-button v-if="row.msgType === 2" text type="primary" @click="openMedia(row, 'image')">查看</el-button>
+            <el-button v-if="row.msgType === 4" text type="primary" @click="openMedia(row, 'voice')">播放</el-button>
             <el-button
               v-if="row.recalled !== 1"
               text
@@ -255,6 +271,13 @@
               {{ detail.row.fromName || EMPTY_TEXT }}
               <span v-if="detail.row.fromUserId" class="muted ml">#{{ detail.row.fromUserId }}</span>
             </el-descriptions-item>
+            <el-descriptions-item label="接收者">
+              <template v-if="detail.row.toName || detail.row.toUserId">
+                {{ detail.row.toName || EMPTY_TEXT }}
+                <span v-if="detail.row.toUserId" class="muted ml">#{{ detail.row.toUserId }}</span>
+              </template>
+              <span v-else class="muted">{{ detail.row.conversationType === 2 ? '群聊（无单一接收者）' : EMPTY_TEXT }}</span>
+            </el-descriptions-item>
             <el-descriptions-item label="序号 / 长度">
               <span class="num">{{ displayValue(detail.row.seq) }} · {{ formatNumber(detail.row.contentLength) }} 字</span>
             </el-descriptions-item>
@@ -281,6 +304,23 @@
       </div>
       <template #footer>
         <el-button @click="detail.visible = false">关闭</el-button>
+        <el-tooltip
+          v-if="detail.row && detail.row.msgType === 3"
+          :disabled="detail.row.fileExists !== false"
+          content="源文件已被删除"
+          placement="top"
+        >
+          <span>
+            <el-button
+              type="primary"
+              :disabled="detail.row.fileExists === false"
+              :loading="detail.downloading"
+              @click="downloadFile(detail.row)"
+            >
+              下载
+            </el-button>
+          </span>
+        </el-tooltip>
         <el-button
           v-if="detail.row && detail.row.recalled !== 1"
           type="danger"
@@ -290,6 +330,32 @@
         </el-button>
       </template>
     </el-dialog>
+
+    <!-- 附件本体查看：图片内联、语音播放器；地址是经登录头取回的 blob，源文件被删时取不到字节 -->
+    <el-dialog v-model="media.visible" :title="mediaTitle" width="640px" append-to-body destroy-on-close>
+      <div class="viewer">
+        <p v-if="media.loading" class="muted">加载中…</p>
+        <p v-else-if="!media.url" class="muted">源文件已被删除，或该消息没有可访问的附件本体。</p>
+        <template v-else>
+          <el-image
+            v-if="media.kind === 'image'"
+            :src="media.url"
+            fit="contain"
+            :preview-src-list="[media.url]"
+            preview-teleported
+          />
+          <audio v-else controls autoplay :src="media.url" class="audio" />
+          <p class="muted">
+            {{ media.name || EMPTY_TEXT }}
+            <span v-if="media.size != null"> · {{ formatBytes(media.size) }}</span>
+          </p>
+        </template>
+      </div>
+      <template #footer>
+        <el-button @click="media.visible = false">关闭</el-button>
+        <el-button v-if="media.url" type="primary" @click="saveMedia">下载</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -297,7 +363,8 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { fetchMessageDetail, fetchMessageOverview, fetchMessagePage, recallMessage } from '@/api/admin'
-import { EMPTY_TEXT, displayValue, formatDateTime, formatListTime, formatNumber } from '@/utils/format'
+import { fetchMedia } from '@/api/request'
+import { EMPTY_TEXT, displayValue, formatBytes, formatDateTime, formatListTime, formatNumber } from '@/utils/format'
 
 /**
  * 消息管理（四期第五批）——整个后台最敏感的一屏。
@@ -335,7 +402,7 @@ const total = ref(0)
 const loading = ref(false)
 const query = reactive({
   conversationId: '',
-  fromUserId: '',
+  participantName: '',
   msgType: undefined,
   keyword: '',
   recalledOnly: false,
@@ -347,15 +414,19 @@ const dateRange = ref(null)
 const overview = ref(null)
 const overviewLoading = ref(false)
 
-const detail = reactive({ visible: false, loading: false, messageId: null, row: null })
+const detail = reactive({ visible: false, loading: false, messageId: null, row: null, downloading: false })
 
 /** el-date-picker 的范围端点：开始那天取 00:00:00、结束那天取 23:59:59，不然「今天」会漏掉一整天 */
 const defaultTime = [new Date(2000, 0, 1, 0, 0, 0), new Date(2000, 0, 1, 23, 59, 59)]
 
+/**
+ * 是否已给定一个「范围」：会话 ID / 参与人姓名 / 时间窗三者其一。参与人姓名能单独构成范围
+ * （服务端会把名字反查成 ID 集再筛），所以只知道名字也能带关键词查。
+ */
 const hasScope = computed(
   () =>
     !!String(query.conversationId || '').trim() ||
-    !!String(query.fromUserId || '').trim() ||
+    !!String(query.participantName || '').trim() ||
     !!(dateRange.value && dateRange.value.length === 2)
 )
 
@@ -378,14 +449,14 @@ function digitsOrUndefined(value) {
 
 async function load() {
   if (scopeMissing.value) {
-    ElMessage.warning('带关键词检索必须先限定会话、发送者或时间范围')
+    ElMessage.warning('带关键词检索必须先限定会话、参与人或时间范围')
     return
   }
   loading.value = true
   try {
     const page = await fetchMessagePage({
       conversationId: digitsOrUndefined(query.conversationId),
-      fromUserId: digitsOrUndefined(query.fromUserId),
+      participantName: String(query.participantName || '').trim() || undefined,
       msgType: query.msgType,
       keyword: query.keyword || undefined,
       recalledOnly: query.recalledOnly || undefined,
@@ -434,6 +505,81 @@ async function openDetail(messageId) {
     // 取不到就画空态：全文这件事没有任何字段能以列表行冒充
   } finally {
     detail.loading = false
+  }
+}
+
+/**
+ * 附件本体查看器（图片内联 / 语音播放器）。
+ *
+ * 地址是经登录头从 /admin/message/{id}/media 取回的 blob：<img>/<audio> 带不了自定义头，
+ * 直接塞受控地址只会是裂图。fetchMedia 对「源文件已被删」（后端 7001 的错误 JSON）回空串而不是抛错，
+ * 所以 !media.url 就是「取不到字节」，据此提示而不必 catch。timeout 0 不限时长（附件可能几十 MB）；
+ * seq 自增防快速连点两行时先回的覆盖后开的。
+ */
+const media = reactive({ visible: false, loading: false, url: '', kind: 'image', msgId: null, name: '', size: null })
+let mediaSeq = 0
+
+/**
+ * 取附件本体的超时：给足两分钟涵盖大附件，但刻意不再用 timeout 0。
+ * timeout 0 = 永不超时，一旦流式读取在服务端卡住（如库里记录在、对象已删而响应头已写），
+ * fetchMedia 的 await 永不 resolve，finally 进不去 → 按钮与弹层永久转圈「卡着不动」。
+ * 有限超时后 fetchMedia 会走 catch 回空串，据此提示并收场。
+ */
+const MEDIA_TIMEOUT = 120000
+
+const mediaTitle = computed(() =>
+  media.kind === 'voice' ? `语音播放：#${media.msgId}` : `图片查看：#${media.msgId}`
+)
+
+async function openMedia(row, kind) {
+  const seq = ++mediaSeq
+  media.kind = kind
+  media.msgId = row.messageId
+  media.name = row.fileName || ''
+  media.size = row.fileSize ?? null
+  media.url = ''
+  media.loading = true
+  media.visible = true
+  const src = await fetchMedia(`/api/admin/message/${row.messageId}/media`, { timeout: MEDIA_TIMEOUT })
+  if (seq === mediaSeq) {
+    media.url = src
+    media.loading = false
+  }
+}
+
+/** 从查看器里下载当前 blob（objectURL 由 fetchMedia 内部缓存，不在此 revoke，否则复用会断） */
+function saveMedia() {
+  if (!media.url) {
+    return
+  }
+  const a = document.createElement('a')
+  a.href = media.url
+  a.download = media.name || `message-${media.msgId}`
+  document.body.appendChild(a)
+  a.click()
+  document.body.removeChild(a)
+}
+
+/**
+ * 全文弹窗里下载文件消息的源文件，带 attachment 让后端回下载处置头。
+ * 按钮的置灰（fileExists === false）已经把「已删」挡在前面，这里是兜底：真取不到字节同样提示。
+ */
+async function downloadFile(row) {
+  detail.downloading = true
+  try {
+    const url = await fetchMedia(`/api/admin/message/${row.messageId}/media?disposition=attachment`, { timeout: MEDIA_TIMEOUT })
+    if (!url) {
+      ElMessage.error('源文件已被删除或下载超时')
+      return
+    }
+    const a = document.createElement('a')
+    a.href = url
+    a.download = row.fileName || `message-${row.messageId}`
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+  } finally {
+    detail.downloading = false
   }
 }
 
@@ -626,5 +772,25 @@ onMounted(() => {
 .hint-icon {
   color: #909399;
   margin-left: 2px;
+}
+
+.uname {
+  width: 210px;
+}
+
+.viewer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 80px;
+}
+
+.viewer :deep(.el-image) {
+  max-height: 60vh;
+  width: 100%;
+}
+
+.audio {
+  width: 100%;
 }
 </style>

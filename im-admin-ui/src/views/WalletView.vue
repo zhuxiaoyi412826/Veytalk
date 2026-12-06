@@ -1,7 +1,7 @@
 <template>
   <div class="wallet">
     <div class="toolbar">
-      <h2 class="page-title">钱包与礼物</h2>
+      <h2 class="page-title">资金管理</h2>
       <span class="grow" />
       <span v-if="overview" class="muted">数据截至 {{ formatDateTime(overview.generatedAt) }}</span>
       <el-button :loading="overviewLoading" @click="loadOverview">
@@ -97,8 +97,8 @@
       class="hint"
       :closable="false"
       type="warning"
-      title="「调整余额」是整个后台唯一能凭空造出货币的按钮，扣减也不允许把余额调成负数"
-      description="调账走的是用户侧同一条 credit/debit：条件 UPDATE 加同事务补一条 balance_after 流水，事由必填、操作人进备注，所以每一笔都查得到是谁在什么时候为什么改的。礼物目录只改上下架——不改价、不改名、不删行：im_gift_record 冗余了礼物名与成交单价，改价会让「今天卖 100、明天卖 10」变成两个人各执一词。送礼流水是账本，一个写动作都没有。"
+      title="「调整余额」与「批量调整」是整个后台唯一能凭空造出货币的按钮，扣减也不允许把余额调成负数"
+      description="调账走的是用户侧同一条 credit/debit：条件 UPDATE 加同事务补一条 balance_after 流水，事由必填、操作人进备注，所以每一笔都查得到是谁在什么时候为什么改的。冻结是资金总闸：扣上后充值、送礼、转账乃至后台调账全被拦下，先解冻再调账。礼物目录只改上下架——不改价、不改名、不删行：im_gift_record 冗余了礼物名与成交单价，改价会让「今天卖 100、明天卖 10」变成两个人各执一词。送礼流水与账本流水都是账本，本体一个写动作都没有——流水的「异常标记」写在附表 im_wallet_tx_flag 里，不改账本行。"
     />
 
     <el-tabs v-model="tab" class="mb" @tab-change="onTabChange">
@@ -171,15 +171,23 @@
                 <span class="num">{{ row.signLastDate || EMPTY_TEXT }}</span>
               </template>
             </el-table-column>
+            <el-table-column label="状态" width="80">
+              <template #default="{ row }">
+                <el-tag v-if="row.frozen === 1" effect="plain" size="small" type="danger">已冻结</el-tag>
+                <el-tag v-else effect="plain" size="small" type="success">正常</el-tag>
+              </template>
+            </el-table-column>
             <el-table-column label="变动时间" width="130">
               <template #default="{ row }">
                 <span class="num">{{ formatListTime(row.updateTime) }}</span>
               </template>
             </el-table-column>
-            <el-table-column fixed="right" label="操作" width="150">
+            <el-table-column fixed="right" label="操作" width="220">
               <template #default="{ row }">
                 <el-button text type="primary" @click="openWallet(row.userId)">档案</el-button>
                 <el-button text type="warning" @click="openAdjust(row)">调账</el-button>
+                <el-button v-if="row.frozen === 1" text type="success" @click="openFreeze(row, false)">解冻</el-button>
+                <el-button v-else text type="danger" @click="openFreeze(row, true)">冻结</el-button>
               </template>
             </el-table-column>
             <template #empty>
@@ -240,6 +248,11 @@
             <el-icon><Refresh /></el-icon>
             <span>查询</span>
           </el-button>
+          <span class="grow" />
+          <el-button :loading="exporting" @click="downloadTx">
+            <el-icon><Download /></el-icon>
+            <span>导出 CSV</span>
+          </el-button>
         </div>
 
         <el-alert
@@ -285,9 +298,24 @@
                 <span class="muted code">{{ refText(row) }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="备注" min-width="200" show-overflow-tooltip>
+            <el-table-column label="备注" min-width="180" show-overflow-tooltip>
               <template #default="{ row }">
                 <span>{{ row.remark || EMPTY_TEXT }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="标记" width="110">
+              <template #default="{ row }">
+                <el-tooltip v-if="row.flagStatus === 1 || row.flagStatus === 2" :content="row.flagReason || ''" placement="top">
+                  <el-tag :type="row.flagStatus === 1 ? 'danger' : 'success'" effect="plain" size="small">
+                    {{ row.flagStatus === 1 ? '疑似异常' : '已核实' }}
+                  </el-tag>
+                </el-tooltip>
+                <span v-else class="muted">-</span>
+              </template>
+            </el-table-column>
+            <el-table-column fixed="right" label="操作" width="100">
+              <template #default="{ row }">
+                <el-button text type="primary" @click="openFlag(row)">标记</el-button>
               </template>
             </el-table-column>
             <template #empty>
@@ -501,6 +529,294 @@
           </el-table>
         </el-card>
       </el-tab-pane>
+
+      <el-tab-pane label="AI 积分使用" name="aiPoints">
+        <el-row :gutter="16" class="ai-overview">
+          <el-col :lg="6" :md="12" :sm="12" :xs="24">
+            <el-card class="mb" shadow="never">
+              <div class="kpi">
+                <span class="kpi-value num out">{{ formatNumber(aiOverview?.totalSpent) }}</span>
+                <span class="muted">累计 AI 扣分</span>
+              </div>
+            </el-card>
+          </el-col>
+          <el-col :lg="6" :md="12" :sm="12" :xs="24">
+            <el-card class="mb" shadow="never">
+              <div class="kpi">
+                <span class="kpi-value num">{{ formatNumber(aiOverview?.todaySpent) }}</span>
+                <span class="muted">今日 AI 扣分</span>
+              </div>
+            </el-card>
+          </el-col>
+          <el-col :lg="6" :md="12" :sm="12" :xs="24">
+            <el-card class="mb" shadow="never">
+              <div class="kpi">
+                <span class="kpi-value num">{{ formatNumber(aiOverview?.textSpent) }}</span>
+                <span class="muted">文字扣分</span>
+              </div>
+            </el-card>
+          </el-col>
+          <el-col :lg="6" :md="12" :sm="12" :xs="24">
+            <el-card class="mb" shadow="never">
+              <div class="kpi">
+                <span class="kpi-value num">{{ formatNumber(aiOverview?.voiceSpent) }}</span>
+                <span class="muted">电话扣分</span>
+              </div>
+            </el-card>
+          </el-col>
+          <el-col :lg="6" :md="12" :sm="12" :xs="24">
+            <el-card class="mb" shadow="never">
+              <div class="kpi">
+                <span class="kpi-value num">{{ formatNumber(aiOverview?.videoSpent) }}</span>
+                <span class="muted">视频扣分</span>
+              </div>
+            </el-card>
+          </el-col>
+          <el-col :lg="6" :md="12" :sm="12" :xs="24">
+            <el-card class="mb" shadow="never">
+              <div class="kpi">
+                <span class="kpi-value num">{{ displayValue(aiOverview?.spendUsers) }}</span>
+                <span class="muted">扣费人数</span>
+              </div>
+            </el-card>
+          </el-col>
+          <el-col :lg="6" :md="12" :sm="12" :xs="24">
+            <el-card class="mb" shadow="never">
+              <div class="kpi">
+                <span class="kpi-value num in">{{ formatNumber(aiOverview?.rechargeTotal) }}</span>
+                <span class="muted">全站充值盘子</span>
+              </div>
+            </el-card>
+          </el-col>
+          <el-col :lg="6" :md="12" :sm="12" :xs="24">
+            <el-card class="mb" shadow="never">
+              <div class="kpi">
+                <span class="kpi-value num">{{ formatNumber(aiOverview?.balanceTotal) }}</span>
+                <span class="muted">全站余额合计</span>
+              </div>
+            </el-card>
+          </el-col>
+        </el-row>
+
+        <div class="filters">
+          <el-date-picker
+            v-model="aiRange"
+            :default-time="defaultTime"
+            class="range"
+            end-placeholder="结束"
+            start-placeholder="开始"
+            type="datetimerange"
+            unlink-panels
+            value-format="YYYY-MM-DDTHH:mm:ss"
+            @change="reloadAi"
+          />
+          <el-button :loading="aiLoading" @click="reloadAi">
+            <el-icon><Refresh /></el-icon>
+            <span>查询</span>
+          </el-button>
+        </div>
+
+        <el-card shadow="never">
+          <el-table v-loading="aiLoading" :data="aiRows">
+            <el-table-column label="用户" min-width="160">
+              <template #default="{ row }">
+                <div class="stack">
+                  <span class="ellipsis">{{ row.userName || DELETED_NAME }}</span>
+                  <span class="muted">#{{ row.userId }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column align="right" label="文字次数" width="90">
+              <template #default="{ row }">
+                <span class="num">{{ formatNumber(row.textCount) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column align="right" label="电话次数" width="90">
+              <template #default="{ row }">
+                <span class="num">{{ formatNumber(row.voiceCount) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column align="right" label="视频次数" width="90">
+              <template #default="{ row }">
+                <span class="num">{{ formatNumber(row.videoCount) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column align="right" label="电话分钟" width="90">
+              <template #default="{ row }">
+                <span class="num muted">{{ formatNumber(row.voiceMinutes) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column align="right" label="视频分钟" width="90">
+              <template #default="{ row }">
+                <span class="num muted">{{ formatNumber(row.videoMinutes) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column align="right" label="累计扣分" width="110">
+              <template #default="{ row }">
+                <span class="num strong out">{{ formatNumber(row.totalSpent) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column align="right" label="当前余额" width="100">
+              <template #default="{ row }">
+                <span class="num">{{ formatNumber(row.balance) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="最近使用" width="130">
+              <template #default="{ row }">
+                <span class="num">{{ formatListTime(row.lastUsedTime) }}</span>
+              </template>
+            </el-table-column>
+            <template #empty>
+              <el-empty description="还没有 AI 扣分记录" :image-size="80" />
+            </template>
+          </el-table>
+
+          <div class="pager">
+            <el-pagination
+              v-model:current-page="aiQuery.current"
+              v-model:page-size="aiQuery.size"
+              :page-sizes="[10, 20, 50]"
+              :total="aiTotal"
+              layout="total, sizes, prev, pager, next"
+              @size-change="reloadAi"
+              @current-change="loadAiPage"
+            />
+          </div>
+        </el-card>
+      </el-tab-pane>
+
+      <el-tab-pane label="充值套餐" name="package">
+        <div class="filters">
+          <span class="muted">前台按 sort 升序只展示上架套餐；下架仅前台隐藏，历史流水不受影响</span>
+          <span class="grow" />
+          <el-button :loading="pkgLoading" @click="loadPackages">
+            <el-icon><Refresh /></el-icon>
+            <span>刷新</span>
+          </el-button>
+          <el-button type="primary" @click="openPkgCreate">新增套餐</el-button>
+        </div>
+
+        <el-card shadow="never">
+          <el-table v-loading="pkgLoading" :data="packages">
+            <el-table-column label="排序" width="70">
+              <template #default="{ row }">
+                <span class="num">{{ displayValue(row.sort) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="套餐" min-width="150">
+              <template #default="{ row }">
+                <div class="stack">
+                  <span class="ellipsis">{{ row.name }}</span>
+                  <span class="muted">#{{ row.id }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="角标" width="100">
+              <template #default="{ row }">
+                <el-tag v-if="row.tag" effect="plain" size="small">{{ row.tag }}</el-tag>
+                <span v-else class="muted">-</span>
+              </template>
+            </el-table-column>
+            <el-table-column align="right" label="价格" width="100">
+              <template #default="{ row }">
+                <span class="num">{{ yuanText(row.price) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column align="right" label="到账积分" width="110">
+              <template #default="{ row }">
+                <span class="num strong">{{ formatNumber(row.points) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column align="right" label="赠送" width="90">
+              <template #default="{ row }">
+                <span class="num in">{{ row.bonus ? '+' + formatNumber(row.bonus) : '-' }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column align="right" label="合计" width="110">
+              <template #default="{ row }">
+                <span class="num">{{ formatNumber((Number(row.points) || 0) + (Number(row.bonus) || 0)) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="90">
+              <template #default="{ row }">
+                <el-tag :type="row.status === 1 ? 'success' : 'info'" effect="plain" size="small">
+                  {{ row.status === 1 ? '已上架' : '已下架' }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column fixed="right" label="操作" width="150">
+              <template #default="{ row }">
+                <el-button text type="primary" @click="openPkgEdit(row)">编辑</el-button>
+                <el-button v-if="row.status === 1" text type="warning" @click="togglePkg(row, false)">下架</el-button>
+                <el-button v-else text type="success" @click="togglePkg(row, true)">上架</el-button>
+              </template>
+            </el-table-column>
+            <template #empty>
+              <el-empty description="还没有充值套餐" :image-size="80" />
+            </template>
+          </el-table>
+        </el-card>
+      </el-tab-pane>
+
+      <el-tab-pane label="批量调整" name="batch">
+        <div class="filters">
+          <span class="muted">给名单里每人同一额度各调一笔；单批上限 200 人，重复 ID 自动去重</span>
+        </div>
+
+        <el-alert
+          class="hint"
+          :closable="false"
+          type="error"
+          title="批量入账与批量扣减同样是凭空造钱 / 抹钱，且每人一个独立事务——失败不整批回滚"
+          description="名单里被冻结、已注销或余额不够扣的号会逐条列在失败明细里，其余人照常落账；所以提交后务必把「失败」那一段抄下来补处理，而不是只看成功数。每笔都会生成独立的 type=adjust 流水并进操作审计。"
+        />
+
+        <el-card shadow="never">
+          <el-form label-width="88px" @submit.prevent>
+            <el-form-item label="用户名单">
+              <el-input
+                v-model="batch.userIdsText"
+                :rows="6"
+                placeholder="粘贴用户 ID，换行 / 逗号 / 空格分隔都行"
+                type="textarea"
+              />
+              <div class="muted tip">已识别 {{ batchIds.length }} 个有效 ID（去重后）</div>
+            </el-form-item>
+            <el-form-item label="变动额">
+              <el-input v-model="batch.delta" class="uid" type="number" placeholder="正数加、负数扣" />
+              <span class="muted tip" style="margin-left: 8px">每人各调这一笔额度</span>
+            </el-form-item>
+            <el-form-item label="事由">
+              <el-input
+                v-model="batch.reason"
+                :maxlength="80"
+                placeholder="必填，会连同操作人一起写进每人流水备注"
+                show-word-limit
+                :rows="2"
+                type="textarea"
+              />
+            </el-form-item>
+            <el-form-item>
+              <el-button :loading="batch.submitting" type="danger" @click="submitBatch">确认批量调整</el-button>
+            </el-form-item>
+          </el-form>
+
+          <template v-if="batch.result">
+            <el-divider />
+            <p class="result-line">
+              <span class="in strong">成功 {{ batch.result.successCount }}</span>
+              <span class="out strong" style="margin-left: 16px">失败 {{ batch.result.failureCount }}</span>
+            </p>
+            <el-table v-if="batch.result.failures?.length" :data="batch.result.failures" size="small">
+              <el-table-column label="失败明细（userId: 原因）" min-width="300">
+                <template #default="{ row }">
+                  <span class="out">{{ row }}</span>
+                </template>
+              </el-table-column>
+            </el-table>
+          </template>
+        </el-card>
+      </el-tab-pane>
     </el-tabs>
 
     <!-- 单人钱包档案：详情接口回同一个 AdminWalletDTO，顺带最近 10 条流水 -->
@@ -526,6 +842,11 @@
               <span class="num">{{ formatNumber(detail.wallet.totalConsumed) }}</span>
             </el-descriptions-item>
             <el-descriptions-item label="最近签到">{{ detail.wallet.signLastDate || EMPTY_TEXT }}</el-descriptions-item>
+            <el-descriptions-item label="资金状态">
+              <el-tag :type="detail.wallet.frozen === 1 ? 'danger' : 'success'" effect="plain" size="small">
+                {{ detail.wallet.frozen === 1 ? '已冻结' : '正常' }}
+              </el-tag>
+            </el-descriptions-item>
             <el-descriptions-item label="建档 / 变动">
               <span class="num">{{ formatListTime(detail.wallet.createTime) }} → {{ formatListTime(detail.wallet.updateTime) }}</span>
             </el-descriptions-item>
@@ -608,6 +929,100 @@
         <el-button :loading="adjust.submitting" type="warning" @click="submitAdjust">确认调整</el-button>
       </template>
     </el-dialog>
+
+    <!-- 冻结 / 解冻：资金总闸，扣上后充值、送礼、转账乃至后台调账全被拦 -->
+    <el-dialog v-model="freeze.visible" :title="freeze.on ? '冻结资金功能' : '解冻资金功能'" width="460px">
+      <el-form label-width="88px" @submit.prevent>
+        <el-form-item label="用户">
+          {{ freeze.row?.nickname || DELETED_NAME }} #{{ freeze.userId }}
+        </el-form-item>
+        <el-form-item label="事由">
+          <el-input
+            v-model="freeze.reason"
+            :maxlength="80"
+            placeholder="必填，进操作审计与日志"
+            show-word-limit
+            :rows="2"
+            type="textarea"
+          />
+        </el-form-item>
+      </el-form>
+      <div class="muted tip">
+        {{
+          freeze.on
+            ? '冻结后该用户的充值、送礼、转账入口全部停摆，后台调账也会被一并拦下（风控优先，先解冻再调账）。'
+            : '解冻后上述入口立即恢复，无需补数据——账本一直没动，只是闸门拉开。'
+        }}
+      </div>
+      <template #footer>
+        <el-button @click="freeze.visible = false">取消</el-button>
+        <el-button :loading="freeze.submitting" :type="freeze.on ? 'danger' : 'success'" @click="submitFreeze">
+          确认{{ freeze.on ? '冻结' : '解冻' }}
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 流水异常标记：写附表 im_wallet_tx_flag，账本本体不动 -->
+    <el-dialog v-model="flag.visible" title="流水异常标记" width="460px">
+      <div v-if="flag.row" class="muted tip block">标记的是流水 #{{ flag.txId }}（{{ flag.row.nickname || DELETED_NAME }} 的{{ txTypeText(flag.row.type) }}），只进附表，不改账本行。</div>
+      <el-form label-width="88px" @submit.prevent>
+        <el-form-item label="状态">
+          <el-radio-group v-model="flag.status">
+            <el-radio :value="1">疑似异常</el-radio>
+            <el-radio :value="2">已核实</el-radio>
+            <el-radio :value="0">撤销标记</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item v-if="flag.status !== 0" label="事由">
+          <el-input
+            v-model="flag.reason"
+            :maxlength="120"
+            placeholder="必填，列表悬浮标记列时展示"
+            show-word-limit
+            :rows="2"
+            type="textarea"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="flag.visible = false">取消</el-button>
+        <el-button :loading="flag.submitting" type="primary" @click="submitFlag">保存标记</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 充值套餐新增 / 编辑：price 存分，表单按元录入后换算；到账 = points + bonus -->
+    <el-dialog v-model="pkgDialog.visible" :title="pkgDialog.edit ? '编辑套餐' : '新增套餐'" width="480px">
+      <el-form label-width="90px" @submit.prevent>
+        <el-form-item label="套餐名">
+          <el-input v-model="pkgForm.name" :maxlength="20" show-word-limit placeholder="如：标准包" />
+        </el-form-item>
+        <el-form-item label="价格（元）">
+          <el-input v-model="pkgForm.priceYuan" type="number" placeholder="展示价，仅模拟支付用，可填小数" />
+        </el-form-item>
+        <el-form-item label="到账积分">
+          <el-input v-model="pkgForm.points" type="number" placeholder="基础到账积分，正整数" />
+        </el-form-item>
+        <el-form-item label="赠送积分">
+          <el-input v-model="pkgForm.bonus" type="number" placeholder="额外赠送，可为 0" />
+        </el-form-item>
+        <el-form-item label="角标">
+          <el-input v-model="pkgForm.tag" :maxlength="8" placeholder="如：最划算，可留空" />
+        </el-form-item>
+        <el-form-item label="排序">
+          <el-input v-model="pkgForm.sort" type="number" placeholder="升序展示" />
+        </el-form-item>
+        <el-form-item label="状态">
+          <el-radio-group v-model="pkgForm.status">
+            <el-radio :value="1">上架</el-radio>
+            <el-radio :value="0">下架</el-radio>
+          </el-radio-group>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="pkgDialog.visible = false">取消</el-button>
+        <el-button :loading="pkgDialog.submitting" type="primary" @click="submitPkg">保存</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -616,25 +1031,35 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   adjustWalletBalance,
+  adminWalletBatchAdjust,
+  adminWalletSetFrozen,
+  adminWalletTxExport,
+  adminWalletTxFlag,
   fetchGiftCatalog,
   fetchGiftRecordPage,
+  fetchWalletAiPage,
+  fetchWalletAiOverview,
   fetchWalletDetail,
   fetchWalletOverview,
   fetchWalletPage,
   fetchWalletTxPage,
+  fetchRechargePackages,
+  saveRechargePackage,
+  setRechargePackageStatus,
   setGiftStatus
 } from '@/api/admin'
 import { EMPTY_TEXT, displayValue, formatDateTime, formatListTime, formatNumber } from '@/utils/format'
 
 /**
- * 钱包与礼物（四期第五批）。
+ * 资金管理（四期第五批 + V1.0.11 资金运营台）。
  *
- * 四个页签是同一条钱路上的四种切法：谁有多少（台账）、每一笔怎么动的（账本流水）、
- * 礼物流向（送礼流水）、礼簿本身（目录）。顶部那八个数字是全站口径，与页签里的筛选条件无关，
+ * 五个页签是同一条钱路上的五种切法：谁有多少（台账）、每一笔怎么动的（账本流水）、
+ * 礼物流向（送礼流水）、礼簿本身（目录）、批量发钱/扣钱（批量调整）。顶部那八个数字是全站口径，与页签里的筛选条件无关，
  * 所以它只人手刷新——那几个 SUM 走的是全表扫描，轮询等于把 COUNT 直接打到库上。
  *
- * 全页唯一的危险按钮是「调账」，因此它被做成一个会当场算出结果的对话框：
- * 当前余额、变动额、调整后余额三行同屏，比事后看流水便宜一次后悔。
+ * 危险按钮是「调账」与「批量调整」，因此前者做成会当场算出结果的对话框，
+ * 后者把失败明细逐行摊开：不整批回滚的代价就是必须看见没成功的那几个名字。
+ * 冻结是总闸（frozen 列 + 行内开关），标记是附表（账本本体只增不改）。
  */
 
 /** 用户注销后 im_user 那行没了，但钱包行与流水行还在：说「已注销」而不是画个空 */
@@ -648,7 +1073,10 @@ const TX_TYPES = [
   { value: 'transfer', label: '转账' },
   { value: 'packet', label: '红包' },
   { value: 'refund', label: '红包退回' },
-  { value: 'live_pay', label: '付费入场' }
+  { value: 'live_pay', label: '付费入场' },
+  { value: 'ai_text', label: 'AI 文字' },
+  { value: 'ai_voice', label: 'AI 电话' },
+  { value: 'ai_video', label: 'AI 视频' }
 ]
 
 const tab = ref('wallet')
@@ -677,6 +1105,11 @@ const giftRecordRange = ref(null)
 const gifts = ref([])
 const giftLoading = ref(false)
 const giftLoaded = ref(false)
+
+const exporting = ref(false)
+const batch = reactive({ userIdsText: '', delta: '', reason: '', submitting: false, result: null })
+const freeze = reactive({ visible: false, submitting: false, userId: null, row: null, on: true, reason: '' })
+const flag = reactive({ visible: false, submitting: false, txId: null, row: null, status: 1, reason: '' })
 
 /** el-date-picker 的范围端点：开始那天取 00:00:00、结束那天取 23:59:59，不然「今天」会漏掉一整天 */
 const defaultTime = [new Date(2000, 0, 1, 0, 0, 0), new Date(2000, 0, 1, 23, 59, 59)]
@@ -803,7 +1236,7 @@ async function loadGifts() {
   }
 }
 
-/** 三个非默认页签首次点开才取数：一屏四个列表同时打四个请求，其中两个多半这一趟不会看 */
+/** 三个非默认页签首次点开才取数：一屏多个列表同时打多个请求，其中几个多半这一趟不会看（批量页签纯表单无需取数） */
 function onTabChange(name) {
   if (name === 'tx' && !txLoaded.value) {
     loadTxs()
@@ -811,6 +1244,11 @@ function onTabChange(name) {
     loadGiftRecords()
   } else if (name === 'gift' && !giftLoaded.value) {
     loadGifts()
+  } else if (name === 'aiPoints' && !aiLoaded.value) {
+    loadAiOverview()
+    loadAiPage()
+  } else if (name === 'package' && !pkgLoaded.value) {
+    loadPackages()
   }
 }
 
@@ -894,6 +1332,157 @@ async function toggleGift(row, onShelf) {
   }
 }
 
+/* ==================== 资金运营台（V1.0.11） ==================== */
+
+/** 粘贴进来的名单按非数字切分，过滤空段并去重：只滤纯数字，非数字段（昵称、表头）直接丢 */
+const batchIds = computed(() => {
+  const parts = String(batch.userIdsText || '').split(/[^0-9]+/).filter((item) => item)
+  return [...new Set(parts)]
+})
+
+async function submitBatch() {
+  const delta = Number(batch.delta)
+  if (!batchIds.value.length) {
+    ElMessage.warning('请先粘贴至少一个用户 ID')
+    return
+  }
+  if (batchIds.value.length > 200) {
+    ElMessage.warning('单批上限 200 人，当前 ' + batchIds.value.length + ' 个，请拆批提交')
+    return
+  }
+  if (!Number.isInteger(delta) || delta === 0) {
+    ElMessage.warning('请输入非零整数变动额')
+    return
+  }
+  if (!String(batch.reason || '').trim()) {
+    ElMessage.warning('请填写批量调整事由')
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      `将给 ${batchIds.value.length} 个账号各${delta > 0 ? '入账' : '扣减'} ${Math.abs(delta)} 积分，`
+        + '合计' + (delta > 0 ? '凭空造出' : '抹掉') + ` ${formatNumber(Math.abs(delta) * batchIds.value.length)}。`
+        + '每人一个独立事务，失败不整批回滚，这一步无法撤销。',
+      '确认批量调整',
+      { confirmButtonText: '确认执行', cancelButtonText: '取消', type: 'error' }
+    )
+  } catch {
+    return
+  }
+  batch.submitting = true
+  try {
+    batch.result = await adminWalletBatchAdjust(batchIds.value.join(','), delta, batch.reason.trim())
+    ElMessage.success(`批量调整完成：成功 ${batch.result.successCount}，失败 ${batch.result.failureCount}`)
+    // 台账页签若已加载过就重拉，把新余额带回去
+    if (wallets.value.length) {
+      loadWallets()
+    }
+  } catch {
+    // 接口层已弹提示；上一次结果不清空，方便对照重提
+  } finally {
+    batch.submitting = false
+  }
+}
+
+function openFreeze(row, on) {
+  freeze.userId = row.userId
+  freeze.row = row
+  freeze.on = on
+  freeze.reason = ''
+  freeze.visible = true
+}
+
+async function submitFreeze() {
+  if (!String(freeze.reason || '').trim()) {
+    ElMessage.warning('请填写冻结/解冻事由')
+    return
+  }
+  freeze.submitting = true
+  try {
+    const updated = await adminWalletSetFrozen(freeze.userId, freeze.on, freeze.reason.trim())
+    const row = wallets.value.find((item) => item.userId === freeze.userId)
+    if (row) {
+      row.frozen = freeze.on ? 1 : 0
+    }
+    if (detail.visible && detail.wallet?.userId === freeze.userId) {
+      detail.wallet = updated || { ...detail.wallet, frozen: freeze.on ? 1 : 0 }
+    }
+    freeze.visible = false
+    ElMessage.success(freeze.on ? '资金功能已冻结' : '资金功能已解冻')
+  } catch {
+    // 接口层已弹提示
+  } finally {
+    freeze.submitting = false
+  }
+}
+
+function openFlag(row) {
+  flag.txId = row.txId
+  flag.row = row
+  // 已有标记时回填当前状态与事由，方便改成「已核实」或直接撤销
+  flag.status = row.flagStatus === 1 || row.flagStatus === 2 ? row.flagStatus : 1
+  flag.reason = row.flagReason || ''
+  flag.visible = true
+}
+
+async function submitFlag() {
+  if (flag.status !== 0 && !String(flag.reason || '').trim()) {
+    ElMessage.warning('非撤销的标记必须写清事由')
+    return
+  }
+  flag.submitting = true
+  try {
+    const vo = await adminWalletTxFlag(flag.txId, flag.status, String(flag.reason || '').trim() || undefined)
+    const row = txs.value.find((item) => item.txId === flag.txId)
+    if (row) {
+      // 撤销时后端回 status=0，列表侧按「无标记」展示
+      row.flagStatus = vo ? vo.status : 0
+      row.flagReason = vo?.reason || ''
+    }
+    flag.visible = false
+    ElMessage.success('标记已保存')
+  } catch {
+    // 流水不存在/参数越界等已由接口层弹提示
+  } finally {
+    flag.submitting = false
+  }
+}
+
+/** 导出按当前筛选条件全量拉（不是只导当页），上限 5 万行由后端夹 */
+function txFilterParams() {
+  return {
+    userId: digitsOrUndefined(txQuery.userId),
+    type: txQuery.type || undefined,
+    keyword: txQuery.keyword || undefined,
+    minusOnly: txQuery.minusOnly || undefined,
+    startTime: txRange.value?.[0] || undefined,
+    endTime: txRange.value?.[1] || undefined
+  }
+}
+
+async function downloadTx() {
+  exporting.value = true
+  try {
+    const { blob, truncated } = await adminWalletTxExport(txFilterParams())
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '')
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `wallet-tx-${stamp}.csv`
+    a.click()
+    URL.revokeObjectURL(url)
+    if (truncated) {
+      ElMessage.warning('命中 5 万行上限，仅导出最近部分，请收窄时间窗分批导')
+    } else {
+      ElMessage.success('CSV 已开始下载')
+    }
+  } catch (err) {
+    ElMessage.error(err?.message || '导出失败')
+  } finally {
+    exporting.value = false
+  }
+}
+
 function txTypeText(type) {
   return TX_TYPES.find((item) => item.value === type)?.label || type || EMPTY_TEXT
 }
@@ -916,6 +1505,10 @@ function txTypeTag(type) {
     case 'transfer':
     case 'packet':
     case 'live_pay':
+      return 'danger'
+    case 'ai_text':
+    case 'ai_voice':
+    case 'ai_video':
       return 'danger'
     default:
       return 'info'
@@ -976,6 +1569,164 @@ function refText(row) {
   }
 }
 
+/* ==================== AI 积分使用与充值套餐（V1.0.14，沿用权限点 system:wallet） ==================== */
+
+const aiOverview = ref(null)
+const aiOverviewLoading = ref(false)
+const aiRows = ref([])
+const aiTotal = ref(0)
+const aiLoading = ref(false)
+const aiLoaded = ref(false)
+const aiQuery = reactive({ current: 1, size: 20 })
+const aiRange = ref(null)
+
+const packages = ref([])
+const pkgLoading = ref(false)
+const pkgLoaded = ref(false)
+const pkgDialog = reactive({ visible: false, submitting: false, edit: false })
+const pkgForm = reactive({ id: null, name: '', priceYuan: '', points: '', bonus: 0, tag: '', sort: 0, status: 1 })
+
+async function loadAiOverview() {
+  aiOverviewLoading.value = true
+  try {
+    aiOverview.value = await fetchWalletAiOverview()
+  } catch {
+    // 接口层已弹提示，保留上一次数字
+  } finally {
+    aiOverviewLoading.value = false
+  }
+}
+
+async function loadAiPage() {
+  aiLoading.value = true
+  try {
+    const page = await fetchWalletAiPage({
+      startTime: aiRange.value?.[0] || undefined,
+      endTime: aiRange.value?.[1] || undefined,
+      current: aiQuery.current,
+      size: aiQuery.size
+    })
+    aiRows.value = page.records || []
+    aiTotal.value = Number(page.total) || 0
+    aiLoaded.value = true
+  } catch {
+    // 保留上一次
+  } finally {
+    aiLoading.value = false
+  }
+}
+
+function reloadAi() {
+  aiQuery.current = 1
+  loadAiPage()
+}
+
+async function loadPackages() {
+  pkgLoading.value = true
+  try {
+    packages.value = (await fetchRechargePackages()) || []
+    pkgLoaded.value = true
+  } catch {
+    // 保留上一次
+  } finally {
+    pkgLoading.value = false
+  }
+}
+
+function openPkgCreate() {
+  pkgDialog.edit = false
+  Object.assign(pkgForm, {
+    id: null,
+    name: '',
+    priceYuan: '',
+    points: '',
+    bonus: 0,
+    tag: '',
+    sort: packages.value.length + 1,
+    status: 1
+  })
+  pkgDialog.visible = true
+}
+
+function openPkgEdit(row) {
+  pkgDialog.edit = true
+  Object.assign(pkgForm, {
+    id: row.id,
+    name: row.name,
+    priceYuan: row.price != null ? String(row.price / 100) : '',
+    points: row.points,
+    bonus: row.bonus ?? 0,
+    tag: row.tag || '',
+    sort: row.sort ?? 0,
+    status: row.status
+  })
+  pkgDialog.visible = true
+}
+
+async function submitPkg() {
+  if (!String(pkgForm.name || '').trim()) {
+    ElMessage.warning('请填写套餐名')
+    return
+  }
+  const price = Math.round(Number(pkgForm.priceYuan) * 100)
+  const points = Number(pkgForm.points)
+  const bonus = Number(pkgForm.bonus) || 0
+  if (!Number.isFinite(price) || price < 0) {
+    ElMessage.warning('价格（元）不合法')
+    return
+  }
+  if (!Number.isInteger(points) || points <= 0) {
+    ElMessage.warning('到账积分须为正整数')
+    return
+  }
+  if (!Number.isInteger(bonus) || bonus < 0) {
+    ElMessage.warning('赠送积分不合法')
+    return
+  }
+  pkgDialog.submitting = true
+  try {
+    await saveRechargePackage({
+      id: pkgForm.id,
+      name: pkgForm.name.trim(),
+      price,
+      points,
+      bonus,
+      tag: String(pkgForm.tag || '').trim() || undefined,
+      sort: Number(pkgForm.sort) || 0,
+      status: pkgForm.status
+    })
+    ElMessage.success(pkgDialog.edit ? '套餐已保存' : '套餐已新增')
+    pkgDialog.visible = false
+    loadPackages()
+  } catch {
+    // 接口层已弹提示
+  } finally {
+    pkgDialog.submitting = false
+  }
+}
+
+async function togglePkg(row, onShelf) {
+  try {
+    await setRechargePackageStatus(row.id, onShelf)
+    row.status = onShelf ? 1 : 0
+    ElMessage.success(onShelf ? '已上架' : '已下架')
+  } catch {
+    // 接口层已弹提示
+  }
+}
+
+/** 展示价格：库内单位为分，前端按元两位小数呈现 */
+function yuanText(price) {
+  if (price === null || price === undefined || price === '') {
+    return EMPTY_TEXT
+  }
+  const num = Number(price)
+  if (!Number.isFinite(num)) {
+    return String(price)
+  }
+  return '¥' + (num / 100).toFixed(2)
+}
+
 onMounted(() => {
   loadOverview()
   loadWallets()
@@ -1013,6 +1764,10 @@ onMounted(() => {
 
 .overview {
   margin-bottom: -8px;
+}
+
+.ai-overview {
+  margin-bottom: 4px;
 }
 
 .stack {
@@ -1090,5 +1845,10 @@ onMounted(() => {
 .hint-icon {
   color: #909399;
   margin-left: 2px;
+}
+
+.result-line {
+  font-size: 14px;
+  margin: 0 0 12px;
 }
 </style>

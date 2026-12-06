@@ -9,6 +9,7 @@ import { useGroupStore } from '@/stores/group'
 import { useCallStore } from '@/stores/call'
 import { useGroupcallStore } from '@/stores/groupcall'
 import { useLinkmicStore } from '@/stores/linkmic'
+import { useMeetingStore } from '@/stores/meeting'
 import { useAnnounceStore } from '@/stores/announce'
 import { on, connect, send as wsSend } from './socket'
 import { summarize, useConversationStore } from '@/stores/conversation'
@@ -61,6 +62,7 @@ export function installWsDispatch() {
   const call = useCallStore()
   const groupcall = useGroupcallStore()
   const linkmic = useLinkmicStore()
+    const meeting = useMeetingStore()
   const announce = useAnnounceStore()
 
   // 点系统通知要跳到对应会话。notify 那层不认识 router（它也不该认识），
@@ -212,6 +214,12 @@ export function installWsDispatch() {
         wsSend('call', { action: 'reject', callId: data.callId, reason: 'busy-group-call' })
         return
       }
+      // 会议与通话是第四套独立的忙线键（服务端互不相认，已知取舍）：正在开会时代接 1:1 邀约，
+      // 两个全屏媒体会话会叠在一起抢同一颗摄像头
+      if (data && data.action === 'invite' && meeting.busy) {
+        wsSend('call', { action: 'reject', callId: data.callId, reason: 'busy-meeting' })
+        return
+      }
       call.onSignal(data)
     })
   )
@@ -224,12 +232,21 @@ export function installWsDispatch() {
         wsSend('groupcall', { action: 'reject', callId: data.callId, reason: 'busy-call' })
         return
       }
+      if (data && data.action === 'invite' && meeting.busy) {
+        wsSend('groupcall', { action: 'reject', callId: data.callId, reason: 'busy-meeting' })
+        return
+      }
       groupcall.onSignal(data)
     })
   )
 
   // 直播连麦信令：整帧交给连麦 store（request/accept/offer/answer/ice/leave/reject/failed，按 linkAction 裁决）
   disposers.push(on('linkmic-signal', (packet) => linkmic.onSignal(packet.data)))
+
+  // 多人会议信令：整帧交给会议 store（roster/member-join/member-leave/state/floor-changed/offer/answer/ice/end/failed）。
+  // 会议无 invite 帧（建房后凭码/列表加入，服务端不定向邀请），故本通道无需跨类型拒回分支；
+  // 反方向（我在开会时 call/groupcall 的 invite 到达）的拒回已分别在上面两个 handler 里做
+  disposers.push(on('meeting-signal', (packet) => meeting.onSignal(packet.data)))
 
   disposers.push(
     on('kickout', (packet) => {
@@ -241,9 +258,10 @@ export function installWsDispatch() {
       friend.reset()
       // 没确认完的公告也要清：否则下一个账号登录会在自己的界面上看到上一个账号的公告栏
       announce.reset()
-      ElMessageBox.alert(data.reason || '账号已在其他设备登录', '下线通知', {
+      ElMessageBox.alert(kickoutHtml(data), '下线通知', {
         confirmButtonText: '重新登录',
-        type: 'warning'
+        type: 'warning',
+        dangerouslyUseHTMLString: true
       })
         .catch(() => {})
         .finally(() => {
@@ -434,6 +452,66 @@ function handleNotify(data, { conversation, friend, group, auth }) {
     return
   }
 
+  /**
+   * 交友配对成功：后端给两个人都推这一帧。
+   *
+   * 发起滑动那一侧的交友页已经拿 HTTP 返回弹了「去聊天 / 继续刷」的框，所以这里不再
+   * 补一个 toast（一次喜欢弹三层是穿帮），但通知与系统消息仍旧发：它是那张
+   * 「以后能从通知历史里找回这个会话」的凭证，两边的历史都要留得下。
+   */
+  if (data.bizType === 'match-success') {
+    // 会话是刚建的，本地列表里没有，不刷一下点进通知会看到一个找不到归属的会话 id
+    conversation.fetchList()
+    ElNotification({
+      title: '配对成功',
+      message: `${data.nickname || '有人'} 和你互相喜欢了`,
+      type: 'success',
+      onClick: () => {
+        if (data.conversationId) {
+          router.push({ name: 'chat', params: { conversationId: asId(data.conversationId) } })
+        }
+      }
+    })
+    notifySystem('配对成功', `${data.nickname || '有人'} 和你互相喜欢了`, {
+      tag: 'match-success',
+      onOpen: () => {
+        if (data.conversationId) {
+          router.push({ name: 'chat', params: { conversationId: asId(data.conversationId) } })
+        }
+      }
+    })
+    return
+  }
+
+  /**
+   * 资料违规处置（1.0.10）：管理员标记后后端已把昵称重置成随机用户名 / 头像清除，
+   * 这一帧只是告知结果。必须重拉一次 /auth/me：本地 userInfo 还留着违规前的旧昵称，
+   * 不刷新的话界面上「被重置了」和「还是原来那个名字」会同时存在。
+   * 点通知直达个人资料页——解除的唯一路径就是用户自己重新设置，把入口放在最近的地方。
+   */
+  if (data.bizType === 'profile-violation') {
+    const scope = Number(data.violationType || 0)
+    const parts = []
+    if (scope & 1) {
+      parts.push(`昵称已重置为「${data.nickname || '随机用户名'}」`)
+    }
+    // avatarCleared 与 bit1 是同一件事的两种写法，认任一即可，防后端字段演进漏判
+    if ((scope & 2) || data.avatarCleared) {
+      parts.push('头像已清除')
+    }
+    const message = `${data.reason || '资料内容违规'}。${parts.join('、') || '资料已被重置'}，重新设置后自动解除限制`
+    ElNotification({
+      title: '资料已被管理员重置',
+      message,
+      type: 'warning',
+      duration: 0,
+      onClick: () => router.push({ name: 'profile' })
+    })
+    notifySystem('资料已被管理员重置', message, { tag: 'profile-violation', onOpen: () => router.push({ name: 'profile' }) })
+    auth.loadCurrentUser()
+    return
+  }
+
   // 全服公告：判重、通知、待确认列表都在 stores/announce 里（补拉那一路共用同一个集合），
   // 这一层只负责把 WS 那一帧交过去，不在这里自己记「弹过没有」——两处各记一份必然漂移
   if (data.action === 'announce') {
@@ -520,4 +598,39 @@ function handleGroupJoinNotify(data, group) {
     })
     notifySystem('入群申请被拒绝', message, { tag: 'join-rejected' })
   }
+}
+
+/**
+ * 把 kickout 报文拼成一句能看懂的话。
+ *
+ * 后端从 1.0.9 起在 detail 里多带三样：顶掉你的那台设备名、它的 IP、发生时间
+ * （见 WsSessionManager.kickoutPacket，固定键 reason / userId 不会被盖掉）。
+ * 只给 IP 不给城市：本系统没接归属地库，凭一个 IP 编出「来自某市」是编造而不是推理。
+ *
+ * 弹窗开了 dangerouslyUseHTMLString，所以这里必须自己转义：设备名来自对方客户端上送的
+ * X-Device-Name（后端只截断不改写），不转义就是一条现成的 XSS。
+ */
+function kickoutHtml(data) {
+  const reason = escapeHtml(data.reason || '账号已在其他设备登录')
+  const parts = []
+  if (data.deviceName) {
+    parts.push(`设备：${escapeHtml(String(data.deviceName))}`)
+  }
+  if (data.ip) {
+    parts.push(`IP：${escapeHtml(String(data.ip))}`)
+  }
+  if (data.time) {
+    parts.push(`时间：${escapeHtml(String(data.time))}`)
+  }
+  return parts.length
+    ? `${reason}<br><span style="color:#909399;font-size:12px">${parts.join(' · ')}</span>`
+    : reason
+}
+
+function escapeHtml(value) {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
 }

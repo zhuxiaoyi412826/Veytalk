@@ -3,14 +3,21 @@
     <div class="settings__inner">
       <header class="settings__head">
         <h2 class="settings__title">设置</h2>
-        <el-button link type="primary" :icon="User" @click="router.push({ name: 'profile' })">
-          编辑个人信息
-        </el-button>
+        <div class="settings__head-ops">
+          <!-- 12 张卡默认全收，先给一个一键展开的口子：想从头到尾扫一遍的人不该被迫点十二下 -->
+          <el-button link type="primary" @click="toggleAllCards">{{ allCardsOpen ? '收起全部' : '展开全部' }}</el-button>
+          <el-button link type="primary" :icon="User" @click="router.push({ name: 'profile' })">
+            编辑个人信息
+          </el-button>
+        </div>
       </header>
 
       <!-- ==================== 一、外观设置 ==================== -->
-      <section class="settings__card">
-        <div class="settings__card-title">外观设置</div>
+      <section class="settings__card" :class="{ 'is-collapsed': !isCardOpen('appearance') }">
+        <button type="button" class="settings__card-title" :aria-expanded="isCardOpen('appearance')" @click="toggleCard('appearance')">
+          <el-icon class="settings__caret" :class="{ 'is-open': isCardOpen('appearance') }"><ArrowRight /></el-icon>
+          <span>外观设置</span>
+        </button>
 
         <div class="settings__row">
           <div class="settings__label">
@@ -151,8 +158,11 @@
       </section>
 
       <!-- ==================== 二、消息行为设置 ==================== -->
-      <section class="settings__card">
-        <div class="settings__card-title">消息行为</div>
+      <section class="settings__card" :class="{ 'is-collapsed': !isCardOpen('message') }">
+        <button type="button" class="settings__card-title" :aria-expanded="isCardOpen('message')" @click="toggleCard('message')">
+          <el-icon class="settings__caret" :class="{ 'is-open': isCardOpen('message') }"><ArrowRight /></el-icon>
+          <span>消息行为</span>
+        </button>
 
         <div class="settings__row">
           <div class="settings__label">
@@ -226,11 +236,25 @@
             <el-option label="1440p" value="1440" />
           </el-select>
         </div>
+
+        <div class="settings__row">
+          <div class="settings__label">
+            <span>位置消息默认地图</span>
+            <span class="settings__desc">点聊天里的位置卡片时用哪家地图打开；选「每次询问」则每次都弹选择框（聊天窗里勾「记住我的选择」会写到这里）</span>
+          </div>
+          <el-select v-model="mapProvider" style="width: 140px">
+            <el-option label="每次询问" value="" />
+            <el-option v-for="item in MAP_PROVIDERS" :key="item.key" :label="item.label" :value="item.key" />
+          </el-select>
+        </div>
       </section>
 
       <!-- ==================== 三、消息提醒 ==================== -->
-      <section class="settings__card">
-        <div class="settings__card-title">消息提醒</div>
+      <section class="settings__card" :class="{ 'is-collapsed': !isCardOpen('notify') }">
+        <button type="button" class="settings__card-title" :aria-expanded="isCardOpen('notify')" @click="toggleCard('notify')">
+          <el-icon class="settings__caret" :class="{ 'is-open': isCardOpen('notify') }"><ArrowRight /></el-icon>
+          <span>消息提醒</span>
+        </button>
         <div class="settings__notice">
           这一组只管这台设备要不要提醒，与单个会话的「免打扰」是两个层面（免打扰优先，但被 @ 我会打破它）。
           桌面客户端的系统通知由主进程弹，不受浏览器授权约束；纯浏览器需要用户先授权，而且
@@ -289,8 +313,11 @@
       </section>
 
       <!-- ==================== 四、隐私与安全 ==================== -->
-      <section class="settings__card">
-        <div class="settings__card-title">隐私与安全</div>
+      <section class="settings__card" :class="{ 'is-collapsed': !isCardOpen('privacy') }">
+        <button type="button" class="settings__card-title" :aria-expanded="isCardOpen('privacy')" @click="toggleCard('privacy')">
+          <el-icon class="settings__caret" :class="{ 'is-open': isCardOpen('privacy') }"><ArrowRight /></el-icon>
+          <span>隐私与安全</span>
+        </button>
 
         <div class="settings__row">
           <div class="settings__label">
@@ -317,9 +344,169 @@
         </div>
       </section>
 
-      <!-- ==================== 五、远程控制录屏审计 ==================== -->
-      <section class="settings__card">
-        <div class="settings__card-title">远程控制录屏审计</div>
+      <!-- ==================== 五、钱包与积分 ====================
+           站内积分不涉真实货币：充值走后端模拟支付桩（D1 降级模式），所以文案里必须留着
+           「模拟」两个字，不能让人以为真付了钱。额度上下界与签到赠送额一律读服务端下发的
+           配置（GET /wallet），前端不另写一套数字——两边漂移就会出现「前端能提交、后端拒收」。
+           钱包被平台关掉时不整块隐藏：余额与流水仍是用户的数据，藏起来等于不让人查账；
+           只把两个会动钱的按钮禁用，并留一句说明。 -->
+      <section class="settings__card" :class="{ 'is-collapsed': !isCardOpen('wallet') }">
+        <button type="button" class="settings__card-title" :aria-expanded="isCardOpen('wallet')" @click="toggleCard('wallet')">
+          <el-icon class="settings__caret" :class="{ 'is-open': isCardOpen('wallet') }"><ArrowRight /></el-icon>
+          <span>钱包与积分</span>
+        </button>
+
+        <div v-if="!wallet.loaded" class="settings__notice">正在读取钱包信息…</div>
+        <div v-else-if="!wallet.enabled" class="settings__notice">
+          钱包功能当前已由平台关闭，充值与签到暂停；余额和历史积分明细仍可在这里查看，恢复后接着用。
+        </div>
+        <div v-else class="settings__notice">
+          积分是站内虚拟值，<b>不涉真实货币、不可提现、不支持反向兑换人民币</b>；充值本轮走模拟支付，点了就到账，不会产生任何真实扣款。
+        </div>
+
+        <div class="settings__row">
+          <div class="settings__label">
+            <span>当前积分</span>
+            <span class="settings__desc">送礼、付费入场、转账与红包都从这里扣；发出去的红包没人领会在到期后自动退回</span>
+          </div>
+          <div class="settings__bg">
+            <span class="settings__points">{{ wallet.balance }}</span>
+            <el-button link type="primary" :icon="Refresh" @click="loadWallet">刷新</el-button>
+          </div>
+        </div>
+
+        <div class="settings__row">
+          <div class="settings__label">
+            <span>每日签到</span>
+            <span class="settings__desc">每天赠送 {{ wallet.checkinBonus }} 积分，按自然日去重（今天签过再点服务端会拒）</span>
+          </div>
+          <el-button
+            type="primary"
+            plain
+            :loading="wallet.checking"
+            :disabled="!wallet.enabled || wallet.signedToday"
+            @click="onCheckin"
+          >
+            {{ wallet.signedToday ? '今日已签到' : '签到' }}
+          </el-button>
+        </div>
+
+        <div class="settings__row">
+          <div class="settings__label">
+            <span>充值积分（模拟）</span>
+            <span class="settings__desc">单笔 {{ wallet.rechargeMin }} ~ {{ wallet.rechargeMax }} 积分，上下界由服务端配置给出；限流每分钟 10 次</span>
+          </div>
+          <div class="settings__bg">
+            <el-input-number
+              v-model="rechargeAmount"
+              :min="wallet.rechargeMin"
+              :max="wallet.rechargeMax"
+              :step="100"
+              size="small"
+              style="width: 150px"
+            />
+            <el-button
+              v-for="n in rechargeQuick"
+              :key="n"
+              size="small"
+              :disabled="!wallet.enabled"
+              @click="rechargeAmount = n"
+            >
+              {{ n }}
+            </el-button>
+            <el-button
+              type="primary"
+              :loading="wallet.recharging"
+              :disabled="!wallet.enabled"
+              @click="onRecharge"
+            >
+              充值
+            </el-button>
+          </div>
+        </div>
+
+        <div class="settings__row">
+          <div class="settings__label">
+            <span>AI 面试计费</span>
+            <span class="settings__desc">{{ aiChargeText }}</span>
+          </div>
+          <el-button link type="primary" @click="loadAiCharge">刷新</el-button>
+        </div>
+
+        <div class="settings__row settings__row--stack">
+          <div class="settings__label">
+            <span>AI 充值套餐</span>
+            <span class="settings__desc">面试按积分扣，选套餐模拟支付后按「到账」立即加到余额；价格与积分均可后台调整</span>
+          </div>
+          <div v-if="packages.loading" class="settings__notice">正在读取充值套餐…</div>
+          <div v-else-if="!packages.items.length" class="settings__desc">暂无可购买的套餐，可改用上方「充值积分（模拟）」直接充值</div>
+          <div v-else class="settings__packages">
+            <div v-for="pkg in packages.items" :key="pkg.id" class="settings__package">
+              <span v-if="pkg.tag" class="settings__package-tag">{{ pkg.tag }}</span>
+              <div class="settings__package-name">{{ pkg.name }}</div>
+              <div class="settings__package-points">
+                {{ pkg.total }} 积分<span v-if="Number(pkg.bonus) > 0">（含赠送 {{ pkg.bonus }}）</span>
+              </div>
+              <div class="settings__package-price">¥{{ (Number(pkg.price) / 100).toFixed(2) }}</div>
+              <el-button
+                type="primary"
+                size="small"
+                plain
+                :loading="pkg.id === packages.buyingId"
+                :disabled="!wallet.enabled"
+                @click="onBuyPackage(pkg)"
+              >
+                立即购买
+              </el-button>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings__row settings__row--stack">
+          <div class="settings__label">
+            <span>积分明细</span>
+            <span class="settings__desc">账本只增不改，共 {{ tx.total }} 条；按发生时间倒序，一次加载 {{ tx.size }} 条</span>
+          </div>
+          <div class="settings__bg">
+            <el-select v-model="tx.type" placeholder="全部类型" clearable size="small" style="width: 140px" @change="loadTx(true)">
+              <el-option v-for="item in TX_TYPES" :key="item.value" :label="item.label" :value="item.value" />
+            </el-select>
+            <el-button size="small" :icon="Refresh" :loading="tx.loading" @click="loadTx(true)">刷新</el-button>
+          </div>
+
+          <div v-if="tx.rows.length" class="settings__tx">
+            <div v-for="item in tx.rows" :key="item.txId" class="settings__tx-row">
+              <div class="settings__tx-main">
+                <span class="settings__tx-name">{{ txTypeLabel(item.type) }}</span>
+                <span class="settings__tx-amount" :class="item.amount < 0 ? 'is-out' : 'is-in'">
+                  {{ item.amount < 0 ? '' : '+' }}{{ item.amount }}
+                </span>
+              </div>
+              <div class="settings__tx-sub">
+                <span class="settings__tx-remark">{{ item.remark || txTypeLabel(item.type) }}</span>
+                <span>{{ formatDateTime(item.createTime) }} · 余额 {{ item.balanceAfter }}</span>
+              </div>
+            </div>
+            <el-button
+              v-if="tx.rows.length < tx.total"
+              link
+              type="primary"
+              :loading="tx.loading"
+              @click="loadTx(false)"
+            >
+              加载更多
+            </el-button>
+          </div>
+          <div v-else-if="!tx.loading" class="settings__desc">还没有积分变动记录（充值、签到、送礼或转账后这里才会有行）</div>
+        </div>
+      </section>
+
+      <!-- ==================== 六、远程控制录屏审计 ==================== -->
+      <section class="settings__card" :class="{ 'is-collapsed': !isCardOpen('remote') }">
+        <button type="button" class="settings__card-title" :aria-expanded="isCardOpen('remote')" @click="toggleCard('remote')">
+          <el-icon class="settings__caret" :class="{ 'is-open': isCardOpen('remote') }"><ArrowRight /></el-icon>
+          <span>远程控制录屏审计</span>
+        </button>
         <div class="settings__notice">
           仅桌面端提供：录屏要把视频写进本机指定目录，浏览器既没有这个权限，也不应在用户不知情下落地录像文件，
           因此 Web 端整体关闭该功能。录制范围只有远控画面本身，不含本端的工具栏与聊天窗口；
@@ -394,9 +581,12 @@
         </div>
       </section>
 
-      <!-- ==================== 六、本地缓存 ==================== -->
-      <section class="settings__card">
-        <div class="settings__card-title">本地缓存</div>
+      <!-- ==================== 七、本地缓存 ==================== -->
+      <section class="settings__card" :class="{ 'is-collapsed': !isCardOpen('cache') }">
+        <button type="button" class="settings__card-title" :aria-expanded="isCardOpen('cache')" @click="toggleCard('cache')">
+          <el-icon class="settings__caret" :class="{ 'is-open': isCardOpen('cache') }"><ArrowRight /></el-icon>
+          <span>本地缓存</span>
+        </button>
         <div class="settings__notice">
           本地缓存不是云端备份：清理浏览器数据 / 卸载客户端 / 换设备后缓存即丢失，
           可随时重新登录由服务端按需补齐历史；重要记录请用下方「导出」自行备份。
@@ -450,9 +640,12 @@
         </div>
       </section>
 
-      <!-- ==================== 七、桌面端设置（仅 Electron） ==================== -->
-      <section v-if="isDesktop" class="settings__card">
-        <div class="settings__card-title">桌面端设置</div>
+      <!-- ==================== 八、桌面端设置（仅 Electron） ==================== -->
+      <section v-if="isDesktop" class="settings__card" :class="{ 'is-collapsed': !isCardOpen('desktop') }">
+        <button type="button" class="settings__card-title" :aria-expanded="isCardOpen('desktop')" @click="toggleCard('desktop')">
+          <el-icon class="settings__caret" :class="{ 'is-open': isCardOpen('desktop') }"><ArrowRight /></el-icon>
+          <span>桌面端设置</span>
+        </button>
 
         <div class="settings__row">
           <div class="settings__label">
@@ -501,14 +694,17 @@
         </div>
       </section>
 
-      <!-- ==================== 八、高级设置 ==================== -->
-      <section class="settings__card">
-        <div class="settings__card-title">高级设置</div>
+      <!-- ==================== 九、高级设置 ==================== -->
+      <section class="settings__card" :class="{ 'is-collapsed': !isCardOpen('advanced') }">
+        <button type="button" class="settings__card-title" :aria-expanded="isCardOpen('advanced')" @click="toggleCard('advanced')">
+          <el-icon class="settings__caret" :class="{ 'is-open': isCardOpen('advanced') }"><ArrowRight /></el-icon>
+          <span>高级设置</span>
+        </button>
 
         <div class="settings__row">
           <div class="settings__label">
             <span>前端调试日志</span>
-            <span class="settings__desc">开启后在浏览器控制台输出连接与消息日志</span>
+            <span class="settings__desc">开启后桌面端在右上角浮层实时显示连接与消息日志（可拖拽，关闭浮层时导出为文件并自动复制到剪贴板）；Web 端输出到浏览器控制台</span>
           </div>
           <el-switch v-model="debugLog" />
         </div>
@@ -575,9 +771,12 @@
         </div>
       </section>
 
-      <!-- ==================== 八、账号 ==================== -->
-      <section class="settings__card">
-        <div class="settings__card-title">账号</div>
+      <!-- ==================== 十、账号 ==================== -->
+      <section class="settings__card" :class="{ 'is-collapsed': !isCardOpen('account') }">
+        <button type="button" class="settings__card-title" :aria-expanded="isCardOpen('account')" @click="toggleCard('account')">
+          <el-icon class="settings__caret" :class="{ 'is-open': isCardOpen('account') }"><ArrowRight /></el-icon>
+          <span>账号</span>
+        </button>
         <div class="settings__row">
           <div class="settings__label">
             <span>退出登录</span>
@@ -595,12 +794,15 @@
         </div>
       </section>
 
-      <!-- ==================== 九、意见反馈 ====================
+      <!-- ==================== 十一、意见反馈 ====================
            给用户一个「有话想说」的正式入口：类型码表由服务端给出（前端不自造串），
            正文入库前 trim、空串拒收。提交端点登录即可达、按用户限流，不设权限点——
            加权限点等于把大多数用户挡在门外，与功能初衷相反。 -->
-      <section class="settings__card">
-        <div class="settings__card-title">意见反馈</div>
+      <section class="settings__card" :class="{ 'is-collapsed': !isCardOpen('feedback') }">
+        <button type="button" class="settings__card-title" :aria-expanded="isCardOpen('feedback')" @click="toggleCard('feedback')">
+          <el-icon class="settings__caret" :class="{ 'is-open': isCardOpen('feedback') }"><ArrowRight /></el-icon>
+          <span>意见反馈</span>
+        </button>
 
         <el-form
           ref="feedbackFormRef"
@@ -653,12 +855,15 @@
         </el-form>
       </section>
 
-      <!-- ==================== 十、法律与隐私 ====================
+      <!-- ==================== 十二、法律与隐私 ====================
            合规要求的「便捷入口」：个保法与各类应用商店审核都要在应用内能随时看到
            隐私政策与用户协议，不能只藏在注册页那一个勾选框里（人注册完就不再看第二眼）。
            链接开在新的公示页而不是站内弹窗：那份文本要能打印、能收藏、能发给别人。 -->
-      <section class="settings__card">
-        <div class="settings__card-title">法律与隐私</div>
+      <section class="settings__card" :class="{ 'is-collapsed': !isCardOpen('legal') }">
+        <button type="button" class="settings__card-title" :aria-expanded="isCardOpen('legal')" @click="toggleCard('legal')">
+          <el-icon class="settings__caret" :class="{ 'is-open': isCardOpen('legal') }"><ArrowRight /></el-icon>
+          <span>法律与隐私</span>
+        </button>
 
         <div v-for="item in agreement.list" :key="item.code" class="settings__row">
           <div class="settings__label">
@@ -697,13 +902,14 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Download, FolderOpened, Picture, Refresh, RefreshLeft, SwitchButton, Tools, User, DeleteFilled, Promotion } from '@element-plus/icons-vue'
+import { ArrowRight, Download, FolderOpened, Picture, Refresh, RefreshLeft, SwitchButton, Tools, User, DeleteFilled, Promotion } from '@element-plus/icons-vue'
 import ServerDebugDialog from '@/components/ServerDebugDialog.vue'
 import { canDebug, sourceLabel, sourceTagType } from '@/utils/servercfg'
 import { getServerBridge } from '@/utils/serverBridge'
 import { serverBaseInfo } from '@/utils/env'
 import { signOut } from '@/stores'
 import { useSettingsStore, THEME_COLORS, FONT_FAMILIES } from '@/stores/settings'
+import { MAP_PROVIDERS } from '@/utils/geo'
 import { useChatStore } from '@/stores/chat'
 import { useConversationStore } from '@/stores/conversation'
 import { useAgreementStore } from '@/stores/agreement'
@@ -715,6 +921,9 @@ import { fetchDefaultRecordDir, openRecordDir, pickRecordDir, recordSupported } 
 import { exportConversationMessages } from '@/api/message'
 import { cancelAccount } from '@/api/user'
 import { submitFeedback } from '@/api/feedback'
+import { fetchWallet, fetchWalletTx, checkin as checkinApi, recharge as rechargeApi, fetchPackages, buyPackage } from '@/api/wallet'
+import { fetchInterviewStatus } from '@/api/ai'
+import { formatDateTime } from '@/utils/format'
 import { notifyCapability, requestNotifyPermission, previewChime } from '@/utils/notify'
 
 defineOptions({ name: 'Settings' })
@@ -744,6 +953,78 @@ function formatEffective(value) {
 
 const themeColors = THEME_COLORS
 const fontFamilies = FONT_FAMILIES
+
+/* ------------------------------ 卡片折叠 ------------------------------ */
+
+/**
+ * 12 张设置卡片的折叠状态，默认全部收起。
+ *
+ * 展开的那几张记在 sessionStorage 而不是 localStorage：「默认折叠」说的是新一次进入时的
+ * 初始态，会话级存储刚好既能撑住站内来回切栏目与刷新，又不会把上次关标签前展开的卡片
+ * 当成这一次的开页状态。
+ *
+ * 存的是「展开集合」而不是「折叠集合」：将来再加一张卡片，它天然落在默认折叠那一侧，
+ * 不必先往这份表里补一条。
+ */
+const CARD_OPEN_KEY = 'im-settings-card-open'
+const CARD_KEYS = [
+  'appearance',
+  'message',
+  'notify',
+  'privacy',
+  'wallet',
+  'remote',
+  'cache',
+  'desktop',
+  'advanced',
+  'account',
+  'feedback',
+  'legal'
+]
+
+function readOpenCards() {
+  try {
+    const raw = sessionStorage.getItem(CARD_OPEN_KEY)
+    return new Set(raw ? JSON.parse(raw) : [])
+  } catch {
+    // 无痕模式下访问 storage 会直接抛：折叠只是观感功能，不该把整页设置带崩
+    return new Set()
+  }
+}
+
+const openCards = ref(readOpenCards())
+
+function isCardOpen(key) {
+  return openCards.value.has(key)
+}
+
+function writeOpenCards(set) {
+  try {
+    sessionStorage.setItem(CARD_OPEN_KEY, JSON.stringify([...set]))
+  } catch {
+    // 存不下就算了，本次会话内的折叠照常可用
+  }
+}
+
+function toggleCard(key) {
+  const next = new Set(openCards.value)
+  if (next.has(key)) {
+    next.delete(key)
+  } else {
+    next.add(key)
+  }
+  openCards.value = next
+  writeOpenCards(next)
+}
+
+// 桌面端那张卡在 Web 下整块不渲染，但仍占一个键位：展开全部时一并记上，不影响渲染
+const allCardsOpen = computed(() => CARD_KEYS.every((key) => openCards.value.has(key)))
+
+function toggleAllCards() {
+  const next = allCardsOpen.value ? new Set() : new Set(CARD_KEYS)
+  openCards.value = next
+  writeOpenCards(next)
+}
 
 /** 背景图以 data URL 存进 localStorage，过大易撞配额，这里限 2MB */
 const MAX_BG_BYTES = 2 * 1024 * 1024
@@ -781,6 +1062,7 @@ const showReadReceipt = setting('showReadReceipt')
 const imagePreview = setting('imagePreview')
 const autoPlay = setting('autoPlay')
 const liveQuality = setting('liveQuality')
+const mapProvider = setting('mapProvider')
 const chatWatermark = setting('chatWatermark')
 const previewNoDownload = setting('previewNoDownload')
 const shareMultiDevice = setting('shareMultiDevice')
@@ -1242,6 +1524,215 @@ async function onReset() {
   ElMessage.success('已恢复默认设置')
 }
 
+/* ------------------------------ 钱包与积分 ------------------------------ */
+
+/**
+ * 流水类型码表：与后端 ImConstants.WALLET_TX_* 一一对应，文案沿用后台 WalletView 的 TX_TYPES，
+ * 只把「后台调整」写成「平台调整」——用户不需要知道是哪个后台动的。
+ * 真新增一个类型串时这里要跟着补；漏了不报错，只会原样显示英文串（可接受的降级）。
+ */
+const TX_TYPES = [
+  { value: 'recharge', label: '充值' },
+  { value: 'gift', label: '送礼' },
+  { value: 'checkin', label: '签到' },
+  { value: 'adjust', label: '平台调整' },
+  { value: 'transfer', label: '转账' },
+  { value: 'packet', label: '红包' },
+  { value: 'refund', label: '红包退回' },
+  { value: 'live_pay', label: '付费入场' },
+  { value: 'ai_text', label: 'AI 文字' },
+  { value: 'ai_voice', label: 'AI 电话' },
+  { value: 'ai_video', label: 'AI 视频' }
+]
+const TX_TYPE_LABELS = TX_TYPES.reduce((map, item) => ({ ...map, [item.value]: item.label }), {})
+
+function txTypeLabel(type) {
+  return TX_TYPE_LABELS[type] || type || '其他'
+}
+
+/**
+ * 钱包面板状态。字段全从 GET /wallet 来，包拮上下界与签到赠送额——前端不硬编码任何金额边界。
+ * checking/recharging 是两个独立的进行中标志：签到与充值可以各自转自己的圈，不互相拖。
+ */
+const wallet = reactive({
+  loaded: false,
+  enabled: true,
+  balance: 0,
+  checkinBonus: 0,
+  signedToday: false,
+  rechargeMin: 1,
+  rechargeMax: 1000,
+  checking: false,
+  recharging: false
+})
+
+const rechargeAmount = ref(0)
+
+/** 充值快捷额度：只列落在服务端上下界内的，避免出现点了必被拒的按钮 */
+const rechargeQuick = computed(() =>
+  [100, 500, 1000, 5000].filter((n) => n >= wallet.rechargeMin && n <= wallet.rechargeMax)
+)
+
+const tx = reactive({ rows: [], total: 0, current: 1, size: 20, loading: false, type: '' })
+
+/**
+ * AI 充值套餐（V1.0.14）：只回上架档位，点「立即购买」走模拟支付后立即刷新余额与明细。
+ * buyingId 记正在下的单，让对应按钮转圈、防连点。
+ */
+const packages = reactive({ items: [], loading: false, buyingId: '' })
+
+async function loadPackages() {
+  packages.loading = true
+  try {
+    packages.items = (await fetchPackages()) || []
+  } catch {
+    // silent：套餐拉不到不值得弹红，退化成「暂无套餐用自由充值」
+    packages.items = []
+  } finally {
+    packages.loading = false
+  }
+}
+
+async function onBuyPackage(pkg) {
+  try {
+    await ElMessageBox.confirm(
+      `确认购买「${pkg.name}」，支付 ¥${(Number(pkg.price) / 100).toFixed(2)}（模拟，不产生真实扣款）后立即到账 ${pkg.total} 积分？`,
+      '购买 AI 充值套餐',
+      { confirmButtonText: '确认购买', cancelButtonText: '取消', type: 'warning' }
+    )
+  } catch {
+    return
+  }
+  packages.buyingId = pkg.id
+  try {
+    applyWallet(await buyPackage(pkg.id))
+    ElMessage.success(`购买成功，+${pkg.total} 积分（模拟支付）`)
+    loadTx(true)
+  } catch {
+    // 错误提示由 request.js 统一弹
+  } finally {
+    packages.buyingId = ''
+  }
+}
+
+/** AI 面试计费概况：从 /api/ai/interview/status 的 quota 读三档单价，只作说明展示 */
+const aiCharge = reactive({ loaded: false, unlimited: false, textPoints: 0, voiceRate: 0, videoRate: 0 })
+const aiChargeText = computed(() => {
+  if (!aiCharge.loaded) {
+    return '正在读取 AI 计费信息…'
+  }
+  if (aiCharge.unlimited) {
+    return '当前 AI 护栏已关闭或服务端未接钱包，面试调用不扣积分'
+  }
+  return `文字 ${aiCharge.textPoints} 积分/条 · 电话 ${aiCharge.voiceRate} 积分/分钟 · 视频 ${aiCharge.videoRate} 积分/分钟（通话按分钟向上取整），余额不足时面试页会引导充值`
+})
+
+async function loadAiCharge() {
+  try {
+    const status = await fetchInterviewStatus()
+    const q = (status && status.quota) || {}
+    aiCharge.textPoints = Number(q.textPoints || 0)
+    aiCharge.voiceRate = Number(q.voicePointsPerMinute || 0)
+    aiCharge.videoRate = Number(q.videoPointsPerMinute || 0)
+    aiCharge.unlimited = q.unlimited === true || q.pointsEnabled === false
+  } catch {
+    // silent：拉不到就当「未接通」，这一屏其余设置照常用
+  } finally {
+    aiCharge.loaded = true
+  }
+}
+
+function applyWallet(vo) {
+  if (!vo) {
+    return
+  }
+  wallet.enabled = vo.enabled !== false
+  wallet.balance = Number(vo.balance || 0)
+  wallet.checkinBonus = Number(vo.checkinBonus || 0)
+  wallet.signedToday = !!vo.signedToday
+  wallet.rechargeMin = Number(vo.rechargeMin ?? 1)
+  wallet.rechargeMax = Number(vo.rechargeMax ?? 1000)
+  // 默认给下界而不是 0：输入框停在 0 会让「充值」按钮看上去能点、提交又被服务端拒
+  if (!rechargeAmount.value || rechargeAmount.value < wallet.rechargeMin) {
+    rechargeAmount.value = wallet.rechargeMin
+  }
+}
+
+/** fetchWallet 是 silent 的（钱包未开时不该弹一屏红），失败就只标记 loaded、按默认值渲染 */
+async function loadWallet() {
+  try {
+    applyWallet(await fetchWallet())
+  } catch {
+    // 余额拿不到不值得报错打扰：这一屏其它设置项照样能用，用户自己会点「刷新」
+  } finally {
+    wallet.loaded = true
+  }
+}
+
+async function onCheckin() {
+  wallet.checking = true
+  try {
+    applyWallet(await checkinApi())
+    ElMessage.success(`签到成功，+${wallet.checkinBonus} 积分`)
+    loadTx(true)
+  } catch {
+    // 失败提示已由 request.js 弹过（重复签到、钱包已关、钱包被冻结都在这条路上），不再叠一层
+  } finally {
+    wallet.checking = false
+  }
+}
+
+async function onRecharge() {
+  const amount = Number(rechargeAmount.value)
+  if (!Number.isFinite(amount) || amount < wallet.rechargeMin || amount > wallet.rechargeMax) {
+    ElMessage.warning(`单笔充值需在 ${wallet.rechargeMin} ~ ${wallet.rechargeMax} 积分之间`)
+    return
+  }
+  wallet.recharging = true
+  try {
+    applyWallet(await rechargeApi(amount))
+    ElMessage.success(`已充值 ${amount} 积分（模拟支付，未产生真实扣款）`)
+    loadTx(true)
+  } catch {
+    // 同上：错误提示由 request.js 统一弹
+  } finally {
+    wallet.recharging = false
+  }
+}
+
+/**
+ * 积分明细分页。reset=true 回到第一页（换筛选、手动刷新、刚动完账），false 往后追加一页。
+ * 用「加载更多」而不是分页器：设置页里一个列表不值得摆整套 pagination。
+ */
+async function loadTx(reset) {
+  if (reset) {
+    tx.current = 1
+  } else {
+    tx.current += 1
+  }
+  tx.loading = true
+  try {
+    const page = await fetchWalletTx({ current: tx.current, size: tx.size, type: tx.type || undefined })
+    const records = page?.records || []
+    tx.rows = reset ? records : tx.rows.concat(records)
+    tx.total = Number(page?.total || 0)
+  } catch {
+    if (!reset) {
+      // 翻页没成就别把页码推进，否则下次「加载更多」会跳过中间那一页
+      tx.current -= 1
+    }
+  } finally {
+    tx.loading = false
+  }
+}
+
+onMounted(() => {
+  loadWallet()
+  loadTx(true)
+  loadPackages()
+  loadAiCharge()
+})
+
 /* ------------------------------ 退出登录 ------------------------------ */
 
 // 与「个人信息」页的退出入口同一套流程：确认 → signOut 清本地态 → 回登录页
@@ -1377,6 +1868,12 @@ async function onCancelAccount() {
   font-weight: 600;
 }
 
+.settings__head-ops {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
 .settings__card {
   padding: 8px 20px;
   background: var(--im-panel);
@@ -1384,11 +1881,46 @@ async function onCancelAccount() {
   border-radius: var(--im-radius);
 }
 
+/* 标题现在是个按钮（原生就能 Tab 聚焦与回车触发，不必再补 role / tabindex / keyup 那一套）：
+   把浏览器默认的边框底色清掉，看上去仍是原来那行小标题 */
 .settings__card-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
   padding: 14px 0 6px;
+  border: 0;
+  background: none;
+  font-family: inherit;
   font-size: 15px;
   font-weight: 600;
   color: var(--im-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.settings__card-title:hover {
+  opacity: 0.75;
+}
+
+.settings__caret {
+  font-size: 12px;
+  transition: transform 0.15s ease;
+}
+
+.settings__caret.is-open {
+  transform: rotate(90deg);
+}
+
+/* 折叠靠「藏掉标题以外的直接子元素」实现，没给 12 张卡各套一层 body 容器：
+   页内无 el-dialog，也没有需要在收起态留在 DOM 里的东西，而包一层要动 24 处结构，
+   漏一处就是整页白屏。代价是以后给卡片加直属子元素时得记得它会被这一条盖住。 */
+.settings__card.is-collapsed > :not(.settings__card-title) {
+  display: none;
+}
+
+.settings__card.is-collapsed .settings__card-title {
+  padding-bottom: 14px;
 }
 
 .settings__notice {
@@ -1544,6 +2076,117 @@ async function onCancelAccount() {
   display: flex;
   justify-content: center;
   padding: 4px 0 24px;
+}
+
+/* 钱包与积分：余额是个要一眼看清的数字，字号压过四周的说明文字 */
+.settings__points {
+  font-size: 22px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings__packages {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.settings__package {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 14px 12px;
+  border: 1px solid var(--im-border);
+  border-radius: 10px;
+  text-align: center;
+}
+
+.settings__package-tag {
+  position: absolute;
+  top: -8px;
+  right: 8px;
+  padding: 1px 8px;
+  font-size: 12px;
+  color: #fff;
+  background: var(--im-primary);
+  border-radius: 10px;
+}
+
+.settings__package-name {
+  font-weight: 600;
+}
+
+.settings__package-points {
+  font-size: 13px;
+  color: var(--im-text-secondary, inherit);
+}
+
+.settings__package-price {
+  margin-bottom: 4px;
+  font-size: 18px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings__tx {
+  display: flex;
+  flex-direction: column;
+  padding: 6px 12px;
+  border: 1px solid var(--im-border);
+  border-radius: 8px;
+}
+
+.settings__tx-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 0;
+  border-bottom: 1px dashed var(--im-border);
+  font-size: 13px;
+}
+
+.settings__tx-row:last-of-type {
+  border-bottom: 0;
+}
+
+.settings__tx-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.settings__tx-name {
+  font-weight: 600;
+}
+
+/* 红绿不依赖主题变量（项目里没有 --im-success/--im-danger），取 EP 中间调，浅色深色都能读 */
+.settings__tx-amount {
+  font-variant-numeric: tabular-nums;
+}
+
+.settings__tx-amount.is-in {
+  color: #67c23a;
+}
+
+.settings__tx-amount.is-out {
+  color: #f56c6c;
+}
+
+.settings__tx-sub {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--im-text-secondary);
+}
+
+.settings__tx-remark {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 @media (max-width: 768px) {

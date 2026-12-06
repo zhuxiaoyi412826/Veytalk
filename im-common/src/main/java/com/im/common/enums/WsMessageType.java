@@ -35,6 +35,16 @@ public enum WsMessageType {
      * {@code linkAction} 是同一个取向）。
      */
     GROUPCALL("groupcall"),
+    /**
+     * 多人会议（直播板块，9 人全 mesh + floor 控场）信令上行
+     * （join/leave/offer/answer/ice/state/floor/mute/kick），子类型见 data.action；建房走 REST。
+     *
+     * <p>同样不并入 {@link #GROUPCALL}：群通话的成员资格绑定群（查 GroupSpi），而会议是
+     * 「凭 meetingId/会议码加入的独立房间」，且多出 floor（发言权）与主持人控制语义。
+     * 与 {@link #LINKMIC}、{@link #GROUPCALL} 当年另立的判断一致：宁可多一个类型，
+     * 也不改写已经跑通的分支。
+     */
+    MEETING("meeting"),
 
     /* ---------- 下行（服务端 -> 客户端） ---------- */
     /** 发送结果回执，携带服务端消息 ID 与 seq */
@@ -80,6 +90,8 @@ public enum WsMessageType {
     LINKMIC_SIGNAL("linkmic-signal"),
     /** 群通话信令下行：花名册、成员进/出、邀请到达、被拒/离开，以及按 toUserId 精确转发的协商帧 */
     GROUPCALL_SIGNAL("groupcall-signal"),
+    /** 多人会议信令下行：在群通话形状之上多 floor-changed（发言人变更广播）与被踢/散会等原因帧 */
+    MEETING_SIGNAL("meeting-signal"),
     /** 闪照已被查看并销毁的通知：任一成员首次查看后推给会话全员（含查看者自己的其他设备） */
     FLASH_NOTIFY("flash-notify"),
     /** 错误响应 */

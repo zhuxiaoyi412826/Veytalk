@@ -4,6 +4,7 @@ import cn.dev33.satoken.annotation.SaCheckLogin;
 import com.im.ai.dto.req.InterviewChatRequest;
 import com.im.ai.dto.req.InterviewTtsRequest;
 import com.im.ai.service.AudioService;
+import com.im.ai.service.AiGuardService;
 import com.im.ai.service.InterviewAuditService;
 import com.im.ai.service.InterviewService;
 import com.im.common.api.Result;
@@ -20,6 +21,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
@@ -51,15 +53,34 @@ public class InterviewController {
     private final AudioService audioService;
 
     @Operation(summary = "面试对话（SSE 流式）",
-            description = "请求体携带完整对话历史（空数组=开始新面试）；响应为 text/event-stream，"
-                    + "事件：delta（增量文本 JSON）、done（本轮结束）、error（失败原因 JSON）")
+            description = "请求体携带完整对话历史（空数组=开始新面试）与 channel（text=文字/realtime=电话视频）；"
+                    + "响应为 text/event-stream，事件：delta（增量文本 JSON）、done（本轮结束）、error（失败原因 JSON）。"
+                    + "text 通道成功一轮扣一条文字额度，realtime 通道受实时时长池门控")
     @RateLimit(count = 20, seconds = 60, dimension = RateLimit.Dimension.USER, key = "ai.interview.chat")
     @PostMapping(value = "/chat", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter chat(@RequestBody @Valid InterviewChatRequest request) {
         // 5 分钟：给「模型排队 + 长回答」留足余量，超时会触发 onTimeout 由容器收尾
         SseEmitter emitter = new SseEmitter(300_000L);
-        interviewService.chatAsync(request.getMessages(), emitter);
+        interviewService.chatAsync(request.getMessages(), request.getChannel(), emitter);
         return emitter;
+    }
+
+    @Operation(summary = "开始实时通话（电话/视频）",
+            description = "进入电话或视频面试时调用，mode=voice/video（默认 voice）；服务端按当前余额推导最长可通话时长，"
+                    + "返回积分概况（pointsEnabled/balance/mode/rate/maxSeconds）；上一通若未收尾会先按墙钟结算并扣分。余额不够一分钟拒 10010")
+    @RateLimit(count = 20, seconds = 60, dimension = RateLimit.Dimension.USER, key = "ai.interview.rt.start")
+    @PostMapping("/realtime/start")
+    public Result<Map<String, Object>> realtimeStart(
+            @RequestParam(value = "mode", required = false, defaultValue = "voice") String mode) {
+        return Result.ok(interviewService.startRealtime(mode));
+    }
+
+    @Operation(summary = "结束实时通话（电话/视频）",
+            description = "挂断或切出通话时调用，服务端按墙钟结算本通时长（向上取整分钟）扣分并记 ai_voice/ai_video 流水，返回最新积分概况")
+    @RateLimit(count = 30, seconds = 60, dimension = RateLimit.Dimension.USER, key = "ai.interview.rt.stop")
+    @PostMapping("/realtime/stop")
+    public Result<Map<String, Object>> realtimeStop() {
+        return Result.ok(interviewService.stopRealtime());
     }
 
     @Operation(summary = "面试官状态",
@@ -76,10 +97,12 @@ public class InterviewController {
 
     @Operation(summary = "语音转文字（ASR）",
             description = "multipart 上传 16k 单声道 WAV（前端 utils/audioRec.js 自编码），返回 {text}；"
+                    + "channel=text（按住说话）受文字额度门控、channel=realtime（通话内）受实时时长门控；"
                     + "转写文本进普通消息流，后续问答仍走 /chat SSE")
     @RateLimit(count = 30, seconds = 60, dimension = RateLimit.Dimension.USER, key = "ai.interview.asr")
     @PostMapping("/asr")
-    public Result<Map<String, String>> asr(@RequestPart("file") MultipartFile file) {
+    public Result<Map<String, String>> asr(@RequestPart("file") MultipartFile file,
+                                           @RequestParam(defaultValue = "text") String channel) {
         String contentType = file.getContentType();
         if (contentType == null || !contentType.startsWith("audio/")) {
             throw new BusinessException(ResultCode.AI_ASR_FAILED.getCode(), "只接受音频文件（16k 单声道 WAV）");
@@ -90,7 +113,10 @@ public class InterviewController {
         } catch (IOException e) {
             throw new BusinessException(ResultCode.AI_ASR_FAILED.getCode(), "读取上传音频失败，请重试");
         }
-        return Result.ok(Map.of("text", audioService.transcribe(bytes)));
+        // 按住说话的 ASR 归文字池（条数在 /chat 上扣），通话内的 ASR 归实时池（不逐次扣）
+        String scene = "realtime".equals(channel)
+                ? AiGuardService.SCENE_INTERVIEW_RT_CHAT : AiGuardService.SCENE_INTERVIEW_TEXT;
+        return Result.ok(Map.of("text", audioService.transcribe(bytes, "wav", scene)));
     }
 
     @Operation(summary = "文字合成朗读（TTS）",

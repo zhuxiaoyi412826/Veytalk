@@ -4,6 +4,7 @@ import cn.dev33.satoken.annotation.SaCheckLogin;
 import cn.dev33.satoken.annotation.SaCheckPermission;
 import com.im.admin.dto.vo.ConfigItemVO;
 import com.im.admin.dto.vo.SensitiveFilterVO;
+import com.im.admin.audit.AdminOperation;
 import com.im.admin.service.AdminConfigService;
 import com.im.common.api.Result;
 import com.im.common.constant.ImConstants;
@@ -55,6 +56,7 @@ public class AdminConfigController {
 
     @Operation(summary = "切换敏感词过滤开关",
             description = "热切换内存开关并落库，全服立即生效；重启后由库内那一行盖回来（不再是配置文件的值）。日志里记下操作人")
+    @AdminOperation(module = "config", action = "敏感词开关", critical = true, targetExpr = "'sensitive-filter:' + #enabled")
     @PutMapping("/sensitive-filter")
     public Result<SensitiveFilterVO> toggleSensitiveFilter(
             @Parameter(description = "true 开启过滤，false 关闭") @RequestParam("enabled") Boolean enabled) {
@@ -75,6 +77,7 @@ public class AdminConfigController {
             description = "值一律以字符串传（{@code true} / {@code 120}）：先按白名单校 key，再校类型与取值范围，"
                     + "两者都过才落库、才改运行态。不在白名单里的 key 回 14010，超范围回 400。"
                     + "本节点立即生效，其他节点最迟 30 秒后收敛")
+    @AdminOperation(module = "config", action = "修改配置", critical = true, targetExpr = "#key + '=' + #value")
     @PutMapping("/item")
     public Result<ConfigItemVO> updateItem(
             @Parameter(description = "配置键，必须是 /item 返回列表里的某一项") @RequestParam("key") String key,
@@ -86,6 +89,7 @@ public class AdminConfigController {
             description = "物理删掉 im_config 里那一行并把运行态写回启动默认值，此后这一项重新跟随配置文件。"
                     + "是删行而不是把值写成默认值：留下那一行，「改配置文件就能跟着变」的语义就永久丢了，"
                     + "而界面上看不出差别")
+    @AdminOperation(module = "config", action = "恢复默认", critical = true, targetExpr = "#key")
     @DeleteMapping("/item")
     public Result<ConfigItemVO> resetItem(
             @Parameter(description = "配置键") @RequestParam("key") String key) {

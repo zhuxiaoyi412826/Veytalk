@@ -44,6 +44,12 @@ public class AdminAiOverviewDTO implements Serializable {
     /** 今日耗时（毫秒，含失败） */
     private Long todayMs;
 
+    /** 全历史总 token（V1.0.14 大模型消耗，厂商未回的行计 0） */
+    private Long totalTokens;
+
+    /** 今日总 token（V1.0.14） */
+    private Long todayTokens;
+
     /** 用过 AI 的去重人数（全历史） */
     private Long activeUsers;
 
@@ -75,5 +81,7 @@ public class AdminAiOverviewDTO implements Serializable {
         private Long totalMs;
         /** 累计调用次数 */
         private Long calls;
+        /** 累计总 token（V1.0.14，供按 token 倒序的消耗榜） */
+        private Long totalTokens;
     }
 }

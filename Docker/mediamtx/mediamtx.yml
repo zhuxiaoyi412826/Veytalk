@@ -1,0 +1,49 @@
+# ============================================================================
+# MediaMTX v1.21.4 —— 手机开播 WHIP(WebRTC) 专用配置
+# 由 IM 直播对接方案改写：只启用 WHIP 推流 + HLS 播放，关闭 RTMP/RTSP/SRT 减小暴露面。
+# 运行时路径：D:\software\Githup\mediamtx_v1.21.4_windows_amd64\mediamtx.yml（本文件为其仓库副本）
+#
+# 端口：8889/tcp WHIP 信令 | 8189/udp WebRTC 媒体 | 8888/tcp HLS 播放 | 127.0.0.1:9997 管理 API
+# 推流路径约定：live/{roomId}_{streamKey}/whip ；HLS：/{path}/index.m3u8
+# ============================================================================
+
+logLevel: info
+# 绝对路径，避免开机计划任务的工作目录不同导致日志散落
+logFile: D:\software\Githup\mediamtx_v1.21.4_windows_amd64\mediamtx.log
+
+# ---- 管理 API：仅绑回环，供后端关播踢流；手机连不到、也不需要防火墙放行 ----
+api: true
+apiAddress: 127.0.0.1:9997
+
+# ---- 关闭本方案用不到的协议（v1.21 默认 rtmp/rtsp/srt 都是开的，必须显式关）----
+rtmp: false
+rtsp: false
+srt: false
+metrics: false
+pprof: false
+
+# ---- HLS 输出：观众端 ExoPlayer / 浏览器 / VLC 拉流 ----
+hls: true
+hlsAddress: :8888
+hlsVariant: lowLatency        # 低延迟；若某播放器不兼容可改 mpegts
+
+# ---- WebRTC / WHIP 推流 ----
+webrtc: true
+webrtcAddress: :8889          # WHIP 信令：HTTP POST SDP
+webrtcLocalUDPAddress: :8189  # WebRTC 媒体面（SRTP, UDP）；不放通则信令 201 但黑屏无画面
+webrtcLocalTCPAddress: :8443   # ICE-over-TCP 兜底：热点/NAT 封 UDP 时媒体改走 TCP（TCP 路径已验证可达），需放行入站 TCP 8443
+webrtcIPsFromInterfaces: false # 只通告下面 additionalHosts 那一个可达 IP；杜绝以太网卡(192.168.1.2)这类手机够不到的干扰候选把 ICE 拖到握手超时
+webrtcAdditionalHosts: [10.84.51.197]   # set by set-live-ip.ps1
+webrtcHandshakeTimeout: 20s    # 放宽 ICE 握手窗口，给 UDP 失败回退 TCP 留时间
+webrtcAllowOrigins: ["*"]     # 注意：键名是复数 Origins（对接文档写成单数是错的）
+
+# ---- 推流鉴权：MediaMTX 每次 publish/read 前回调后端 /api/live/mtx/auth，200 放行/401 拒绝 ----
+# ★ 端口是 8080（不是对接文档写的 8088）；?secret= 必须与后端环境变量 IM_LIVE_MTX_HOOK_SECRET 逐字一致。
+authMethod: http
+authHTTPAddress: http://127.0.0.1:8080/api/live/mtx/auth?secret=415eee97229514d30b69902dc7bf20619f3557a605f29af1
+
+paths:
+  all_others:
+    # 方式 B（断流实时关播，可选）：需后端 /api/live/mtx/unpublish 就绪（已实现）且系统 PATH 有 curl.exe。
+    # 默认走方式 A——App 心跳超时 60s 由后端自动关播，画面最多多挂 60s。
+    # runOnUnpublish: curl.exe -s -X POST "http://127.0.0.1:8080/api/live/mtx/unpublish?path=%MTX_PATH%"

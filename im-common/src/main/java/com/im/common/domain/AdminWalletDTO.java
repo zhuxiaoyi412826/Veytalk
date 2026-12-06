@@ -54,6 +54,15 @@ public class AdminWalletDTO implements Serializable {
     /** 最近一次签到的自然日，从未签到为 null */
     private LocalDate signLastDate;
 
+    /**
+     * 冻结总闸（V1.0.11）：0 正常 1 冻结。
+     *
+     * <p>冻住的是用户侧全部金流（credit/debit/recharge 统一抛 13015），后台 adjust
+     * 走同一路径也受控——所以台账里这一列是「这个账户能不能动钱」的唯一判据，
+     * 冻结/解冻入口在资金运营台，带事由并落审计。
+     */
+    private Integer frozen;
+
     /** 钱包行创建时间 */
     private LocalDateTime createTime;
 

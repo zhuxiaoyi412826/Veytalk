@@ -148,9 +148,6 @@
 
     <!-- 我的收藏：跨会话的私人收藏夹，点一行跳回那条消息并高亮 -->
     <FavoritesDialog v-model="favoritesVisible" :current-conversation-id="conversation.activeId" />
-
-    <!-- 桌面端调试日志浮层 -->
-    <DebugLogOverlay v-if="showDebugOverlay" />
   </div>
 </template>
 
@@ -162,7 +159,6 @@ import { MuteNotification, Refresh, Search, Star } from '@element-plus/icons-vue
 import UserAvatar from '@/components/UserAvatar.vue'
 import ContextMenu from '@/components/ContextMenu.vue'
 import FavoritesDialog from '@/components/FavoritesDialog.vue'
-import DebugLogOverlay from '@/components/DebugLogOverlay.vue'
 import ChatWindow from './ChatWindow.vue'
 import { useConversationStore } from '@/stores/conversation'
 import { useFriendStore } from '@/stores/friend'
@@ -190,9 +186,6 @@ const chat = useChatStore()
 
 /** 「我的收藏」面板开关 */
 const favoritesVisible = ref(false)
-
-/** 桌面端调试日志浮层：仅在 debugLog 开启 + Electron 环境下渲染 */
-const showDebugOverlay = computed(() => settings.debugLog && typeof window !== 'undefined' && !!window.imBridge)
 
 function isActive(item) {
   return sameId(item.conversationId, conversation.activeId)

@@ -1,6 +1,7 @@
 package com.im.user.controller;
 
 import cn.dev33.satoken.annotation.SaCheckLogin;
+import com.im.common.api.PageResult;
 import com.im.common.api.Result;
 import com.im.common.security.ratelimit.RateLimit;
 import com.im.common.util.SecurityUtil;
@@ -9,7 +10,9 @@ import com.im.user.dto.req.RechargeRequest;
 import com.im.user.dto.req.TransferRequest;
 import com.im.user.dto.vo.PacketClaimVO;
 import com.im.user.dto.vo.PacketVO;
+import com.im.user.dto.vo.AiPackageVO;
 import com.im.user.dto.vo.WalletActionVO;
+import com.im.user.dto.vo.WalletTxVO;
 import com.im.user.dto.vo.WalletVO;
 import com.im.user.service.RedPacketService;
 import com.im.user.service.TransferService;
@@ -24,7 +27,10 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+
+import java.util.List;
 
 /**
  * 钱包接口：余额与礼物目录查询、模拟充值、每日签到、用户间转账与红包，全部需要登录。
@@ -34,6 +40,10 @@ import org.springframework.web.bind.annotation.RestController;
  * <p>转账与发红包返回 {@link WalletActionVO}（新余额 + 那条已落库的消息）而不是只回一个成功标记：
  * 12/13 型消息客户端不能自己 POST，这次调用就是它们唯一的产生点，不把消息体带回去，
  * 当前这一端就只能等 WebSocket 回放（而多端共享开关关掉时，用户会看到「点了转账但毫无反应」）。
+ *
+ * <p>积分明细（{@code GET /tx}）只读本人：账本里既有余额快照又有消费事由，属个人数据，
+ * 跨用户查看走后台 {@code /api/admin/wallet/tx}。它和余额查询一样不加限流——
+ * 一个带主键倒序的分页读，成本比 {@code GET /wallet}（要拼整份礼物目录）还低。
  */
 @Tag(name = "08-钱包", description = "虚拟积分余额、礼物目录、模拟充值、每日签到与用户间转账/红包")
 @Validated
@@ -53,12 +63,35 @@ public class WalletController {
         return Result.ok(walletService.getWallet(SecurityUtil.getUserId()));
     }
 
+    @Operation(summary = "积分明细", description = "本人账本流水分页，按流水 ID 倒序（新的在前）；type 为空返回全部类型，单页上限 50 条")
+    @GetMapping("/tx")
+    public Result<PageResult<WalletTxVO>> transactions(
+            @RequestParam(defaultValue = "1") long current,
+            @RequestParam(defaultValue = "20") long size,
+            @RequestParam(required = false) String type) {
+        return Result.ok(walletService.transactions(SecurityUtil.getUserId(), type, current, size));
+    }
+
     @Operation(summary = "充值积分", description = "本轮走模拟支付桩直接到账；金额上下界由服务端按配置校验")
     @RateLimit(count = 10, seconds = 60, dimension = RateLimit.Dimension.USER, key = "wallet.recharge")
     @PostMapping("/recharge")
     public Result<WalletVO> recharge(@RequestBody @Valid RechargeRequest request) {
         Long userId = SecurityUtil.getUserId();
         return Result.ok(walletService.recharge(userId, request.getAmount()), "充值已到账");
+    }
+
+    @Operation(summary = "AI 充值套餐列表", description = "返回上架的 AI 积分充值套餐（按 sort 升序）；每项含展示价（分）、到账积分与赠送")
+    @GetMapping("/packages")
+    public Result<List<AiPackageVO>> packages() {
+        return Result.ok(walletService.listPackages());
+    }
+
+    @Operation(summary = "购买 AI 充值套餐", description = "选套餐→模拟支付→按 points+bonus 到账（记 recharge 流水，refId=套餐 ID）；套餐下架拒错、冻结拒错")
+    @RateLimit(count = 10, seconds = 60, dimension = RateLimit.Dimension.USER, key = "wallet.package.buy")
+    @PostMapping("/packages/{id}/buy")
+    public Result<WalletVO> buyPackage(@PathVariable("id") Long id) {
+        Long userId = SecurityUtil.getUserId();
+        return Result.ok(walletService.buyPackage(userId, id), "购买成功，积分已到账");
     }
 
     @Operation(summary = "每日签到", description = "按自然日去重赠送积分，重复签到返回「今日已签到」")

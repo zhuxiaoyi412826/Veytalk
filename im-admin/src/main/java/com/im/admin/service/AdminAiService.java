@@ -3,6 +3,8 @@ package com.im.admin.service;
 import com.im.common.api.PageResult;
 import com.im.common.api.ResultCode;
 import com.im.common.domain.AdminAiOverviewDTO;
+import com.im.common.domain.AdminAiTokenQueryDTO;
+import com.im.common.domain.AdminAiTokenStatsDTO;
 import com.im.common.domain.AdminAiUsageDTO;
 import com.im.common.domain.AdminAiUsageQueryDTO;
 import com.im.common.domain.AdminAiUserDTO;
@@ -44,6 +46,11 @@ public class AdminAiService {
 
     public PageResult<AdminAiUsageDTO> pageUsage(AdminAiUsageQueryDTO query) {
         return requireSpi().pageUsage(query);
+    }
+
+    /** 大模型 token 消耗统计（V1.0.14）：总量 + 分场景 + 按人倒序，时间/场景/用户可选过滤 */
+    public AdminAiTokenStatsDTO tokenStats(AdminAiTokenQueryDTO query) {
+        return requireSpi().tokenStats(query == null ? AdminAiTokenQueryDTO.builder().build() : query);
     }
 
     /** 封禁某人的 AI 功能（幂等：已封禁再封只更新原因） */

@@ -5,8 +5,6 @@
 > 并明确标注这次变更「清除 / 增加 / 修改」了哪些对象。** 没登记 = 没做完。
 > 闸门写在 [`CONTRIBUTING.md`](../CONTRIBUTING.md) 的硬性门槛里，所有人（含 AI）适用。
 
----
-
 ## 目录
 
 - [一、为什么要有这份文档](#一为什么要有这份文档)
@@ -23,6 +21,15 @@
   - [1.0.3 im_live_video 新增 category 列（视频板块抖音式分类，2026-11-19）](#103-im_live_video-新增-category-列视频板块抖音式分类2026-11-19)
   - [1.0.4 新增 im_live_video_category 字典表（视频分类栏后台可增删改，2026-11-19）](#104-新增-im_live_video_category-字典表视频分类栏后台可增删改2026-11-19)
   - [1.0.5 新增 SQL 版本管理两张表与权限点 128（自研 C 方案，2026-11-20）](#105-新增-sql-版本管理两张表与权限点-128自研-c-方案2026-11-20)
+  - [1.0.6 直播三板块：三张作品表 + 分类字典加 type + 权限点 129~131（2026-11-22，补登记）](#106-直播三板块三张作品表--分类字典加-type--权限点-1291312026-11-22补登记)
+  - [1.0.7 交友域一次建齐 16 张表 + 权限点 132~134（2026-11-22）](#107-交友域一次建齐-16-张表--权限点-1321342026-11-22)
+  - [1.0.8 im_moment 新增 view_count 列（我的动态按浏览量筛选，2026-11-25）](#108-im_moment-新增-view_count-列我的动态按浏览量筛选2026-11-25)
+  - [1.0.9 新增 im_user_device 与 im_login_log（登录设备与账号安全流水，2026-11-27）](#109-新增-im_user_device-与-im_login_log登录设备与账号安全流水2026-11-27)
+  - [1.0.10 im_user 新增违规标记三列（后台用户详情弹窗与违规重置，2026-11-29）](#1010-im_user-新增违规标记三列后台用户详情弹窗与违规重置2026-11-29)
+  - [1.0.11 im_user_wallet 补 frozen 列 + 新增 im_wallet_tx_flag（资金管理运营台，2026-11-29）](#1011-im_user_wallet-补-frozen-列--新增-im_wallet_tx_flag资金管理运营台2026-11-29)
+  - [1.0.12 新增 im_admin_operation_log 与权限点 135（管理员操作审计留痕，2026-11-29）](#1012-新增-im_admin_operation_log-与权限点-135管理员操作审计留痕2026-11-29)
+  - [1.0.13 新增 im_system_alert（应用内系统告警引擎，日志管理企业化增强，2026-11-30）](#1013-新增-im_system_alert应用内系统告警引擎日志管理企业化增强2026-11-30)
+  - [1.0.15 新增 im_text_moderation_log（文字敏感词命中流水 + 客服警告，审核记录·文字）](#1015-新增-im_text_moderation_log文字敏感词命中流水--客服警告审核记录文字)
   - [1.0.1 模板（下一条照抄这个）](#101-模板下一条照抄这个)
 - [六、两类环境的执行方式](#六两类环境的执行方式)
 - [七、改完 SQL 必须清的 Redis 缓存](#七改完-sql-必须清的-redis-缓存)
@@ -284,6 +291,252 @@ SELECT id, code, version, status FROM im_agreement WHERE id BETWEEN 1301 AND 130
 - **需清的 Redis 键**：`im:auth:perm:*` / `im:auth:role:*`（新增权限点 128，不清则「SQL 版本」菜单对 admin 也不显示；禁 FLUSHDB，只 DEL 这两个键）
 - **回滚方式**：`DELETE FROM im_role_permission WHERE id=6028; DELETE FROM im_permission WHERE id=128; DROP TABLE IF EXISTS im_schema_migration_log; DROP TABLE IF EXISTS im_schema_migration;`（删两张台账表只退回页面功能，不动任何业务表结构）
 - **验证 SQL**：`SELECT COUNT(*) FROM im_permission WHERE perm_code='system:schema:manage';` 期望 1；`SELECT version,status,operator_name FROM im_schema_migration;` 期望仅 1.0.0/APPLIED/SYSTEM 一行；`SHOW TABLES LIKE 'im_schema_migration%';` 期望 2 行
+
+---
+
+### 1.0.6 直播三板块：三张作品表 + 分类字典加 type + 权限点 129~131（2026-11-22，补登记）
+
+> 本条是**补登记**：1.0.5 说了「1.0.6 起不再手写本台账条目」，但那条只对「已通过页面应用、
+> 流水自动进 `im_schema_migration_log`」的版本成立。1.0.6 当时脚本写完却没在页面点过「应用」，
+> 台账里没有它的行，光翻流水就查不到这一批变更——所以结构类变更仍必须在此登记一条。
+
+- **背景**：直播页在视频之外新增「图片 / 音乐 / 小说」三个内容板块，四板块共用一套分类字典。
+- **脚本文件**：`sql/versions/V1.0.6__live_image_music_novel.sql` + `U1.0.6__live_image_music_novel.sql`（页面应用/回滚）
+- **★ 清除**：无（V 脚本不删任何东西；只有 U 脚本才清，见「回滚方式」）
+- **★ 增加**：表 `im_live_image` / `im_live_music` / `im_live_novel`（各两条索引）；`im_live_video_category` 加列 `type VARCHAR(16) NOT NULL DEFAULT 'video'`；分类种子 +30 行（图片 101~110、音乐 121~130、小说 141~150）；`im_permission` id 129~131（system:image/music/novel:manage）与 `im_role_permission` id 6029~6031
+- **★ 修改**：`im_live_video_category` 索引 `idx_status_sort(status,sort)` → `idx_type_status_sort(type,status,sort)`（分类栏主查询多了 type 这一列，最左前缀要跟着换）
+- **是否并回全量脚本**：`im_schema.sql` ☑ 第十节「直播（im-live）」内（im_live_image / im_live_music / im_live_novel 三表建表 + 30 行分类种子，含 `im_live_video_category` 的 type 列与新索引）；`im_data.sql` ☑ 权限 129~131 与绑定 6029~6031
+- **需清的 Redis 键**：`im:auth:perm:*` / `im:auth:role:*`（新增三个权限点，不清则三个新菜单页对 admin 也返回 1003；禁 FLUSHDB）
+- **回滚方式**：页面点 U1.0.6（第一步落 4 张 `*_bak_20261122` 前像备份表，再 `DROP TABLE im_live_novel/im_live_music/im_live_image`、`DELETE FROM im_live_video_category WHERE type IN ('image','music','novel')`、索引退回 `idx_status_sort`、`DROP COLUMN type`、`DELETE FROM im_role_permission WHERE id IN (6029,6030,6031)` 与 `DELETE FROM im_permission WHERE id IN (129,130,131)`）
+- **验证 SQL**：`SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA='im_db' AND TABLE_NAME IN ('im_live_image','im_live_music','im_live_novel');` 期望 3 行；`SELECT type, COUNT(*) FROM im_live_video_category GROUP BY type;` 期望 video 17 / image 10 / music 10 / novel 10
+
+---
+
+### 1.0.7 交友域一次建齐 16 张表 + 权限点 132~134（2026-11-22）
+
+- **背景**：落地 `md/待开发功能.txt` 第 69–81 行的 13 项交友功能（资料卡扩展 / 照片墙 / 兴趣标签 / 滑动匹配 / 附近的人 /
+  筛选偏好 / 曝光池 / 访客 / 亲密度火花 / 动态 Feed / 可见范围 / 破冰文案 / 后台三屏）。硬约束是「SQL 只导一次」，
+  所以本版**一次性把 13 项要用的表全部建齐**，后续逐项写代码时不再加表、不再 ALTER。
+- **脚本文件**：`sql/versions/V1.0.7__dating_core.sql`（566 行）+ `U1.0.7__dating_core.sql`（265 行）
+- **★ 清除**：无
+- **★ 增加**：16 张表——im-user 侧 `im_user_profile`（主键即 `user_id`，1:1）/ `im_user_photo` / `im_tag`（`uk_name`）/ `im_user_tag`（`uk_user_tag`，**无 deleted**）；
+  im-friend 侧 `im_match_like`（`uk_from_to`）/ `im_match_pair`（`uk_pair`，a<b 约定）/ `im_match_preference`（`uk_user`）/ `im_match_exposure`（`uk_user_candidate`）/
+  `im_profile_visit`（`uk_visitor_visited_date`）/ `im_intimacy`（`uk_pair`）/ `im_moment` / `im_moment_media` / `im_moment_visible` /
+  `im_moment_like`（`uk_moment_user`）/ `im_moment_comment` / `im_icebreaker`；
+  种子：`im_tag` 48 行（id 1~48，8 个分类）、`im_icebreaker` 55 行（id 1~55：打招呼 20 / 话题卡 20 / 标签开场白 15）、
+  `im_user_profile` 按 `INSERT IGNORE ... SELECT id FROM im_user` **为存量账号回填基础行**（漏回填等于老用户在推荐流集体隐身）、
+  演示数据 id 段 8100~8999（资料卡 5 行、标签绑定 8 行、配对 1 行、动态 3 行、评论 2 行、点赞 2 行、访客 3 行、亲密度 1 行）；
+  `im_permission` id 132~134（system:dating/moment/tag:manage）与 `im_role_permission` id 6032~6034
+- **★ 修改**：无（不动任何既有表的列与索引；因此本版**不需要 V1.0.6 那套 information_schema 会话变量守卫**——全篇 `CREATE TABLE IF NOT EXISTS` + `INSERT IGNORE`，天然幂等）
+- **是否并回全量脚本**：`im_schema.sql` ☑ 第十九节（第 1358 行起至文件末：16 张建表 + 两份字典种子）+ DROP 块第 34~49 行补 16 行（**加表必须同步补 DROP，否则重跑撞「表已存在」中断、库变半新半旧**）；`im_data.sql` ☑ 第 79~95 行（种子段清理）、第 190 行（权限 132~134）、第 228 行（绑定 6032~6034）、第 798 行起（第 12 节交友演示数据）
+- **需清的 Redis 键**：`im:auth:perm:*` / `im:auth:role:*`（新增三个权限点；伞权限 `system:manage`(107) 不通配细粒度点，必须显式绑给 role 1，且不清缓存则三个新后台页对 admin 也 1003；禁 FLUSHDB）
+- **回滚方式**：页面点 U1.0.7（第一步落 16 张 `im_*_bak_20261122` 前像备份表，再 `DELETE FROM im_role_permission WHERE id IN (6032,6033,6034)` 与 `DELETE FROM im_permission WHERE id IN (132,133,134)`，最后倒序 `DROP TABLE` 16 张）。
+  两点口径：配对产生的私聊会话**不跟着删**（会话归 `im_conversation`，与「删好友不清会话」同一口径）；`im_file` 里 bizType=dating_photo / moment_image / moment_video 的媒体本体**不级联清理**，成孤儿仍占磁盘
+- **验证 SQL**：`SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='im_db' AND TABLE_NAME IN ('im_user_profile','im_user_photo','im_tag','im_user_tag','im_match_like','im_match_pair','im_match_preference','im_match_exposure','im_profile_visit','im_intimacy','im_moment','im_moment_media','im_moment_visible','im_moment_like','im_moment_comment','im_icebreaker');` 期望 16；
+  `SELECT (SELECT COUNT(*) FROM im_user WHERE deleted=0) AS users, (SELECT COUNT(*) FROM im_user_profile WHERE deleted=0) AS profiles;` 两个数应相等；
+  `SELECT COUNT(*) FROM im_permission WHERE id IN (132,133,134) AND deleted=0;` 与 `SELECT COUNT(*) FROM im_role_permission WHERE id IN (6032,6033,6034) AND role_id=1;` 均为 3
+
+> **★ 生产应用顺序**：台账只应用「最小的待应用版本」，而 1.0.4 / 1.0.6 都没在页面点过「应用」，
+> 所以顺序必须是 1.0.4 → 1.0.6 → 1.0.7（前两个脚本幂等，对已手工 source 过的库只登记台账）。
+> 跑完 1.0.7 再清一次权限缓存。
+
+---
+
+### 1.0.8 im_moment 新增 view_count 列（我的动态按浏览量筛选，2026-11-25）
+
+- **背景**：`md/待开发功能.txt` 第 4 行要求「动态页面增加我的动态……查询条件时间、评论数量、浏览量等」。
+  库里只有 `like_count` / `comment_count` 两个冗余计数，**没有浏览量**（只有 `im_article.view_count` 有），
+  所以上不了筛选。本版只补这一列，口径沿用 `im_article.view_count`：**详情页每打开一次 +1、非去重**；
+  作者自己点开不计（否则自用账号能把自己的热度刷上去）。
+- **脚本文件**：`sql/versions/V1.0.8__moment_view_count.sql`（62 行）+ `U1.0.8__moment_view_count.sql`（67 行）
+- **★ 清除**：无（V 脚本只加一列，不删任何东西也不动种子）
+- **★ 增加**：`im_moment.view_count INT NOT NULL DEFAULT 0`（排在 `comment_count` 之后）；存量行由
+  `NOT NULL DEFAULT 0` 直接读到 0，**不需要回填 UPDATE**（浏览量从本版起才开始数，回填反而造假数据）
+- **★ 修改**：无（不动索引、不改任何既有列的类型与注释；浏览量要进 ORDER BY 与 `>` 筛选，但
+  这一列上只可能是「先看自己发的那几百条再筛再排」，已有的 `idx_user_status_time(user_id,status,create_time)`
+  足以把行数收到一个用户量级，**不为此单开索引**（`view_count` 选择性差，加了也选不中）
+- **是否并回全量脚本**：`im_schema.sql` ☑ 第十九节 `im_moment` 建表内第 **1656** 行（`comment_count` 与 `status` 之间）；
+  `im_data.sql` ☐ 不动——动态的演示数据 INSERT 用的是显式列清单，新列有默认值，不需要同步补字段
+- **需清的 Redis 键**：**无**（不涉及 `im_permission` / `im_role_permission` / `im_config`，动态列表本来就不缓存）
+- **回滚方式**：页面点 U1.0.8（第一步落 `im_moment_view_count_bak_20261125` 前像备份表（**只存 `id` 与 `view_count` 两列**），
+  再 `ALTER TABLE im_moment DROP COLUMN view_count`）。★ 回滚后「我的动态」按浏览量筛选会直接报错（列不存在），
+  必须同时退回旧 jar；备份表不受回滚影响，要恢回数值可 `UPDATE im_moment m JOIN im_moment_view_count_bak_20261125 b ON m.id=b.id SET m.view_count=b.view_count`（先手工重加列）
+- **验证 SQL**：`SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='im_db' AND TABLE_NAME='im_moment' AND COLUMN_NAME='view_count';` 期望 1 行（`int` / `NO` / `0`）；
+  `SELECT COUNT(*) FROM im_moment WHERE view_count IS NULL;` 期望 0；
+  打开一条别人的动态两次后 `SELECT id, view_count FROM im_moment WHERE id={那条};` 应看到 +2
+
+> **★ 不重跑旧版本**：本版**不回头改 `V1.0.7`**（那会改变已发布脚本的内容与 checksum，页面会拒绝应用）。
+> 全新库靠 `im_schema.sql` 直接带上新列，存量库靠本版增量，两边结构最终一致。
+
+---
+
+### 1.0.9 新增 im_user_device 与 im_login_log（登录设备与账号安全流水，2026-11-27）
+
+- **背景**：`md/待开发功能.txt` 原第 28–31 行要求「四端同时登录 + 同端互斥挤下线（QQ 式）+ 被踢端收到带设备/时间/地点的通知」。
+  这三件事全都卡在同一个地基缺失上：请求字段 `deviceId` 历史上装的是**设备类型码**（web/pc/android/ios/mini），
+  后端分不清「同一个 android 是几台手机」，所以任何顶号实现都会重现「同一浏览器三个标签页互相踢下线」——
+  那正是当年 `kickSameDevice` 被显式删掉的原因（`application.yml` 与 `AuthServiceImpl.doLogin` 的注释里还留着这条记录）。
+  本版把 deviceId 升级为**设备位 `类型:实例`**（`com.im.common.util.DeviceIds`），并建两张承接表：
+  设备表存「现在哪些机器在用」（Sa-Token 终端列表存不下的设备名/IP/UA/累计次数），
+  流水表存「谁何时从哪个 IP 进来过、被谁挤掉」（会话一过期 Sa-Token 那边就什么都没了）。
+- **脚本文件**：`sql/versions/V1.0.9__login_device.sql`（122 行）+ `U1.0.9__login_device.sql`（90 行）
+- **★ 清除**：无（两张表都是新增，不删任何既有行；也不动 `im_user` 的列，`last_login_ip` 仍归老字段）
+- **★ 增加**：表 `im_user_device`（13 列，`uk_user_device(user_id,device_type,device_id)` 唯一键 + `idx_user_last`）；
+  表 `im_login_log`（11 列，`idx_user_time(user_id,id)` + `idx_create_time`，无唯一键，继承 `AuditEntity` 口径不启 `deleted`）。
+  **本版无种子、无权限点**（设备管理是前台「设置」里用户管自己的设备，不是后台新菜单）
+- **★ 修改**：无（不动任何既有表的列与索引；两张表全篇 `CREATE TABLE IF NOT EXISTS`，天然幂等，
+  因此**不需要 V1.0.6 那套 `information_schema` 会话变量守卫**）
+- **是否并回全量脚本**：`im_schema.sql` ☑ 第二十节（第 **1837** 行起至文件末：两张建表）+ DROP 块第 **35–36** 行补 2 行
+  （**加表必须同步补 DROP，否则重跑撞「表已存在」中断、库变半新半旧**）；实测 `^DROP TABLE` 与 `^CREATE TABLE` 各 **69** 条，相等；
+  `im_data.sql` ☐ 无（不塞任何行）
+- **需清的 Redis 键**：**无**（不涉及 `im_permission` / `im_role_permission` / `im_config`；
+  在线键 `im:online:{userId}` 的 field 从本版起由「类型码」变成「设备位」，但它是心跳级短期数据且老数据只会被当作老设备并存，不需要手工清）
+- **回滚方式**：页面点 U1.0.9（第 0 段取存在性判定 → 第 1 段落 `im_user_device_bak_20261127` 前像备份 →
+  第 2 段 `DROP TABLE im_user_device` → 第 3 段落 `im_login_log_bak_20261127` 并 `DROP TABLE im_login_log`）。
+  ★ 回滚后必须同步退回 jar，并把 `im.account.exclusive-login` 关掉，否则代码仍在读这两张表（登录不受影响但会刷 warn，设备屏直接 1146）
+- **验证 SQL**：`SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='im_db' AND TABLE_NAME IN ('im_user_device','im_login_log');` 期望 **2**；
+  `SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='im_db' AND TABLE_NAME='im_user_device' GROUP BY INDEX_NAME;` 应看到 `PRIMARY` / `uk_user_device` / `idx_user_last`；
+  用新版 web 端登一次后 `SELECT user_id,device_type,device_id,ip,login_count FROM im_user_device ORDER BY last_login_time DESC LIMIT 5;` 应有行且 `device_id` 非空
+
+> **★ 上线顺序铁律：先应用 SQL，再重启后端**。表没建而后端先升，登录会在 `doLogin` 回调里抛
+> 「设备登记失败」（代码包了 try-catch，**登录本身仍然成功**），但设备列表永远空——
+> 顶号不生效、被踢提示没得取，相当于新功能静默失踪。反过来（先建表后发版）两张表只是始终为空，老后端完全不认识它们。
+
+> **★ 生产应用顺序**：台账只应用「最小的待应用版本」，而 1.0.4 / 1.0.6 / 1.0.7 / 1.0.8 都没在页面点过「应用」，
+> 所以顺序必须是 1.0.4 → 1.0.6 → 1.0.7 → 1.0.8 → **1.0.9**（前四个幂等，对已手工 source 过的库只登记台账）。
+> 1.0.7 跑完要清一次权限缓存（三个新权限点），1.0.9 本身不需清。
+
+### 1.0.10 im_user 新增违规标记三列（后台用户详情弹窗与违规重置，2026-11-29）
+
+- **背景**：用户原话「后台点击用户会弹出表单展示历史登录…可以放大查看头像…对头像、账号、手机号、状态、积分 CRUD…如果判断违规会标记，前端用户就会收到，在修改期间以随机用户名代替」。
+  登录记录与积分复用 V1.0.9 的两张表与既有 wallet 端点（零新表），但「标记违规 + 随机名代替一段时期 + 本人重设后自动解除」需要持久化判据，
+  否则「解除」无从判定（改回原名的也可能是别人）。`violation_type` 是位标记（1 昵称、2 头像、3 两者）：两件事各自解除互不牵连；
+  昵称重置为「用户+4位随机数」是真实改写 `im_user.nickname` 而非展示层遮罩（全站几十处昵称渲染都从用户简报取数，遮罩要么漏一处要么把缓存体系改一遍），原始违规昵称不保留。
+- **脚本文件**：`sql/versions/V1.0.10__admin_user_manage.sql`（59 行）+ `U1.0.10__admin_user_manage.sql`
+- **★ 清除**：无（不删数据、不动种子）
+- **★ 增加**：列 `im_user.violation_type`（TINYINT NOT NULL DEFAULT 0，AFTER `disable_until`）、`violation_reason`（VARCHAR(200)）、`violation_time`（DATETIME）。
+  **本版无新表、无种子、无权限点**（三个新端点全挂既有 `system:user:manage`，积分继续走 `system:wallet` 不合并权限门）
+- **★ 修改**：无（不动任何既有列与索引；`ADD COLUMN` 用 `information_schema` 守卫，先例 V1.0.8，重复应用安全）
+- **是否并回全量脚本**：`im_schema.sql` ☑ `im_user` 建表段第 **123–125** 行（三列逐字同 V 脚本）；加列不动表数，无需补 DROP 行；`im_data.sql` ☐ 无
+- **需清的 Redis 键**：**无**（不涉及 `im_permission` / `im_role_permission` / `im_config`；代改资料与违规重置的缓存失效由代码内 `cache.evict(im:user:brief:…)` 自己处理）
+- **回滚方式**：页面点 U1.0.10（第 1 段落 `im_user_violation_bak_20261129` 前像备份（id+三列）→ 第 2 段 `DROP COLUMN` 三列）。
+  ★ 备份表只在回滚时存在，故意不并回 `im_schema.sql`（先例 `im_user_ban_bak_20261026`）；回滚后必须同步退回 jar，否则 `User` 实体映射报 Unknown column
+- **验证 SQL**：`SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='im_db' AND TABLE_NAME='im_user' AND COLUMN_NAME IN ('violation_type','violation_reason','violation_time');` 期望 **3**；
+  `SELECT id FROM im_user WHERE violation_type <> 0 LIMIT 5;` 期望 **0 行**（存量用户无人被误标）
+
+> **★ 上线顺序铁律：先应用 SQL，再重启后端**。列没建好而后端先升，后台用户列表、`/auth/me` 与登录链路都会在 MyBatis 映射新字段时报 **Unknown column**；
+> 反序（先建表后发版）则老后端完全不认识这三列，绝对安全。两个前端（im-admin-ui / im-ui）需重新 build。
+
+### 1.0.11 im_user_wallet 补 frozen 列 + 新增 im_wallet_tx_flag（资金管理运营台，2026-11-29）
+
+- **背景**：用户原话「完成之前的任务 资金管理运营台（任务2）+ 管理员操作审计（任务3）方案」。钱包后端已较完整（overview / page / detail / tx / adjust / gifts），
+  本次扩成运营台而非新建：冻结总闸（`frozen`）+ 流水异常标记（附表 `im_wallet_tx_flag`，账本「只增不改」神圣性不动）+ 批量调整 / CSV 导出（纯代码层，不加表）。
+  冻结拦截口径：`WalletServiceImpl` 的 credit/deduct/debit/recharge 统一抛 **13015**（★ 方案与初稿写的是 13004，但实库 13004 早已是 `GIFT_DISABLED`，故顺延到钱包段未用的 13015），后台 adjust 走同一路径同样受控——风控优先，解冻前谁都不能动账。
+- **脚本文件**：`sql/versions/V1.0.11__wallet_ops_console.sql`（76 行）+ `U1.0.11__wallet_ops_console.sql`
+- **★ 清除**：无（不删数据、不动种子）
+- **★ 增加**：列 `im_user_wallet.frozen`（TINYINT NOT NULL DEFAULT 0，AFTER `sign_last_date`）；表 `im_wallet_tx_flag`（7 列，PK id 雪花 + `uk_tx_id` 唯一键兜「一行一笔」并供 upsert）。
+  **本版无新权限点**（三件事全挂既有 `system:wallet`=119，与视频分类栏复用 `system:video:manage` 的先例一致）
+- **★ 修改**：无（不改任何既有列定义与索引；`ADD COLUMN` 用 `information_schema` 守卫，先例 V1.0.8，重复应用安全）
+- **是否并回全量脚本**：`im_schema.sql` ☑ 前置 DROP 块第 **67** 行 + `im_user_wallet` 建表段第 **972** 行（frozen）+ 新表第 **1016–1030** 行（逐字同 V 脚本，仅少 IF NOT EXISTS）；
+  `im_data.sql` ☐ 无种子（清理段只枚举 RBAC/社交种子表，钱包表不在其中，无需补行）
+- **需清的 Redis 键**：**无**（不涉及 `im_permission` / `im_role_permission` / `im_config`）
+- **回滚方式**：页面点 U1.0.11（第 1 段落 `im_wallet_tx_frozen_bak_20261129` 前像备份——frozen 是数据不是结构，冻结名单不许随 DROP COLUMN 蒸发 →
+  第 2 段 `DROP TABLE im_wallet_tx_flag` → 第 3 段守卫式 `DROP COLUMN frozen`）。★ 备份表只在回滚时存在，故意不并回 `im_schema.sql`（先例 `im_user_violation_bak_20261129`）；
+  回滚后必须同步退回不含 frozen 字段与 tx_flag 实体的 jar，否则钱包接口全报 Unknown column
+- **验证 SQL**：`SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='im_db' AND TABLE_NAME='im_user_wallet' AND COLUMN_NAME='frozen';` 期望 **1**；
+  `SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='im_db' AND TABLE_NAME='im_wallet_tx_flag';` 期望 **1**；`SELECT COUNT(*) FROM im_user_wallet WHERE frozen=1;` 期望 **0**（存量无人被误冻）
+
+> **★ 上线顺序铁律：先应用 SQL，再重启后端**。列没建好而后端先升，钱包所有接口会在 MyBatis 映射 frozen 时报 **Unknown column**；
+> 反序则老后端完全不认识这张表与这一列，绝对安全。本版本与 1.0.12 互不依赖，但台账按版本号小→大依次应用（… → 1.0.10 → **1.0.11** → 1.0.12）。
+
+### 1.0.12 新增 im_admin_operation_log 与权限点 135（管理员操作审计留痕，2026-11-29）
+
+- **背景**：全库此前没有任何操作审计表（多处注释「一期没有操作审计表」即指此），管理员的高危写动作（调余额、封号、改角色、强关播、应用/回滚 SQL）事后无法追责。
+  本次补上「仅追加 + SHA256 哈希链」的留痕：每行存上一行 `row_hash`，任何人回头篡改某行，从该行起整条链全部对不上，`/api/admin/audit/verify` 按 seq 重算即报首个断点；
+  后端只给 INSERT / SELECT / 验真端点，无任何更新与删除入口。`seq` 自增是全库「主键不用自增」约定的唯一例外（链序须等于物理插入序，雪花并发会乱序自断链）。
+- **脚本文件**：`sql/versions/V1.0.12__admin_operation_audit.sql`（87 行）+ `U1.0.12__admin_operation_audit.sql`
+- **★ 清除**：脚本内仅删自己的种子段（135 / 6035 先删后插保幂等），不碰既有数据
+- **★ 增加**：表 `im_admin_operation_log`（19 列，PK id 雪花 + `seq` AUTO_INCREMENT UNIQUE + idx_admin_time + idx_module_action，无 deleted）；
+  权限点 135 `system:audit`（后台操作审计）；角色绑定 6035（admin 角色 1）
+- **★ 修改**：无（不动任何既有表、列与索引）
+- **是否并回全量脚本**：`im_schema.sql` ☑ 前置 DROP 块第 **35** 行 + 新增第二十一节第 **1917–1958** 行（表体逐字同 V 脚本，仅少 IF NOT EXISTS）；
+  `im_data.sql` ☑ 权限 INSERT 第 **193** 行（135）+ admin 绑定第 **232** 行（6035）；两行都落在清理段 `id < 10000` 既有区间内，无需补 DELETE 行
+- **需清的 Redis 键**：`im:auth:perm:1000`、`im:auth:role:1000`（★ 键名里的数字是 **admin 登录用户的 userId**，本库种子是 1000；`1` 是 admin **角色** id，不是用户 id；点名 DEL，禁止 FLUSHDB；由助手代做）
+- **回滚方式**：页面点 U1.0.12（第 1 段落 `im_admin_operation_log_bak_20261129` 前像备份——审计是证据不许直接蒸发 → 第 2 段 `DROP TABLE` → 第 3 段删种子 135/6035）。
+  ★ 备份表只在回滚时存在，故意不并回 `im_schema.sql`（先例 `im_user_violation_bak_20261129`）；回滚后必须同步退回不含 audit 包的 jar，否则 critical 接口 fail-closed 拒绝服务
+- **验证 SQL**：`SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='im_db' AND TABLE_NAME='im_admin_operation_log';` 期望 **19**；
+  `SELECT * FROM im_permission WHERE id = 135;` 与 `SELECT * FROM im_role_permission WHERE id = 6035;` 期望各 **1 行**
+
+> **★ 上线顺序铁律：先应用 SQL，再重启后端，再点名清权限缓存**。表没建而后端先升，切面写审计会撞 Table doesn't exist；
+> 种子清了但没清 Redis，最长 30 分钟后台看不到「操作审计」菜单（库里加了权限、缓存还是旧快照的经典假 bug）。im-admin-ui 需重新 build。
+
+---
+
+### 1.0.13 新增 im_system_alert（应用内系统告警引擎，日志管理企业化增强，2026-11-30）
+
+- **背景**：日志管理企业化增强要落「应用内告警引擎」——定时扫描 `error.log`/`warn.log` 尾窗与日志目录磁盘水位，
+  命中阈值（错误率突增 / 登录异常风暴 / 转码连续失败 / 磁盘水位）就落一条系统告警，监控页展示 + 管理员 ack。
+  按 SPI 例外口径「系统级运维管理」直接落 im-admin，不经 SPI；不依赖外部 Alertmanager。
+- **脚本文件**：`sql/versions/V1.0.13__system_alert.sql` + `U1.0.13__system_alert.sql`
+- **★ 清除**：无（V 脚本不删任何数据）
+- **★ 增加**：表 `im_system_alert`（13 列，PK id 雪花 + idx_dedup_time(dedup_key,last_time) + idx_type_time(type,last_time) + idx_status(status)，无 deleted）；
+  **无权限点、无种子**——监控告警端点（`/api/admin/monitor/alerts`、`/alert/{id}/ack`、`/log-disk`）复用既有 `system:monitor`（PERM_SYSTEM_MONITOR）
+- **★ 修改**：无（不动任何既有表、列与索引）
+- **是否并回全量脚本**：`im_schema.sql` ☑ 前置 DROP 块第 **36** 行 + 新增第二十二节（`im_system_alert` 建表）第 **1997** 行起（表体逐字同 V 脚本，仅少 IF NOT EXISTS）；
+  `im_data.sql` ☑ **无需改动**（本表不涉及种子/权限）
+- **需清的 Redis 键**：无（本版不改 RBAC 种子，监控端点权限点早已存在）
+- **回滚方式**：页面点 U1.0.13（`DROP TABLE im_system_alert`）。告警是**可再生的运维事实**，删表后下一轮扫描命中会重新落库，
+  故**不做前像备份**（与审计表 `im_admin_operation_log` 的「证据不许蒸发」定性不同）；回滚后须退回不含 alert 包的 jar 或置 `im.admin.alert-enabled=false`，
+  否则定时扫描写告警会撞 Table doesn't exist（扫描器已 catch 兜底不崩线程，但每轮刷 ERROR 日志）
+- **验证 SQL**：`SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='im_db' AND TABLE_NAME='im_system_alert';` 期望 **13**；
+  `SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='im_db' AND TABLE_NAME='im_system_alert' GROUP BY INDEX_NAME;` 期望 PRIMARY / idx_dedup_time / idx_type_time / idx_status 四组
+
+> **★ 上线顺序：先应用 SQL，再重启后端**（`mvn -DskipTests install` 后重启，im-common 本轮有改动）。表没建而 AlertScanner 先跑，落告警会撞 Table doesn't exist。
+> 本版无 RBAC 种子，不用清鉴权缓存。im-admin-ui 需重新 build（监控页新增告警列表/磁盘水位，日志页新增全链路面板）。
+
+---
+
+### 1.0.14 AI 充值套餐 + im_ai_usage 增 token 三列（面试纯积分制与大模型消耗统计，2026-11-30）
+
+- **背景**：AI 面试由「免费体验额度（文字 10 条 / 电话视频 3 分钟）」改为**纯积分制**（一律扣钱包积分、admin 同扣、首次使用须先充值），
+  并给后台加「大模型 token 消耗统计」与「充值套餐」运营能力；需一张套餐档位表承载充值入口、三列 token 承载消耗观测。
+- **脚本文件**：`sql/versions/V1.0.14__ai_points.sql` + `U1.0.14__ai_points.sql`
+- **★ 清除**：无（V 脚本不删数据；`im_data.sql` 新增的 `DELETE FROM im_ai_package WHERE id BETWEEN 1000 AND 1099` 属幂等重建种子，非真删业务）
+- **★ 增加**：表 `im_ai_package`（11 列，PK id 雪花/种子固定 1001~1004 + `idx_status_sort(status,sort)` + `deleted` 逻辑删除）；4 条种子 id 1001~1004；
+  `im_ai_usage` 三列 `prompt_tokens` / `completion_tokens` / `total_tokens`（`BIGINT NULL DEFAULT NULL`，`AFTER duration_ms` 区段）
+- **★ 修改**：`im_wallet_transaction.type` 仅新增取值 `ai_text`/`ai_voice`/`ai_video`——列本就 `VARCHAR(16)`，**零 DDL**；两处列 COMMENT 只影响全新建库
+- **是否并回全量脚本**：`im_schema.sql` ☑ `im_ai_usage` 建表第 **699** 行（token 三列第 **706~707** 行）+ 新表 `im_ai_package` 第 **1062** 行；
+  `im_data.sql` ☑ 清理段 `im_ai_package` DELETE + 钱包种子后 INSERT 四档（id 1001~1004）
+- **需清的 Redis 键**：无（复用既有权限点 `system:wallet` 与 `system:ai:guard`，不新增 RBAC 种子）
+- **回滚方式**：页面点 U1.0.14（`DROP TABLE IF EXISTS im_ai_package` → 守卫式 `ALTER ... DROP COLUMN` 三列）。
+  账本里 `type=recharge`/`refId=packageId` 的历史流水保留（账本只增不改）；token 列是纯新增观测维度，删列后须同步退回不含该统计的后端 jar，否则后台「大模型消耗」聚合报 Unknown column
+- **验证 SQL**：`SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='im_db' AND TABLE_NAME='im_ai_usage' AND COLUMN_NAME IN ('prompt_tokens','completion_tokens','total_tokens');` 期望 **3**；
+  `SELECT COUNT(*) FROM im_ai_package;` 期望 **4**
+
+> **★ 上线顺序：先跑 V1.0.14，再重启后端**（实体先认识新列/新表会报 Unknown column / Table doesn't exist）。
+> 本轮改了 im-common，需 `mvn -DskipTests install` 后重启；im-ui 与 im-admin-ui 均需重新 build。本版无 RBAC 种子，不用清鉴权缓存。
+
+---
+
+### 1.0.15 新增 im_text_moderation_log（文字敏感词命中流水 + 客服警告，审核记录·文字）
+
+- **背景**：后台「审核记录」此前只有图片审核，本轮补上聊天**文字**的敏感词命中流水——管理员可查看每条被遮罩消息的
+  **屏蔽前原文 / 屏蔽后内容 / 命中词**，并可逐条**编辑警告文案后经客服好友（`SERVICE_USER_ID=1`）下发给用户**。
+  数据产自发送链路的遮罩点（`TextContentHandler.send` 与 `MessageServiceImpl.edit`），写侧+读侧均归 im-message，经 SPI 暴露给 im-admin。
+- **脚本文件**：`sql/versions/V1.0.15__text_moderation.sql` + `U1.0.15__text_moderation.sql`（页面应用/回滚）
+- **★ 清除**：无（V 脚本不删任何数据）
+- **★ 增加**：表 `im_text_moderation_log`（14 列，PK id 雪花 + `idx_user(user_id,id)` + `idx_scene(scene,id)`，无 deleted，正文只增不改、`warn_*` 四列可一次性补写）。
+  **本版无新表以外对象、无种子、无权限点**（三个文字端点全挂既有 `system:message:manage`——屏蔽前原文=读聊天正文，与图片记录的 `system:log` 分属不同权限）
+- **★ 修改**：无（不动任何既有表、列与索引）
+- **是否并回全量脚本**：`im_schema.sql` ☑ 前置 DROP 块第 **87** 行 + `im_moderation_log` 建表后第 **543–563** 行（表体逐字同 V 脚本，仅少 IF NOT EXISTS）；`im_data.sql` ☐ 无种子
+- **需清的 Redis 键**：**无**（不涉及 `im_permission` / `im_role_permission` / `im_config`）
+- **回滚方式**：页面点 U1.0.15（`DROP TABLE IF EXISTS im_text_moderation_log`）。命中与警告是可追责留痕、非可再生运维事实，需留档则回滚前人工导出；
+  回滚后须同步退回不含 `TextModerationLog` 实体与写侧钩子的后端 jar，否则含敏感词的聊天落库会撞 Table doesn't exist（实现 try/catch 静默降级只记 WARN，不崩发消息）
+- **验证 SQL**：`SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='im_db' AND TABLE_NAME='im_text_moderation_log';` 期望 **14**；
+  `SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='im_db' AND TABLE_NAME='im_text_moderation_log' GROUP BY INDEX_NAME;` 期望 PRIMARY / idx_user / idx_scene 三组
+
+> **★ 上线顺序：先应用 SQL（页面跑 V1.0.15），再重启后端**。本轮改了 im-common，需 `mvn -DskipTests install` 后重启。表没建而写侧钩子先跑，命中落库会撞 Table doesn't exist（静默降级、页面永远为空）。
+> 本版无 RBAC 种子，不用清鉴权缓存。im-admin-ui 需重新 build（审核记录页加「文字」tab）；im-ui 无需改动（文字遮罩与命中捕获全在服务端发送链路）。
 
 ---
 

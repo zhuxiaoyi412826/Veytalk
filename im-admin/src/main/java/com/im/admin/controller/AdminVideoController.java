@@ -2,6 +2,7 @@ package com.im.admin.controller;
 
 import cn.dev33.satoken.annotation.SaCheckLogin;
 import cn.dev33.satoken.annotation.SaCheckPermission;
+import com.im.admin.audit.AdminOperation;
 import com.im.admin.service.AdminVideoService;
 import com.im.common.api.PageResult;
 import com.im.common.api.Result;
@@ -56,6 +57,7 @@ public class AdminVideoController {
 
     @Operation(summary = "下架视频",
             description = "置 status=2，信息流不再展示但记录保留；必须带 reason 进服务端审计日志")
+    @AdminOperation(module = "video", action = "下架视频", targetExpr = "#id")
     @PostMapping("/{id}/offline")
     public Result<AdminVideoDTO> offline(@Parameter(description = "视频记录 ID") @PathVariable("id") Long id,
                                          @Parameter(description = "下架事由") @RequestParam(value = "reason", required = false) String reason) {
@@ -63,6 +65,7 @@ public class AdminVideoController {
     }
 
     @Operation(summary = "恢复上架", description = "下架误操作或整改完成后置回 status=1；幂等")
+    @AdminOperation(module = "video", action = "恢复上架", targetExpr = "#id")
     @PostMapping("/{id}/online")
     public Result<AdminVideoDTO> online(@Parameter(description = "视频记录 ID") @PathVariable("id") Long id) {
         return Result.ok(adminVideoService.setStatus(id, true, SecurityUtil.getUserId(), null), "视频已恢复上架");
@@ -70,6 +73,7 @@ public class AdminVideoController {
 
     @Operation(summary = "删除视频",
             description = "逻辑删除（deleted=1），上传者本人删与管理员删同一落点；文件本体一期不级联清理；幂等")
+    @AdminOperation(module = "video", action = "删除视频", critical = true, targetExpr = "#id")
     @DeleteMapping("/{id}")
     public Result<Void> delete(@Parameter(description = "视频记录 ID") @PathVariable("id") Long id) {
         adminVideoService.delete(id, SecurityUtil.getUserId());
@@ -87,6 +91,7 @@ public class AdminVideoController {
 
     @Operation(summary = "新增分类",
             description = "name 必填（未删除行内不允许同名）；sort 为空则排到最后；新分类默认启用")
+    @AdminOperation(module = "video", action = "新增分类", targetExpr = "#name")
     @PostMapping("/category")
     public Result<AdminVideoCategoryDTO> createCategory(
             @Parameter(description = "分类名称") @RequestParam("name") String name,
@@ -96,6 +101,7 @@ public class AdminVideoController {
 
     @Operation(summary = "修改分类",
             description = "改名 / 调序 / 启停；参数不传表示该项不改。停用仅从前端分类栏隐身，不动历史视频的分类文本")
+    @AdminOperation(module = "video", action = "修改分类", targetExpr = "#id")
     @PutMapping("/category/{id}")
     public Result<AdminVideoCategoryDTO> updateCategory(
             @Parameter(description = "分类 ID") @PathVariable("id") Long id,
@@ -107,6 +113,7 @@ public class AdminVideoController {
 
     @Operation(summary = "删除分类",
             description = "逻辑删除：仅从字典隐身，不动任何已发布视频的 category 文本；幂等")
+    @AdminOperation(module = "video", action = "删除分类", targetExpr = "#id")
     @DeleteMapping("/category/{id}")
     public Result<Void> deleteCategory(@Parameter(description = "分类 ID") @PathVariable("id") Long id) {
         adminVideoService.deleteCategory(id, SecurityUtil.getUserId());

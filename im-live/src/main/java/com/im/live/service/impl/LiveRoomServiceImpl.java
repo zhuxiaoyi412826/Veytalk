@@ -22,6 +22,7 @@ import com.im.live.service.LiveGateService;
 import com.im.live.service.LiveReplayService;
 import com.im.live.service.LiveRoomService;
 import com.im.live.service.LiveUrlSigner;
+import com.im.live.service.MtxClient;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -65,6 +66,7 @@ public class LiveRoomServiceImpl implements LiveRoomService {
     private final LiveReplayService replayService;
     private final LiveGateService gateService;
     private final WalletSpi walletSpi;
+    private final MtxClient mtxClient;
 
     /** streamKey 用密码学随机源：它是能力凭证，可预测等于形同虚设 */
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -80,9 +82,14 @@ public class LiveRoomServiceImpl implements LiveRoomService {
         if (!properties.isEnabled()) {
             throw new BusinessException(ResultCode.LIVE_DISABLED);
         }
-        // 两个基址缺一个都开不了播：下发一个拼不出来的相对地址，要等到播放器 404 才暴露，
-        // 排查成本远高于开播这一刻直接报错。
-        if (isBlank(properties.getPlayBaseUrl()) || isBlank(properties.getPushBaseUrl())) {
+        // 基址缺配在开播这一刻直接报错，比下发一个拼不出来的地址等到播放器 404 才暴露好排查。
+        // 分场景校验：playBaseUrl 一律要；pushBaseUrl 只桌面（非 camera）HLS-PUT 用，手机开播用不到；
+        // camera 房开了 MediaMTX 则必须有 mtx-whip-base，否则下发不了推流地址、播放又走 MediaMTX 落盘路径会 404。
+        boolean cameraStart = LiveRoom.SOURCE_CAMERA.equalsIgnoreCase(request.getSourceType());
+        boolean mtxStart = cameraStart && properties.isMtxEnabled();
+        if (isBlank(properties.getPlayBaseUrl())
+                || (!cameraStart && isBlank(properties.getPushBaseUrl()))
+                || (mtxStart && isBlank(properties.getMtxWhipBase()))) {
             throw new BusinessException(ResultCode.LIVE_NOT_CONFIGURED);
         }
         Long userId = SecurityUtil.getUserId();
@@ -130,7 +137,15 @@ public class LiveRoomServiceImpl implements LiveRoomService {
         result.put("streamKey", room.getStreamKey());
         // 推流目标是 m3u8 播放列表地址，ffmpeg 以 -method PUT 上传列表与分片
         result.put("pushUrl", signer.absolute(properties.getPushBaseUrl(), dir + "/index.m3u8"));
-        result.put("playUrl", signer.playUrl(room.getId(), room.getStreamKey()));
+        result.put("playUrl", playUrlOf(room));
+        // 手机开播（WHIP / MediaMTX）：仅在开关开、配了基址、且本场是 camera 时下发 whipUrl。
+        // MediaMTX 是路径式 WHIP 端点：{mtxWhipBase}/{roomId}_{streamKey}/whip（base 已含 /live 段），
+        // 推流鉴权由 MediaMTX 回调 /api/live/mtx/auth 按 path 校验 streamKey，无需在 URL 上带 token。
+        // 缺配则不下发（App 会提示「后端未下发推流地址」），而非拼一个连不上的地址——与 push/play 基址缺配直接报错同口径。
+        if (isMobileLive(room) && !isBlank(properties.getMtxWhipBase())) {
+            String base = properties.getMtxWhipBase().replaceAll("/+$", "");
+            result.put("whipUrl", base + "/" + room.getId() + "_" + room.getStreamKey() + "/whip");
+        }
         result.put("heartbeatSeconds", properties.getHeartbeatSeconds());
         result.put("danmakuWs", danmakuWsPath(room.getId()));
         // 回放开关随开播响应下发：推流端据此决定关播时要不要做 VOD 定版（不开就连清单都不写）
@@ -160,6 +175,18 @@ public class LiveRoomServiceImpl implements LiveRoomService {
             }
         }
         closeRoom(room, ban ? LiveRoom.STATUS_BANNED : LiveRoom.STATUS_ENDED, reason);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void closeInternal(Long roomId, String reason) {
+        LiveRoom room = roomMapper.selectById(roomId);
+        if (room == null || !room.isLiving()) {
+            // 幂等：MediaMTX 断流回调与主播主动 stop / 心跳巡检可能撞在一起，谁先到谁关，后到的直接返回
+            return;
+        }
+        // 不走 stop 的归属校验（回调无登录上下文），也不能标 ban：断流是自然结束，进聊天模式而非立即全断
+        closeRoom(room, LiveRoom.STATUS_ENDED, reason);
     }
 
     @Override
@@ -426,6 +453,9 @@ public class LiveRoomServiceImpl implements LiveRoomService {
         redisUtil.delete(RedisKeys.livePushed(room.getId()));
         // 门禁配置随关播作废（unlock 标记靠 TTL 自然消失，不逐个删）：下一场是新 roomId、需重新设
         gateService.drop(room.getId());
+        // 手机开播（WHIP / MediaMTX）收尾：主动踢掉 MediaMTX 上该 path 的推流会话（尽力而为，失败只记日志），再清单流锁与 path。
+        // 仅 camera 房会存这两个键，桌面 screen 房 get 为 null 直接跳过，不影响原关播链路。
+        kickMediaRoom(room.getId());
 
         if (status == LiveRoom.STATUS_BANNED || properties.getEndedChatMinutes() <= 0) {
             danmakuService.closeRoom(room.getId(), endReasonText(reason));
@@ -461,6 +491,38 @@ public class LiveRoomServiceImpl implements LiveRoomService {
                 Duration.ofSeconds(ttl));
     }
 
+    /**
+     * 是否手机开播（WHIP）场：总开关开且推流源为 camera。
+     *
+     * <p>桌面 screen 房走既有 ffmpeg HLS-PUT，完全不进 MediaMTX，播放地址也不同口径，故以此判定分叉。
+     */
+    private boolean isMobileLive(LiveRoom room) {
+        return properties.isMtxEnabled() && LiveRoom.SOURCE_CAMERA.equals(room.getSourceType());
+    }
+
+    /**
+     * 统一算本场签名播放地址：start / detail / mine 共用一处，避免两处手拼漂移。
+     * camera 房签 MediaMTX 转封装的路径式 HLS，其余（桌面 screen）签既有的 {@code index.m3u8} 目录结构。
+     */
+    private String playUrlOf(LiveRoom room) {
+        if (isMobileLive(room)) {
+            return signer.mtxPlayUrl(room.getId(), room.getStreamKey(), properties.getMtxPlayPrefix());
+        }
+        return signer.playUrl(room.getId(), room.getStreamKey());
+    }
+
+    /**
+     * 关播时对手机开播场踢流并清媒体侧 Redis 键。kick 失败不阻断关播（已由 closeRoom 主流程保证状态落库）。
+     */
+    private void kickMediaRoom(Long roomId) {
+        String path = redisUtil.get(RedisKeys.liveMediaClient(roomId));
+        if (path != null) {
+            mtxClient.kick(properties.getMtxApiBase(), path);
+        }
+        redisUtil.delete(RedisKeys.liveMediaClient(roomId));
+        redisUtil.delete(RedisKeys.liveMediaPublisher(roomId));
+    }
+
     private LiveRoomVO toVO(LiveRoom room, UserBriefDTO anchor) {
         LiveRoomVO vo = new LiveRoomVO();
         vo.setId(room.getId());
@@ -490,8 +552,8 @@ public class LiveRoomServiceImpl implements LiveRoomService {
             vo.setGate(gateService.describe(gate));
             vo.setUnlocked(unlocked);
             if (unlocked && !isBlank(room.getStreamKey())) {
-                // streamKey 关播后置空，直播中才拼得出播放地址
-                vo.setPlayUrl(signer.playUrl(room.getId(), room.getStreamKey()));
+                // streamKey 关播后置空，直播中才拼得出播放地址；camera 房走 SRS 落盘路径（见 playUrlOf）
+                vo.setPlayUrl(playUrlOf(room));
             }
             if (unlocked) {
                 vo.setDanmakuWs(danmakuWsPath(room.getId()));

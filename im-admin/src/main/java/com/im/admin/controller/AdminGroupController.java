@@ -2,6 +2,7 @@ package com.im.admin.controller;
 
 import cn.dev33.satoken.annotation.SaCheckLogin;
 import cn.dev33.satoken.annotation.SaCheckPermission;
+import com.im.admin.audit.AdminOperation;
 import com.im.admin.service.AdminGroupService;
 import com.im.common.api.PageResult;
 import com.im.common.api.Result;
@@ -80,6 +81,7 @@ public class AdminGroupController {
             description = "等价于群主亲自解散但不查操作人群内角色：成员全部置为已退群、会话进不去、"
                     + "历史消息仍留在库里。<b>不可逆</b>。对已解散的群重复调用幂等返回当前档案，"
                     + "所以连点两次不会出现「第二次失败所以不知道到底散没散」")
+    @AdminOperation(module = "group", action = "强制解散", critical = true, targetExpr = "#groupId")
     @PostMapping("/{groupId}/dismiss")
     public Result<AdminGroupDTO> dismiss(@Parameter(description = "群 ID") @PathVariable("groupId") Long groupId) {
         return Result.ok(adminGroupService.forceDismiss(groupId, SecurityUtil.getUserId()), "群组已强制解散");
@@ -89,6 +91,7 @@ public class AdminGroupController {
             description = "muteAll=true 开启、false 解除，可逆。挡的是除群主与管理员以外的所有人"
                     + "（豁免规则沿用群内禁言，后台不重新发明一遍），所以禁一个滋事的群"
                     + "不等于禁掉那个群里最嗓子的两个人")
+    @AdminOperation(module = "group", action = "全员禁言", targetExpr = "#groupId + ':' + #muteAll")
     @PostMapping("/{groupId}/mute-all")
     public Result<AdminGroupDTO> muteAll(@Parameter(description = "群 ID") @PathVariable("groupId") Long groupId,
                                         @Parameter(description = "true 开启全员禁言、false 解除")

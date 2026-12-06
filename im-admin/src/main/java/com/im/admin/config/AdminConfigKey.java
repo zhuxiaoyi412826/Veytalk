@@ -60,6 +60,46 @@ public enum AdminConfigKey {
                     + "超期的消息就真没了，改回 0 也不会把它们找回来。",
             0L, 3650L),
 
+    /* ==================== 账号与登录 ==================== */
+
+    /**
+     * 同端顶号的应急旋钮。它存在的理由不是“这是个好配置”，而是顶号一旦在真实设备上误踢了
+     * 正常用户，需要能在<b>不重新发版</b>的情况下一刀停掉（行为回到同端顶号上线之前的“全并存”）。
+     */
+    ACCOUNT_EXCLUSIVE_LOGIN("account.exclusive-login", Group.ACCOUNT, Type.BOOLEAN,
+            "同端顶号总开关",
+            "关掉后一个账号的任意多台设备全部并存、永不互踢（退化为旧行为）。"
+                    + "注意老客户端只上报裸类型码、不带实例 ID，它无论开关如何都不参与顶号。"
+                    + "发现误踢先关这里，而不是把下面的台数调大凑数。",
+            null, null),
+    ACCOUNT_DEVICE_LIMIT_WEB("account.device-limit-web", Group.ACCOUNT, Type.NUMBER,
+            "浏览器端同时在线台数",
+            "数的不是标签页而是一个浏览器实例（同一 Chrome 开十个页签只算 1，所以填 1 不会把自己顶下线）。"
+                    + "默认 1 = 换一个浏览器或换一台电脑登录，旧的那台就被顶下线；"
+                    + "想让 Chrome / Edge 共存再调大。",
+            1L, 20L),
+    ACCOUNT_DEVICE_LIMIT_PC("account.device-limit-pc", Group.ACCOUNT, Type.NUMBER,
+            "桌面端（Electron）同时在线台数",
+            "超限后按登录时间从旧到新淘汰，被顶的一端会收到带新设备名与 IP 的通知。",
+            1L, 20L),
+    ACCOUNT_DEVICE_LIMIT_ANDROID("account.device-limit-android", Group.ACCOUNT, Type.NUMBER,
+            "安卓端同时在线台数",
+            "只对上报了实例 ID 的新版 APK 生效；存量旧版 APK 上报裸 android，无论这里填几都并存。",
+            1L, 20L),
+    ACCOUNT_DEVICE_LIMIT_IOS("account.device-limit-ios", Group.ACCOUNT, Type.NUMBER,
+            "iOS 端同时在线台数",
+            "与安卓端同理，只对带实例 ID 的客户端生效。",
+            1L, 20L),
+    ACCOUNT_DEVICE_LIMIT_MINI("account.device-limit-mini", Group.ACCOUNT, Type.NUMBER,
+            "小程序端同时在线台数",
+            "小程序的实例 ID 存在本地缓存里，清了缓存就是一个新设备位（表现为“旧的那台被顶下线”）。",
+            1L, 20L),
+    ACCOUNT_LOGIN_LOG_KEEP_DAYS("account.login-log-keep-days", Group.ACCOUNT, Type.NUMBER,
+            "登录流水保留天数（0 为永不清理）",
+            "清理任务每六小时一轮、每轮最多删 500 行。<b>从 0 改成正数是不可逆的</b>："
+                    + "超期的登录与顶号记录会被物理删掉，改回 0 也找不回来——而它们正是查盗号时的唯一证据。",
+            0L, 3650L),
+
     /* ==================== 缓存 ==================== */
 
     CACHE_ENABLED("cache.enabled", Group.CACHE, Type.BOOLEAN,
@@ -205,12 +245,25 @@ public enum AdminConfigKey {
                     + "想一刀切停用非 admin 的付费 AI 能力，应该把下面的预算调成 0，而不是关这里。",
             null, null),
     AI_GUARD_TRIAL_SECONDS("ai-guard.trial-seconds", Group.AI_GUARD, Type.NUMBER,
-            "非 admin 累计体验预算（秒）",
-            "付费模型调用（面试对话/语音转文字/朗读/聊天转文字）按实际耗时扣这一份累计预算，"
-                    + "默认 180 秒即「3 分钟体验」；admin 角色永远豁免。花完即拒（10007），"
-                    + "封禁个体去 AI 用量管控页。调成 0 = 对所有非 admin 停用。"
-                    + "上调直接放大账单上限，下调不会追扣已经花出去的部分。",
-            0L, 864000L);
+            "聊天转文字累计预算（秒）",
+            "仅作用于聊天语音转文字（message_to_text）：按实际模型调用耗时扣这一份累计预算，"
+                    + "默认 180 秒；admin 永远豁免。面试已改为纯积分制（见下面三项单价），不再从这里扣。"
+                    + "调成 0 = 对所有非 admin 停用聊天转文字。",
+            0L, 864000L),
+    AI_GUARD_TEXT_POINTS("ai-guard.text-points", Group.AI_GUARD, Type.NUMBER,
+            "面试文字每条扣分",
+            "纯积分制（V1.0.14）：面试里每发一条文字（含按住说话转文字后发送）扣这么多积分，默认 10。"
+                    + "扣费走用户钱包，余额不足即拒（10010）；admin 同样扣。调成 0 = 文字免费但仍需钱包有积分（不拦）。",
+            0L, 100000L),
+    AI_GUARD_VOICE_POINTS_PER_MINUTE("ai-guard.voice-points-per-minute", Group.AI_GUARD, Type.NUMBER,
+            "面试电话每分钟扣分",
+            "纯积分制：电话通话按墙上分钟数向上取整（61 秒算 2 分钟）× 本单价扣分，默认 100/分钟。"
+                    + "开通话前先校验余额 ≥ 一分钟单价，到点自动挂断；admin 同样扣。",
+            0L, 100000L),
+    AI_GUARD_VIDEO_POINTS_PER_MINUTE("ai-guard.video-points-per-minute", Group.AI_GUARD, Type.NUMBER,
+            "面试视频每分钟扣分",
+            "纯积分制：视频通话按分钟向上取整 × 本单价扣分，默认 500/分钟。计费与拦截口径同电话。",
+            0L, 100000L);
 
     /** 值类型：决定服务端怎么校验这一串字符，也决定前端用开关还是数字框 */
     public enum Type {
@@ -236,7 +289,8 @@ public enum AdminConfigKey {
         CALL("call", "音视频通话"),
         WALLET("wallet", "钱包与礼物"),
         LINKMIC("linkmic", "直播连麦"),
-        AI_GUARD("aiGuard", "AI 护栏");
+        AI_GUARD("aiGuard", "AI 护栏"),
+        ACCOUNT("account", "账号与登录");
 
         private final String code;
         private final String label;

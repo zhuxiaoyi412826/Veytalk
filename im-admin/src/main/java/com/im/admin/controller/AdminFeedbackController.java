@@ -6,6 +6,7 @@ import com.im.admin.dto.req.FeedbackQuery;
 import com.im.admin.dto.req.FeedbackReplyRequest;
 import com.im.admin.dto.vo.FeedbackVO;
 import com.im.admin.enums.FeedbackType;
+import com.im.admin.audit.AdminOperation;
 import com.im.admin.service.FeedbackService;
 import com.im.common.api.PageResult;
 import com.im.common.api.Result;
@@ -79,6 +80,7 @@ public class AdminFeedbackController {
 
     @Operation(summary = "回复反馈", description = "写入回复即把该条置为已回复并记回复人/时刻；"
             + "再次回复覆盖旧文（反馈是客服台账，不做回复版本化）")
+    @AdminOperation(module = "feedback", action = "回复反馈", targetExpr = "#id")
     @PostMapping("/{id}/reply")
     public Result<FeedbackVO> reply(@Parameter(description = "反馈 ID") @PathVariable("id") Long id,
                                     @RequestBody @Valid FeedbackReplyRequest request) {
@@ -86,6 +88,7 @@ public class AdminFeedbackController {
     }
 
     @Operation(summary = "删除反馈", description = "物理删行（清理已处置完的台账）；不启逻辑删除")
+    @AdminOperation(module = "feedback", action = "删除反馈", critical = true, targetExpr = "#id")
     @DeleteMapping("/{id}")
     public Result<Void> delete(@Parameter(description = "反馈 ID") @PathVariable("id") Long id) {
         feedbackService.delete(id, SecurityUtil.getUserId());

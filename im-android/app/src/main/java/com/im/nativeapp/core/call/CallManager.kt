@@ -57,6 +57,9 @@ class CallManager @Inject constructor(
     companion object {
         private const val TAG = "CallManager"
         private val FAIL_GRACE_MS = 5000L
+
+        /** 进入 ACTIVE 后多久仍未 connected 就判定 P2P 卡住（裸 libwebrtc 不会主动报 failed，需自己兜） */
+        private val CONNECT_WATCH_MS = 9000L
     }
 
     enum class Status { IDLE, DIALING, RINGING, ACTIVE, ENDED }
@@ -110,6 +113,9 @@ class CallManager @Inject constructor(
     private var startedAtTs = 0L
     private var switchStartedAt = 0L
     private var wasConnected = false
+    /** 当前是否已 connected（看门狗据此判断是否真卡在握手中） */
+    private var connOk = false
+    private var iceWatchJob: Job? = null
     private var finalizedCall = "" // 已落过记录的 callId，防重复
     private val audioManager by lazy {
         context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -223,8 +229,10 @@ class CallManager @Inject constructor(
             }
             wasConnected = true
             startedAtTs = System.currentTimeMillis()
+            connOk = false
             setSpeaker(if (s.mediaType == "video") true else false)
             _state.value = _state.value.copy(status = Status.ACTIVE, hint = "已接听，等待对方连接…")
+            armConnectWatchdog()
             signal("accept")
         }
     }
@@ -396,6 +404,8 @@ class CallManager @Inject constructor(
                 Log.d(TAG, "pc connectionState $st")
                 when (st) {
                     "connected" -> {
+                        connOk = true
+                        iceWatchJob?.cancel(); iceWatchJob = null
                         failJob?.cancel()
                         hint("")
                         startTimer()
@@ -419,6 +429,22 @@ class CallManager @Inject constructor(
                 )
             }
         ).also { it.initMedia() }
+    }
+
+    /**
+     * 连通看门狗：进入 ACTIVE 后若 [CONNECT_WATCH_MS] 内仍没等到 connected，就把 ICE 汇总打进
+     * 调试日志并提示用户——裸 libwebrtc 对「一直 connecting」不会自发 failed，不兜就会永远卡在
+     * 「接通中」。不自动挂断（可能只是慢），只给可见的诊断与文案。
+     */
+    private fun armConnectWatchdog() {
+        iceWatchJob?.cancel()
+        iceWatchJob = scope.launch {
+            delay(CONNECT_WATCH_MS)
+            if (!connOk && _state.value.status == Status.ACTIVE) {
+                AppLog.w("ICE", engine?.iceSummary() ?: "engine=null（候选未就绪）")
+                hint("P2P 未能建立：多为对端 .local(mDNS) 或跨网段，需配 STUN/TURN")
+            }
+        }
     }
 
     private fun reportIceFailureAndArmHangup() {
@@ -501,7 +527,9 @@ class CallManager @Inject constructor(
                 if (s.role == "caller") {
                     wasConnected = true
                     startedAtTs = System.currentTimeMillis()
+                    connOk = false
                     _state.value = _state.value.copy(status = Status.ACTIVE, hint = "对方已接听，正在连接…")
+                    armConnectWatchdog()
                     runCatching { engine?.createOffer() }
                         .onFailure { hint("协商失败") }
                 }
@@ -582,6 +610,8 @@ class CallManager @Inject constructor(
         tickJob?.cancel(); tickJob = null
         failJob?.cancel(); failJob = null
         if (s.sharingScreen) CallScreenShareService.stop(context)
+        iceWatchJob?.cancel(); iceWatchJob = null
+        connOk = false
         engine?.close()
         engine = null
         restoreAudio()

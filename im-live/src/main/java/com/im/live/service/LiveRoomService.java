@@ -32,6 +32,16 @@ public interface LiveRoomService {
     void stop(Long roomId, String reason);
 
     /**
+     * 无登录上下文的内部关播（供手机开播的 SRS {@code on_unpublish} 回调调用）。
+     *
+     * <p>与 {@link #stop} 的差别只在<b>不校验 {@code SecurityUtil} 当前登录用户</b>——回调是 SRS 发起的
+     * 匿名请求，本就没有主播登录态，安全靠回调 URL 上的 {@code secret}。房间不存在或已非直播中时幂等返回。
+     *
+     * @param reason 关播原因（如 {@code rtmp-unpublish}），落 {@code end_reason} 并映射观众端文案
+     */
+    void closeInternal(Long roomId, String reason);
+
+    /**
      * 撤销一场从未推流成功的直播：建房成功但 ffmpeg 起不来时前端调这里<b>直接删房</b>，
      * 而不是走 stop 留一个必然空场的 ENDED 房（聊天模式下还会在大厅挂 1 小时）。
      *

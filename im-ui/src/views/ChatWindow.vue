@@ -143,6 +143,7 @@
               @chain="onChain"
               @close-chain="onCloseChain"
               @open-packet="onOpenPacket"
+              @view-moment="onViewMoment"
             />
           </div>
         </template>
@@ -595,6 +596,9 @@
       :messages="mergedViewer.messages"
     />
 
+    <!-- 动态卡片（msgType=15）点开的那一屏：与交友页复用同一个组件，2050 的提示与评论口径只长一处 -->
+    <MomentDetailDialog v-model:visible="momentViewer.visible" :moment-id="momentViewer.momentId" />
+
     <!-- 名片选择器：搜好友、选中即把他资料卡发到当前会话 -->
     <el-dialog v-model="cardPicker.visible" title="发送名片" width="420px" append-to-body>
       <el-input
@@ -641,6 +645,26 @@
           <span class="chat-window__loc-spacer"></span>
           <el-button @click="locationDialog.visible = false">取消</el-button>
           <el-button type="primary" @click="sendLocation">发送</el-button>
+        </div>
+      </template>
+    </el-dialog>
+
+    <!-- 点位置卡片后选地图：默认每次都问，勾了「记住」就把这家钉进设置，以后直接开 -->
+    <el-dialog v-model="mapPicker.visible" title="用哪个地图打开" width="360px" append-to-body>
+      <div class="chat-window__map-picker">
+        <div class="chat-window__map-addr im-ellipsis" :title="mapPicker.name">{{ mapPicker.name || '位置' }}</div>
+        <el-button
+          v-for="item in MAP_PROVIDERS"
+          :key="item.key"
+          class="chat-window__map-item"
+          @click="chooseMap(item.key)"
+        >{{ item.label }}</el-button>
+      </div>
+      <template #footer>
+        <div class="chat-window__loc-footer">
+          <el-checkbox v-model="mapPicker.remember">记住我的选择，以后直接打开</el-checkbox>
+          <span class="chat-window__loc-spacer"></span>
+          <el-button @click="mapPicker.visible = false">取消</el-button>
         </div>
       </template>
     </el-dialog>
@@ -836,6 +860,7 @@ import GroupSettings from '@/components/GroupSettings.vue'
 import GroupCallInviteDialog from '@/components/GroupCallInviteDialog.vue'
 import ForwardDialog from '@/components/ForwardDialog.vue'
 import MergedRecordDialog from '@/components/MergedRecordDialog.vue'
+import MomentDetailDialog from '@/components/MomentDetailDialog.vue'
 import ImageMosaicDialog from '@/components/ImageMosaicDialog.vue'
 import UserAvatar from '@/components/UserAvatar.vue'
 import { useChatStore, newClientMsgId } from '@/stores/chat'
@@ -852,6 +877,7 @@ import { fetchQuickReplies, replaceQuickReplies } from '@/api/conversation'
 import { fetchWallet, transfer as transferApi, sendPacket, fetchPacket, claimPacket } from '@/api/wallet'
 import { searchMessages, clearConversationMessages, flashViewMessage, toMessageText, translateMessage } from '@/api/message'
 import { transcribeAudio } from '@/api/ai'
+import { beginQuotaCall, endQuotaCall } from '@/utils/aiQuota'
 import { downloadFile, readAudioDuration, readImageSize, readVideoMetadata, isVideo, mediaUrlAsync, mediaForget } from '@/utils/media'
 import { openFilePicker } from '@/utils/picker'
 import { ocrImageText } from '@/utils/ocr'
@@ -862,7 +888,8 @@ import { riskCategoryOf, riskConfirmText } from '@/utils/riskFile'
 import { isElectron } from '@/utils/env'
 import { formatFileSize, formatMsgTime, needTimeDivider } from '@/utils/format'
 import { asId, sameId } from '@/utils/id'
-import { externalMapUrl } from '@/utils/geo'
+import { externalMapUrl, MAP_PROVIDERS } from '@/utils/geo'
+import { requestLocation } from '@/utils/location'
 
 defineOptions({ name: 'ChatWindow' })
 
@@ -1039,6 +1066,21 @@ function onViewCard(userId) {
   }
 }
 
+/* ------------------------------ 动态分享卡片 ------------------------------ */
+
+const momentViewer = reactive({ visible: false, momentId: null })
+
+/**
+ * 点开气泡里的动态卡片。
+ *
+ * 不在本地拿 extra 的快照填屏：快照是发送者当时的可见范围算出来的，而这条动态可能已被删、
+ * 已被作者收紧，所以只把 momentId 交给详情弹层，由它按查看者重算一次（报 2050 就原地空态）。
+ */
+function onViewMoment(momentId) {
+  momentViewer.momentId = asId(momentId)
+  momentViewer.visible = true
+}
+
 /* ------------------------------ 位置 ------------------------------ */
 
 const TYPE_LOCATION = 8
@@ -1052,24 +1094,18 @@ function openLocationPicker() {
 }
 
 /** 调浏览器定位 API 填回当前坐标（非安全上下文/拒授权时提示改手写） */
-function useMyLocation() {
-  if (!navigator.geolocation) {
-    ElMessage.warning('当前环境不支持定位，请手动填写经纬度')
+async function useMyLocation() {
+  locationDialog.locating = true
+  // 走统一的 requestLocation：它把「等你在弹窗里点允许」那段时间算在授权等待里而不是取坐标超时，
+  // 否则会重现「第一次提示失败、其实已经定位成功、还要再点一次」那个假失败
+  const got = await requestLocation({ highAccuracy: true, maxAgeMs: 0 })
+  locationDialog.locating = false
+  if (!got.ok) {
+    ElMessage.warning(got.message)
     return
   }
-  locationDialog.locating = true
-  navigator.geolocation.getCurrentPosition(
-    (pos) => {
-      locationDialog.latitude = pos.coords.latitude.toFixed(6)
-      locationDialog.longitude = pos.coords.longitude.toFixed(6)
-      locationDialog.locating = false
-    },
-    () => {
-      locationDialog.locating = false
-      ElMessage.error('获取位置失败，请检查定位权限或手动填写经纬度')
-    },
-    { enableHighAccuracy: true, timeout: 10000 }
-  )
+  locationDialog.latitude = String(got.lat)
+  locationDialog.longitude = String(got.lng)
 }
 
 async function sendLocation() {
@@ -1096,10 +1132,37 @@ async function sendLocation() {
   }
 }
 
-/** 点击气泡里的位置→在系统/浏览器地图打开 */
-function onOpenLocation({ latitude, longitude }) {
-  const url = externalMapUrl(latitude, longitude)
-  window.open(url, '_blank', 'noopener')
+/**
+ * 点击气泡里的位置→选一家地图，在新标签页打开。
+ * 坐标一律按 WGS-84 交给对方（转换由地图服务端做），理由与各家参数口径见 utils/geo.js。
+ */
+const mapPicker = reactive({ visible: false, latitude: null, longitude: null, name: '', remember: false })
+
+/** 拼链接并开新页。三处调用共用，保证「记住」与「每次问」两条路开出来的是同一个 URL */
+function openInMap(providerKey, latitude, longitude, name) {
+  window.open(externalMapUrl(latitude, longitude, providerKey, name), '_blank', 'noopener')
+}
+
+function onOpenLocation({ latitude, longitude, name }) {
+  // 已经钉了一家就不再问；要改回去走设置页「位置消息默认地图」或把它改成「每次询问」
+  if (settings.mapProvider) {
+    openInMap(settings.mapProvider, latitude, longitude, name)
+    return
+  }
+  mapPicker.latitude = latitude
+  mapPicker.longitude = longitude
+  mapPicker.name = name || ''
+  mapPicker.remember = false
+  mapPicker.visible = true
+}
+
+function chooseMap(providerKey) {
+  openInMap(providerKey, mapPicker.latitude, mapPicker.longitude, mapPicker.name)
+  // 先开页再写设置：写在前面的话，万一 open 被拦用户就被钉在一个根本没打开的选择上
+  if (mapPicker.remember) {
+    settings.update({ mapProvider: providerKey })
+  }
+  mapPicker.visible = false
 }
 
 /* ------------------------------ 合并转发（多选） ------------------------------ */
@@ -1170,6 +1233,9 @@ function mergedSummaryOf(m) {
     case 7: return `[名片] ${ex.cardNickname || ''}`.trim()
     case 8: return `[位置] ${ex.locationName || ''}`.trim()
     case 9: return `[聊天记录] ${ex.mergedTitle || ''}`.trim()
+    // 动态卡片本身不带正文全文，只有定格摘要；附言（content）在这里排不上用场，
+    // 合并查看器那一栏要认的是「这是一张什么卡片」
+    case 15: return `[动态] ${ex.momentAuthor || ''}`.trim()
     default: return m.content || ''
   }
 }
@@ -2033,14 +2099,23 @@ async function transcribeVoiceToTextAndSend(blob) {
     return
   }
   transcribing.value = true
+  let billed = false
   try {
+    beginQuotaCall()
+    billed = true
     const text = ((await transcribeAudio(blob)) || '').trim()
+    endQuotaCall()
+    billed = false
     if (!text) {
       ElMessage.warning('没有识别到文字，请确认是否说清楚了')
       return
     }
     await chat.send(props.conversationId, { msgType: 1, content: text })
   } catch (error) {
+    // 转写本身失败（服务未配置/网络/额度尽）时补扣一次，不让在跑计数漏下去
+    if (billed) {
+      endQuotaCall()
+    }
     // 转写失败（服务未配置/网络）弹后端原因；文本发送失败（敏感词等）走业务错误文案
     if (isBusinessError(error)) {
       ElMessage.error(sendErrorText(error))
@@ -3077,7 +3152,7 @@ function kindOf(file) {
   }
   if (!type) {
     const name = (file.name || '').toLowerCase()
-    if (/\.(png|jpe?g|gif|webp|bmp|avif|jfif)$/.test(name)) {
+    if (/\.(png|jpe?g|gif|webp|bmp|avif|jfif|heic|heif|tiff|tif)$/.test(name)) {
       return 'image'
     }
     if (/\.(mp3|wav|m4a|aac|ogg|opus|flac|amr)$/.test(name)) {
@@ -3228,6 +3303,8 @@ function quoteSummaryText(msg) {
   if (type === 3) return '[文件]'
   if (type === 4) return '[语音]'
   if (type === 6) return '[通话]'
+  // 动态卡片的 content 存的是附言（可空），直接露出来会让人以为引用的是对方写的一句话而不是那张卡
+  if (type === 15) return '[动态]'
   return msg.content || ''
 }
 
@@ -3910,6 +3987,24 @@ watch(key, async () => {
 
 .chat-window__loc-spacer {
   flex: 1;
+}
+
+/* 选地图弹窗：地址一行 + 三家竖排按钮（撑满宽度，手机上好点） */
+.chat-window__map-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.chat-window__map-addr {
+  color: var(--im-text-secondary, #909399);
+  font-size: 13px;
+}
+
+.chat-window__map-item {
+  width: 100%;
+  /* 竖排时 Element Plus 的 `.el-button + .el-button` 左边距会把按钮推歪，在这里抵掉 */
+  margin-left: 0;
 }
 
 /* 多选操作栏：与输入区同层，选中模式时顶替它 */

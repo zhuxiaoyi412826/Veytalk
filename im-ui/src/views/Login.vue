@@ -2,44 +2,153 @@
   <div class="login">
     <div class="login__card">
       <div class="login__brand">
-        <div class="login__logo">IM</div>
         <h1 class="login__title">IM 即时通讯</h1>
         <p class="login__subtitle">单聊 · 消息回执 · 多端同步</p>
       </div>
 
-      <!-- 原生壳（exe/APK）专属：后端地址运行时覆盖，热点换 IP 时改这里即可，无需重打包 -->
-      <div v-if="showServerConfig" style="display:flex; gap:8px; margin-bottom:10px">
-        <el-input
-          v-model="serverUrl"
-          size="small"
-          placeholder="服务器地址，如 http://192.168.17.18:8080（留空=打包默认）"
-          clearable
-        />
-        <el-button size="small" @click="saveServerUrl">保存</el-button>
-      </div>
+      <!-- ==================== 双栏布局：左扫码、右账号类登录（抖音式） ==================== -->
+      <div class="login__body">
+        <!-- 左：扫码登录（本机出码 + 轮询，手机 APP 确认授权） -->
+        <div class="login__side login__side--qr">
+          <div class="login__qr-head">
+            <span class="login__side-title">扫码登录</span>
+            <el-popover placement="bottom" :width="250" trigger="click">
+              <template #reference>
+                <el-button link size="small" class="login__qr-help">如何扫码</el-button>
+              </template>
+              <div class="login__qr-help-body">
+                1. 打开手机上的 <b>IM APP</b><br />
+                2. 点击左上角的「扫一扫」<br />
+                3. 对准下方二维码，在手机上点确认登录
+              </div>
+            </el-popover>
+          </div>
 
-      <el-tabs v-model="tab" class="login__tabs" stretch>
-        <!-- ==================== 账号登录（无需验证码） ==================== -->
-        <el-tab-pane label="账号登录" name="account">
+          <div class="login__qr">
+            <div v-loading="qr.loading" class="login__qr-box">
+              <img v-if="qr.image && !qr.failed" :src="qr.image" alt="登录二维码" class="login__qr-img" />
+              <div v-else-if="!qr.loading && !qr.failed" class="login__qr-blank">暂无二维码</div>
+              <div v-if="qr.phase === 'scanned'" class="login__qr-mask">
+                <el-icon class="is-loading" :size="24"><Loading /></el-icon>
+                <span>已扫码<br />请在手机上确认</span>
+              </div>
+              <!-- 过期/失效：不再只靠一行小字，整块盖一层可点遮罩，引导直接落在「点击刷新」上 -->
+              <div v-if="qr.failed" class="login__qr-mask login__qr-mask--expired" @click="startQr">
+                <el-icon :size="26"><Refresh /></el-icon>
+                <span>{{ qr.error || '二维码已过期' }}</span>
+                <b class="login__qr-refresh">点击刷新</b>
+              </div>
+            </div>
+            <p class="login__qr-tip" :class="{ 'login__qr-tip--error': qr.failed }">{{ qrTip }}</p>
+            <el-button link :loading="qr.loading" @click="startQr">刷新二维码</el-button>
+          </div>
+        </div>
+
+        <div class="login__divider" aria-hidden="true" />
+
+        <!-- 右：验证码 / 密码 / 邮箱三种账号类登录，文字切换器代替页签 -->
+        <div class="login__side login__side--form">
+          <div class="login__switch">
+            <span :class="{ 'is-active': tab === 'sms' }" @click="tab = 'sms'">验证码登录</span>
+            <em>|</em>
+            <span :class="{ 'is-active': tab === 'account' }" @click="tab = 'account'">密码登录</span>
+            <em>|</em>
+            <span :class="{ 'is-active': tab === 'email' }" @click="tab = 'email'">邮箱登录</span>
+            <em>|</em>
+            <span :class="{ 'is-active': tab === 'oauth' }" @click="tab = 'oauth'">第三方登录</span>
+          </div>
+
+          <!-- 第三方登录（仅展示入口，暂未接入具体授权流程） -->
+          <div v-show="tab === 'oauth'" class="login__oauth">
+            <p class="login__oauth-tip">以下方式一键登录，无需注册</p>
+            <div class="login__oauth-list">
+              <div class="login__oauth-item" @click="onOAuthLogin('wechat')">
+                <span class="login__oauth-icon login__oauth-icon--wechat">微</span>
+                <span class="login__oauth-name">微信小程序</span>
+              </div>
+              <div class="login__oauth-item" @click="onOAuthLogin('qq')">
+                <span class="login__oauth-icon login__oauth-icon--qq">Q</span>
+                <span class="login__oauth-name">QQ</span>
+              </div>
+              <div class="login__oauth-item" @click="onOAuthLogin('github')">
+                <span class="login__oauth-icon login__oauth-icon--github">G</span>
+                <span class="login__oauth-name">GitHub</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 验证码登录（先图形验证码，再短信验证码） -->
           <el-form
+            v-show="tab === 'sms'"
+            ref="smsFormRef"
+            :model="smsForm"
+            :rules="smsRules"
+            size="large"
+            @submit.prevent="submitSms"
+          >
+            <el-form-item prop="phone">
+              <el-input v-model.trim="smsForm.phone" placeholder="请输入手机号" maxlength="11" clearable>
+                <template #prepend>+86</template>
+              </el-input>
+            </el-form-item>
+            <el-form-item prop="captchaCode">
+              <div class="login__captcha-row">
+                <el-input
+                  v-model.trim="smsForm.captchaCode"
+                  placeholder="先完成图形验证"
+                  maxlength="8"
+                  :prefix-icon="Key"
+                />
+                <CaptchaImage :src="captcha.image" :loading="captchaLoading" @refresh="loadCaptcha" />
+              </div>
+            </el-form-item>
+            <el-form-item prop="smsCode">
+              <div class="login__captcha-row">
+                <el-input
+                  v-model.trim="smsForm.smsCode"
+                  placeholder="请输入验证码"
+                  maxlength="6"
+                  :prefix-icon="Message"
+                  @keyup.enter="submitSms"
+                />
+                <el-button :disabled="smsCountdown > 0 || !smsForm.phone || !smsForm.captchaCode" :loading="smsSending" @click="sendSmsCode">
+                  {{ smsCountdown > 0 ? `${smsCountdown} 秒后重发` : '获取验证码' }}
+                </el-button>
+              </div>
+            </el-form-item>
+            <p v-if="smsDebugCode" class="login__debug">
+              开发环境回显短信验证码：<b>{{ smsDebugCode }}</b>
+            </p>
+            <el-button type="primary" class="login__submit" :loading="submitting" @click="submitSms">
+              登录
+            </el-button>
+            <p class="login__form-hint">
+              验证通过即自动注册，登录即代表同意
+              <router-link class="login__legal-link" :to="{ name: 'legal', params: { code: 'terms' } }" target="_blank">《用户协议》</router-link>与
+              <router-link class="login__legal-link" :to="{ name: 'legal', params: { code: 'privacy' } }" target="_blank">《隐私政策》</router-link>
+            </p>
+          </el-form>
+
+          <!-- 密码登录（无需验证码） -->
+          <el-form
+            v-show="tab === 'account'"
             ref="accountFormRef"
             :model="accountForm"
             :rules="accountRules"
-            label-position="top"
             size="large"
             @submit.prevent="submitAccount"
           >
-            <el-form-item label="账号" prop="account">
+            <el-form-item prop="account">
               <el-input
                 v-model.trim="accountForm.account"
                 name="username"
                 autocomplete="username"
-                placeholder="用户名或手机号"
+                placeholder="账号或手机号"
                 clearable
                 :prefix-icon="User"
               />
             </el-form-item>
-            <el-form-item label="密码" prop="password">
+            <el-form-item prop="password">
               <el-input
                 v-model="accountForm.password"
                 name="password"
@@ -55,75 +164,20 @@
               登录
             </el-button>
           </el-form>
-        </el-tab-pane>
 
-        <!-- ==================== 短信登录（先图形验证码，再短信验证码） ==================== -->
-        <el-tab-pane label="短信登录" name="sms">
+          <!-- 邮箱登录（先图形验证码，再邮箱验证码） -->
           <el-form
-            ref="smsFormRef"
-            :model="smsForm"
-            :rules="smsRules"
-            label-position="top"
-            size="large"
-            @submit.prevent="submitSms"
-          >
-            <el-form-item label="手机号" prop="phone">
-              <el-input v-model.trim="smsForm.phone" placeholder="11 位手机号" maxlength="11" clearable :prefix-icon="Iphone" />
-            </el-form-item>
-
-            <!-- 第一步：图形验证码，作为发送短信的闸门 -->
-            <el-form-item label="图形验证码" prop="captchaCode">
-              <div class="login__captcha-row">
-                <el-input
-                  v-model.trim="smsForm.captchaCode"
-                  placeholder="先完成图形验证"
-                  maxlength="8"
-                  :prefix-icon="Key"
-                />
-                <CaptchaImage :src="captcha.image" :loading="captchaLoading" @refresh="loadCaptcha" />
-              </div>
-            </el-form-item>
-
-            <!-- 第二步：短信验证码 -->
-            <el-form-item label="短信验证码" prop="smsCode">
-              <div class="login__captcha-row">
-                <el-input
-                  v-model.trim="smsForm.smsCode"
-                  placeholder="6 位数字"
-                  maxlength="6"
-                  :prefix-icon="Message"
-                  @keyup.enter="submitSms"
-                />
-                <el-button :disabled="smsCountdown > 0" :loading="smsSending" @click="sendSmsCode">
-                  {{ smsCountdown > 0 ? `${smsCountdown} 秒后重发` : '获取验证码' }}
-                </el-button>
-              </div>
-            </el-form-item>
-            <p v-if="smsDebugCode" class="login__debug">
-              开发环境回显短信验证码：<b>{{ smsDebugCode }}</b>
-            </p>
-            <el-button type="primary" class="login__submit" :loading="submitting" @click="submitSms">
-              登录
-            </el-button>
-          </el-form>
-        </el-tab-pane>
-
-        <!-- ==================== 邮箱登录 ==================== -->
-        <el-tab-pane label="邮箱登录" name="email">
-          <el-form
+            v-show="tab === 'email'"
             ref="emailFormRef"
             :model="emailForm"
             :rules="emailRules"
-            label-position="top"
             size="large"
             @submit.prevent="submitEmail"
           >
-            <el-form-item label="邮箱" prop="email">
-              <el-input v-model.trim="emailForm.email" placeholder="用于接收验证码的邮箱" clearable :prefix-icon="Message" />
+            <el-form-item prop="email">
+              <el-input v-model.trim="emailForm.email" placeholder="请输入邮箱" clearable :prefix-icon="Message" />
             </el-form-item>
-
-            <!-- 第一步：图形验证码，作为发送邮件的闸门 -->
-            <el-form-item label="图形验证码" prop="captchaCode">
+            <el-form-item prop="captchaCode">
               <div class="login__captcha-row">
                 <el-input
                   v-model.trim="emailForm.captchaCode"
@@ -134,18 +188,16 @@
                 <CaptchaImage :src="captcha.image" :loading="captchaLoading" @refresh="loadCaptcha" />
               </div>
             </el-form-item>
-
-            <!-- 第二步：邮箱验证码 -->
-            <el-form-item label="邮箱验证码" prop="emailCode">
+            <el-form-item prop="emailCode">
               <div class="login__captcha-row">
                 <el-input
                   v-model.trim="emailForm.emailCode"
-                  placeholder="6 位数字"
+                  placeholder="请输入验证码"
                   maxlength="6"
                   :prefix-icon="Key"
                   @keyup.enter="submitEmail"
                 />
-                <el-button :disabled="emailCountdown > 0" :loading="emailSending" @click="sendEmailCode">
+                <el-button :disabled="emailCountdown > 0 || !emailForm.email || !emailForm.captchaCode" :loading="emailSending" @click="sendEmailCode">
                   {{ emailCountdown > 0 ? `${emailCountdown} 秒后重发` : '获取验证码' }}
                 </el-button>
               </div>
@@ -156,9 +208,14 @@
             <el-button type="primary" class="login__submit" :loading="submitting" @click="submitEmail">
               登录
             </el-button>
+            <p class="login__form-hint">
+              验证通过即自动注册，登录即代表同意
+              <router-link class="login__legal-link" :to="{ name: 'legal', params: { code: 'terms' } }" target="_blank">《用户协议》</router-link>与
+              <router-link class="login__legal-link" :to="{ name: 'legal', params: { code: 'privacy' } }" target="_blank">《隐私政策》</router-link>
+            </p>
           </el-form>
-        </el-tab-pane>
-      </el-tabs>
+        </div>
+      </div>
 
       <!-- 注册入口与找回密码都放在底部 -->
       <p class="login__tip">
@@ -166,6 +223,11 @@
         <el-link type="primary" underline="never" @click="openRegister">注册</el-link>
         <span class="login__tip-sep">|</span>
         <el-link type="primary" underline="never" @click="openReset">忘记密码</el-link>
+        <span class="login__tip-sep">|</span>
+        <!-- 合规刚需：用户协议与隐私政策对未登录访客也必须可达（LegalView 按 code 独立取正文，public 路由） -->
+        <router-link class="login__legal-link" :to="{ name: 'legal', params: { code: 'terms' } }" target="_blank">用户协议</router-link>
+        <span class="login__tip-sep">|</span>
+        <router-link class="login__legal-link" :to="{ name: 'legal', params: { code: 'privacy' } }" target="_blank">隐私政策</router-link>
         <span class="login__tip-sep">|</span>
         <!-- 用 APP 扫码进入「文件传输助手 · 网页版」，电脑与手机互传文件 -->
         <el-link type="primary" underline="never" @click="goFileHelper">文件传输助手</el-link>
@@ -370,7 +432,7 @@
 import { onBeforeUnmount, onMounted, reactive, ref, watch, computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Iphone, Key, Lock, Message, User } from '@element-plus/icons-vue'
+import { Iphone, Key, Loading, Lock, Message, Refresh, User } from '@element-plus/icons-vue'
 import CaptchaImage from '@/components/CaptchaImage.vue'
 import ServerDebugDialog from '@/components/ServerDebugDialog.vue'
 import { canDebug } from '@/utils/servercfg'
@@ -383,9 +445,9 @@ import {
   sendResetEmailCode as sendResetEmailCodeApi,
   resetPassword as resetPasswordApi
 } from '@/api/auth'
+import { createQrLogin, pollQrLoginStatus } from '@/api/qrLogin'
 import { useAuthStore } from '@/stores/auth'
 import { useAgreementStore } from '@/stores/agreement'
-import { isNativeShell } from '@/utils/env'
 
 defineOptions({ name: 'Login' })
 
@@ -396,32 +458,13 @@ defineOptions({ name: 'Login' })
 const CODE_AGREEMENT_VERSION_MISMATCH = 2023
 const CODE_AGREEMENT_REQUIRED = 2024
 
-// 原生壳（Tauri exe / Capacitor APK）下显示「服务器地址」输入框：
-// 存 localStorage.IM_SERVER_URL_OVERRIDE，env.js 的 serverBase() 每次请求实时读取，保存后立即生效
-const showServerConfig = isNativeShell()
-// 回填「当前生效地址」而不是留空：APK 里打包默认值写死在 .env.capacitor，
-// 换网段后用户要能一眼看到现在连的是哪个 IP，直接改成正确地址即可
-const serverUrl = ref(
-  (typeof localStorage !== 'undefined' && localStorage.getItem('IM_SERVER_URL_OVERRIDE')) ||
-  (import.meta.env && import.meta.env.VITE_IM_SERVER_URL) ||
-  ''
-)
-function saveServerUrl() {
-  const v = serverUrl.value.trim().replace(/\/+$/, '')
-  if (v) {
-    localStorage.setItem('IM_SERVER_URL_OVERRIDE', v)
-  } else {
-    localStorage.removeItem('IM_SERVER_URL_OVERRIDE')
-  }
-  ElMessage.success(v ? `服务器地址已切换为 ${v}，立即生效` : '已恢复打包默认地址')
-}
-
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
 const agreement = useAgreementStore()
 
-const tab = ref('account')
+// 右侧登录区的当前模式：sms | account | email；扫码常驻左栏，不再参与页签切换
+const tab = ref('sms')
 const submitting = ref(false)
 
 /* ------------------------------ 后端地址（原生壳） ------------------------------ */
@@ -554,6 +597,140 @@ async function sendEmailCode() {
     emailSending.value = false
     loadCaptcha()
     emailForm.captchaCode = ''
+  }
+}
+
+/* ------------------------------ 扫码登录 ------------------------------ */
+
+/**
+ * 扫码登录的前端状态机，phase 取 idle | qrcode | scanned。
+ *
+ * 后端契约是「本机出码 + 匿名轮询」：create 拿 scene 与 base64 二维码，每 2 秒 poll 一次状态
+ * （0 待扫码 / 1 已扫码待确认 / 2 已授权并附一次性登录包 / 3 已失效），
+ * 扫码与确认都由手机 APP 调 scanned / authorize 完成，本页面只负责等。
+ * scene 在服务端只活 120 秒，倒计时走完本地直接判过期，不等后端回 3——
+ * 早一秒把「请刷新」摆出来，用户就少一秒对着已经扫不动的码费劲。
+ */
+const qr = reactive({ scene: '', image: '', remain: 0, phase: 'idle', loading: false, failed: false, error: '' })
+
+let qrPollTimer = null
+let qrDeadline = 0
+// 递增即作废在途请求的结果：切走页签后才回来的 create 响应不能再把码画上去（那是一张没人轮询的死码）
+let qrSeq = 0
+
+const qrTip = computed(() => {
+  if (qr.failed) {
+    return qr.error || '二维码已失效，请刷新后重新扫码'
+  }
+  if (qr.loading && !qr.image) {
+    return '正在生成二维码…'
+  }
+  if (qr.phase === 'scanned') {
+    return '请在手机 APP 上点「确认登录」'
+  }
+  if (!qr.image) {
+    return '点下方「刷新二维码」重新获取'
+  }
+  return `打开「IM APP」点左上角扫一扫（剩余 ${qr.remain} 秒）`
+})
+
+function stopQrPoll() {
+  if (qrPollTimer) {
+    clearInterval(qrPollTimer)
+    qrPollTimer = null
+  }
+}
+
+async function startQr() {
+  stopQrPoll()
+  qrSeq += 1
+  const seq = qrSeq
+  qr.image = ''
+  qr.scene = ''
+  qr.remain = 0
+  qr.phase = 'idle'
+  qr.failed = false
+  qr.error = ''
+  qr.loading = true
+  try {
+    // base 传当前 origin，后端只取 scheme://host[:port] 拼扫码回跳链接（防开放重定向）
+    const vo = await createQrLogin(window.location.origin)
+    if (seq !== qrSeq) {
+      return
+    }
+    qr.scene = vo.scene
+    qr.image = vo.qrcode
+    qr.remain = Number(vo.expiresIn) || 120
+    qrDeadline = Date.now() + qr.remain * 1000
+    qr.phase = 'qrcode'
+    qrPollTimer = setInterval(pollQr, 2000)
+  } catch (e) {
+    if (seq !== qrSeq) {
+      return
+    }
+    // 提示已由 request.js 弹过，这里只把「为什么没有码」摆成看得见的常驻状态
+    qr.failed = true
+    qr.error = (e && e.message) || '二维码获取失败，请稍后重试'
+  } finally {
+    if (seq === qrSeq) {
+      qr.loading = false
+    }
+  }
+}
+
+/**
+ * 切回/重进时的续轮询已不需要：扫码常驻左栏，create 只在进页与点「刷新二维码」时发生。
+ * （历史备注：旧版扫码在独立页签里靠 resumeQrPoll 续轮询，目的是不吃 create 的 IP 限流配额。）
+ */
+
+async function pollQr() {
+  if (!qr.scene) {
+    return
+  }
+  const left = Math.max(0, Math.ceil((qrDeadline - Date.now()) / 1000))
+  qr.remain = left
+  if (left <= 0) {
+    stopQrPoll()
+    // 倒计时归零：自动换一张新码，不等用户手点（create 限流 20 次/分钟，120 秒一次不会触顶）。
+    // 若这次 create 本身失败，startQr 会把 qr.failed 置上，由二维码区的「点击刷新」遮罩兜底。
+    startQr()
+    return
+  }
+  try {
+    const vo = await pollQrLoginStatus(qr.scene)
+    if (vo.status === 1) {
+      qr.phase = 'scanned'
+    } else if (vo.status === 2) {
+      stopQrPoll()
+      await finishQrLogin(vo)
+    } else if (vo.status === 3) {
+      stopQrPoll()
+      qr.failed = true
+      qr.error = '二维码已失效，请刷新后重新扫码'
+    }
+  } catch (e) {
+    // 单次轮询失败不打断流程（网络抖动下一轮会重来）；只有明确的业务错误才停下来给原因
+    if (e && e.code && e.code !== -1) {
+      stopQrPoll()
+      qr.failed = true
+      qr.error = e.message || '登录状态获取失败'
+    }
+  }
+}
+
+async function finishQrLogin(vo) {
+  qr.loading = true
+  try {
+    if (!(await auth.loginByQr(vo.token, vo.tokenName))) {
+      // 拿到了登录包却拉不到资料（多半是这一 token 已失效），不能说「登录成功」
+      qr.failed = true
+      qr.error = '登录状态校验失败，请重新扫码'
+      return
+    }
+    ElMessage.success('登录成功')
+    redirectAfterLogin()
+  } finally {
+    qr.loading = false
   }
 }
 
@@ -801,6 +978,14 @@ function openRegister() {
   // 拿旧版本号提交会被服务端挡回 2023，不如开口前先对一次真值
   // 不 await：弹窗得立即开，拉失败会由 agreementError 那一行自己说清楚
   loadAgreements()
+}
+
+/**
+ * 第三方登录入口：目前只做展示占位，尚未接入微信/QQ/GitHub 的 OAuth 授权流程。
+ * 后续按 type 分别走对应授权（微信小程序码 / QQ 互联 / GitHub OAuth）时再在此分发。
+ */
+function onOAuthLogin() {
+  ElMessage.info('第三方登录即将开放，敬请期待')
 }
 
 function goFileHelper() {
@@ -1076,17 +1261,25 @@ async function submitReset() {
 
 /* ------------------------------- 生命周期 ------------------------------- */
 
-onMounted(loadCaptcha)
+onMounted(() => {
+  loadCaptcha()
+  // 扫码常驻左栏：进页即出码开始轮询（create 按 IP 限流 20 次/分钟，只在进页时出一次）
+  startQr()
+})
 
 onBeforeUnmount(() => {
   sms.stop()
   email.stop()
   resetCd.stop()
+  stopQrPoll()
 })
 
 /**
- * 切到短信 Tab 时，若图形验证码还没加载出来就补一次。
+ * 切到验证码 / 邮箱登录时，若图形验证码还没加载出来就补一次。
  * 不在每次切换都刷新：验证码有 5 分钟有效期，频繁刷新只会白白增加后端画图开销。
+ *
+ * 扫码不再参与切换：它常驻左栏，出码与轮询在 onMounted 就开始，
+ * 用户随时可能去扫码，也随时可能改走右侧任一登录方式，两者互不影响。
  */
 watch(tab, (value) => {
   if ((value === 'sms' || value === 'email') && !captcha.image) {
@@ -1106,9 +1299,9 @@ watch(tab, (value) => {
 }
 
 .login__card {
-  /* min() 而不是固定 400px：视口比 400 窄时固定宽度会横向溢出，
+  /* min() 而不是固定宽度：视口比它窄时固定宽度会横向溢出，
      而登录页是 overflow:auto，溢出表现为要左右拖才能看到输入框 */
-  width: min(400px, calc(100vw - 32px));
+  width: min(820px, calc(100vw - 32px));
   padding: 32px 36px 24px;
   background: var(--im-panel);
   border-radius: 12px;
@@ -1118,19 +1311,6 @@ watch(tab, (value) => {
 .login__brand {
   text-align: center;
   margin-bottom: 8px;
-}
-
-.login__logo {
-  width: 52px;
-  height: 52px;
-  margin: 0 auto 10px;
-  border-radius: 14px;
-  background: var(--im-primary);
-  color: #fff;
-  font-size: 20px;
-  font-weight: 700;
-  line-height: 52px;
-  letter-spacing: 1px;
 }
 
 .login__title {
@@ -1164,6 +1344,315 @@ watch(tab, (value) => {
   margin: 10px 0 0;
   font-size: 12px;
   color: #e6a23c;
+}
+
+/* 抖音式双栏：左扫码、右账号类登录，中间一条竖分隔线 */
+.login__body {
+  display: flex;
+  align-items: stretch;
+}
+
+.login__side--qr {
+  flex: 0 0 44%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 8px 28px 0 0;
+}
+
+.login__divider {
+  width: 1px;
+  margin: 8px 0;
+  background: var(--im-border);
+  opacity: 0.6;
+}
+
+.login__side--form {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 0 0 36px;
+}
+
+.login__qr-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 18px;
+}
+
+.login__side-title {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.login__qr-help {
+  color: var(--im-text-secondary);
+}
+
+.login__qr-help-body {
+  font-size: 13px;
+  line-height: 2;
+}
+
+/* 右上角文字切换器：选中项加深加大，未选中项保持次要色可点 */
+.login__switch {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-bottom: 24px;
+  font-size: 15px;
+  color: var(--im-text-secondary);
+}
+
+.login__switch span {
+  cursor: pointer;
+  user-select: none;
+  padding-bottom: 4px;
+  border-bottom: 2px solid transparent;
+  transition: color 0.15s, border-color 0.15s;
+}
+
+.login__switch span:hover {
+  color: var(--im-text);
+}
+
+.login__switch span.is-active {
+  color: var(--im-primary);
+  border-bottom-color: var(--im-primary);
+  font-weight: 600;
+}
+
+.login__switch em {
+  font-style: normal;
+  color: var(--im-border);
+}
+
+/* 第三方登录：竖向列表，每行一个品牌圆形图标 + 名称，整行可点 */
+.login__oauth {
+  padding-top: 4px;
+}
+
+.login__oauth-tip {
+  margin: 0 0 18px;
+  font-size: 13px;
+  color: var(--im-text-secondary);
+  text-align: center;
+}
+
+.login__oauth-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.login__oauth-item {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 16px;
+  border: 1px solid var(--im-border);
+  border-radius: 10px;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.login__oauth-item:hover {
+  background: var(--im-bg);
+  border-color: var(--im-text-secondary);
+}
+
+.login__oauth-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 36px;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  font-size: 18px;
+  font-weight: 600;
+  color: #fff;
+}
+
+.login__oauth-icon--wechat {
+  background: #07c160;
+}
+
+.login__oauth-icon--qq {
+  background: #12b7f5;
+}
+
+.login__oauth-icon--github {
+  background: #24292f;
+}
+
+.login__oauth-name {
+  font-size: 15px;
+  color: var(--im-text);
+}
+
+.login__form-hint {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: var(--im-text-secondary);
+  text-align: center;
+}
+
+/* 抖音式粉色提交按钮：盖掉默认蓝主色，只在本页生效、不碰全局主题变量 */
+.login__submit.el-button--primary {
+  border: none;
+  background: linear-gradient(90deg, #ff5277, #ff86ad);
+  color: #fff;
+}
+
+.login__submit.el-button--primary:hover,
+.login__submit.el-button--primary:focus {
+  background: linear-gradient(90deg, #ff6b8c, #ff96b5);
+  color: #fff;
+}
+
+/* 抖音式圆角灰底输入框：去描边改落底，底色用 --im-bg（深色模式自动跟随）。
+   选择器以 .login 为限，注册/找回密码弹窗都是 append-to-body 传送到体外，不受波及 */
+.login :deep(.el-input__wrapper) {
+  background: var(--im-bg);
+  box-shadow: none;
+  border-radius: 10px;
+}
+
+.login :deep(.el-input__wrapper.is-focus) {
+  box-shadow: 0 0 0 1px var(--im-primary) inset;
+}
+
+/* 校验未过：聚焦主色让位给红色；错误文案由 el-form-item 在字段下方行内呈现，不用 alert 弹窗 */
+.login :deep(.el-form-item.is-error .el-input__wrapper) {
+  box-shadow: 0 0 0 1px var(--el-color-danger, #f56c6c) inset;
+}
+
+/* +86 前缀段与输入体拼成同一颗圆角块：左段只圆左边，右体只圆右边 */
+.login :deep(.el-input-group__prepend) {
+  background: var(--im-bg);
+  box-shadow: none;
+  border-radius: 10px 0 0 10px;
+}
+
+.login :deep(.el-input-group--prepend .el-input__wrapper) {
+  border-radius: 0 10px 10px 0;
+}
+
+/* 获取验证码按钮：与输入框同一块灰底风格，不再带白底描边 */
+.login__captcha-row > .el-button {
+  border: none;
+  border-radius: 10px;
+  background: var(--im-bg);
+  color: var(--im-text);
+}
+
+/* 窄屏（手机 / 壳内 WebView）没有左右两栏的空间：堆叠成扫码在上、表单在下 */
+@media (max-width: 720px) {
+  .login__card {
+    width: min(460px, calc(100vw - 24px));
+    padding: 24px 20px 18px;
+  }
+
+  .login__body {
+    flex-direction: column;
+  }
+
+  .login__side--qr {
+    flex: none;
+    padding: 0 0 18px;
+  }
+
+  .login__divider {
+    width: auto;
+    height: 1px;
+    margin: 0;
+  }
+
+  .login__side--form {
+    padding: 18px 0 0;
+  }
+
+  .login__switch {
+    justify-content: center;
+  }
+}
+
+.login__qr {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 4px;
+}
+
+.login__qr-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 200px;
+  height: 200px;
+  border: 1px solid var(--im-border);
+  border-radius: 8px;
+  /* 二维码是白底 PNG，深色主题下不铺白就扫不出来 */
+  background: #fff;
+}
+
+.login__qr-img {
+  display: block;
+  width: 190px;
+  height: 190px;
+}
+
+.login__qr-blank {
+  font-size: 13px;
+  color: #909399;
+}
+
+.login__qr-mask {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.92);
+  color: var(--im-primary);
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: center;
+}
+
+/* 过期/失效遮罩：整块可点，底部一枚「点击刷新」胶囊把动作指清楚 */
+.login__qr-mask--expired {
+  cursor: pointer;
+  gap: 8px;
+  color: var(--im-text-secondary);
+}
+
+.login__qr-refresh {
+  padding: 4px 14px;
+  border-radius: 999px;
+  background: var(--im-primary);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.login__qr-tip {
+  margin: 12px 0 0;
+  font-size: 13px;
+  line-height: 1.6;
+  text-align: center;
+  color: var(--im-text-secondary);
+}
+
+/* 项目没有 --im-danger 这个变量（见 styles/index.css），跟设置页钱包那里一样用字面色 */
+.login__qr-tip--error {
+  color: #f56c6c;
 }
 
 .login__tip {

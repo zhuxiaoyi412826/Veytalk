@@ -102,17 +102,19 @@ public class AudioService {
         requireAvailable();
         long userId = aiGuardService.checkAllowed(scene);
         long begin = System.nanoTime();
+        // token 累加器：ASR 非流式，usage 在响应体顶层（厂商不回则为 0）
+        long[] tokens = new long[3];
         try {
-            String text = doTranscribe(audioBytes, format);
-            aiGuardService.recordUsage(userId, scene, elapsedMillis(begin), true, null);
+            String text = doTranscribe(audioBytes, format, tokens);
+            aiGuardService.recordUsage(userId, scene, elapsedMillis(begin), true, null, tokens[0], tokens[1], tokens[2]);
             return text;
         } catch (RuntimeException e) {
-            aiGuardService.recordUsage(userId, scene, elapsedMillis(begin), false, e.getMessage());
+            aiGuardService.recordUsage(userId, scene, elapsedMillis(begin), false, e.getMessage(), 0, 0, 0);
             throw e;
         }
     }
 
-    private String doTranscribe(byte[] audioBytes, String format) {
+    private String doTranscribe(byte[] audioBytes, String format, long[] tokens) {
         if (audioBytes == null || audioBytes.length == 0) {
             // 自定义文案走 (code, message) 构造：枚举文案里没有 {} 占位，传 varargs 会被 format 丢弃
             throw new BusinessException(ResultCode.AI_ASR_FAILED.getCode(), "音频为空，请重新录制");
@@ -159,6 +161,14 @@ public class AudioService {
             log.warn("ASR 响应缺少 choices[0].message.content: {}", abbreviate(responseBody));
             throw new BusinessException(ResultCode.AI_ASR_FAILED);
         }
+        // 厂商回了就取 token（V1.0.14），缺省保持全 0
+        JsonNode usage = node.get("usage");
+        if (usage != null && !usage.isNull()) {
+            tokens[0] = usage.path("prompt_tokens").asLong(0);
+            tokens[1] = usage.path("completion_tokens").asLong(0);
+            long total = usage.path("total_tokens").asLong(0);
+            tokens[2] = total > 0 ? total : tokens[0] + tokens[1];
+        }
         return stripFences(message.asText());
     }
 
@@ -189,19 +199,22 @@ public class AudioService {
      */
     public byte[] synthesize(String text) {
         requireAvailable();
-        long userId = aiGuardService.checkAllowed(AiGuardService.SCENE_INTERVIEW_TTS);
+        // 神经音色只在电话/视频通话内使用，归实时池门控（时长由 start/stop 结算，这里不逐次扣）
+        long userId = aiGuardService.checkAllowed(AiGuardService.SCENE_INTERVIEW_RT_CHAT);
         long begin = System.nanoTime();
+        // token 累加器：omni 流式，usage 在末帧（缺则全 0）
+        long[] tokens = new long[3];
         try {
-            byte[] wav = doSynthesize(text);
-            aiGuardService.recordUsage(userId, AiGuardService.SCENE_INTERVIEW_TTS, elapsedMillis(begin), true, null);
+            byte[] wav = doSynthesize(text, tokens);
+            aiGuardService.recordUsage(userId, AiGuardService.SCENE_INTERVIEW_RT_CHAT, elapsedMillis(begin), true, null, tokens[0], tokens[1], tokens[2]);
             return wav;
         } catch (RuntimeException e) {
-            aiGuardService.recordUsage(userId, AiGuardService.SCENE_INTERVIEW_TTS, elapsedMillis(begin), false, e.getMessage());
+            aiGuardService.recordUsage(userId, AiGuardService.SCENE_INTERVIEW_RT_CHAT, elapsedMillis(begin), false, e.getMessage(), 0, 0, 0);
             throw e;
         }
     }
 
-    private byte[] doSynthesize(String text) {
+    private byte[] doSynthesize(String text, long[] tokens) {
         if (text == null || text.isBlank()) {
             throw new BusinessException(ResultCode.AI_TTS_FAILED.getCode(), "朗读内容为空");
         }
@@ -270,6 +283,16 @@ public class AudioService {
                 if (!chunk.isMissingNode() && !chunk.isNull()) {
                     audioB64.append(chunk.asText());
                 }
+                // 末帧（choices 为空）带 usage，取一次即可（V1.0.14）
+                JsonNode usage = node.get("usage");
+                if (usage != null && !usage.isNull()) {
+                    tokens[0] += usage.path("prompt_tokens").asLong(0);
+                    tokens[1] += usage.path("completion_tokens").asLong(0);
+                    long total = usage.path("total_tokens").asLong(0);
+                    if (total > 0) {
+                        tokens[2] += total;
+                    }
+                }
             }
         } finally {
             response.body().close();
@@ -280,6 +303,9 @@ public class AudioService {
             throw new BusinessException(ResultCode.AI_TTS_FAILED);
         }
         byte[] decoded = Base64.getDecoder().decode(audioB64.toString());
+        if (tokens[2] == 0) {
+            tokens[2] = tokens[0] + tokens[1];
+        }
         return ensureWavHeader(decoded);
     }
 

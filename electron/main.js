@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, session, dialog, ipcMain, Notification, Tray, nativeImage, globalShortcut } = require('electron')
+const { app, BrowserWindow, Menu, session, dialog, ipcMain, Notification, Tray, nativeImage, globalShortcut, desktopCapturer, screen } = require('electron')
 const path = require('path')
 const os = require('os')
 const fs = require('fs')
@@ -710,6 +710,43 @@ function setupLive() {
   setupLiveBridge(ipcMain, send)
 }
 
+/**
+ * 屏幕共享采集源处理器。
+ *
+ * 浏览器里 navigator.mediaDevices.getDisplayMedia() 会弹系统级「选窗口 / 屏幕」对话框，
+ * 但 Electron 渲染进程调它时没有这个对话框——必须由主进程注册
+ * session.setDisplayMediaRequestHandler 显式供给一个采集源，否则要么直接抛错、
+ * 要么回一条内容为空的轨（WebRTC 侧看起来「共享已开启」但对端只收到黑屏）。
+ *
+ * 渲染端只传了 {video:true}，没指定具体源，这里默认抓「整块屏幕」：多显示器时尽量对齐
+ * 发起请求的窗口所在显示器，对齐不上就退回第一块屏。要「选窗口 / 选屏」的原生体验可加
+ * useSystemPicker，但该能力依赖系统版本，为保证各机器都能出画面，这里走确定性的默认全屏采集。
+ */
+function setupDisplayMedia() {
+  session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
+    desktopCapturer
+      .getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } })
+      .then((sources) => {
+        if (!sources || sources.length === 0) {
+          callback({})
+          return
+        }
+        let picked = sources[0]
+        try {
+          const wc = request && request.webContents
+          const win = wc && BrowserWindow.fromWebContents(wc)
+          if (win) {
+            const disp = screen.getDisplayMatching(win.getBounds())
+            const match = sources.find((s) => String(s.displayId) === String(disp.id))
+            if (match) picked = match
+          }
+        } catch { /* 对齐失败就用默认第一块屏 */ }
+        callback({ video: picked, audio: false })
+      })
+      .catch(() => callback({}))
+  })
+}
+
 // 单实例：防止双击两次图标起两个主进程、在回环探测窗口期内竞相拉起 Agent
 if (!app.requestSingleInstanceLock()) {
   app.quit()
@@ -720,6 +757,17 @@ if (!app.requestSingleInstanceLock()) {
     revealWindow()
   })
 }
+
+/**
+ * 关掉 Chromium 的「用 mDNS 混淆本机 host 候选」。
+ *
+ * 原生 Android APP 用的是裸 libwebrtc，没有 mDNS(.local) 解析器：桌面端（Chromium）默认把
+ * host 候选的局域网 IP 写成 `<随机>.local` 下发，浏览器之间能互解所以通话正常，但 APP 解不了
+ * `.local`、后端又默认不下发 STUN/TURN，导致 APP 一个可用的对端地址都没有 → 卡在「接通中」。
+ * 关掉它后桌面端下发的是明文局域网 IP，APP 直接 host↔host 就能连；对端是浏览器时明文也照样能用，
+ * 无任何副作用（只是不再伪装本机 IP，通话双方本就在同一内网）。必须放在 app ready 之前才生效。
+ */
+app.commandLine.appendSwitch('disable-features', 'WebRtcHideLocalIpsWithMdns')
 
 app.whenReady().then(async () => {
   /**
@@ -735,6 +783,9 @@ app.whenReady().then(async () => {
   setupServerConfig(ipcMain)
   setupCertWhitelist()
   setupDownload()
+  // 屏幕共享：Electron 没有浏览器那套 getDisplayMedia 系统选择器，必须由主进程注册
+  // setDisplayMediaRequestHandler 供给采集源，否则渲染端拿到一条空轨（表现为「显示共享但无画面」）
+  setupDisplayMedia()
   setupVideoCompress()
   setupLocalDb()
   setupDirect()

@@ -18,6 +18,7 @@ import com.im.websocket.manager.WsSessionManager;
 import com.im.websocket.service.CallSignalingService;
 import com.im.websocket.service.GroupCallSignalingService;
 import com.im.websocket.service.LiveLinkSignalingService;
+import com.im.websocket.service.MeetingSignalingService;
 import com.im.websocket.service.WsPresenceService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -48,6 +49,7 @@ public class WsInboundDispatcher {
     private final CallSignalingService callSignalingService;
     private final GroupCallSignalingService groupCallSignalingService;
     private final LiveLinkSignalingService liveLinkSignalingService;
+    private final MeetingSignalingService meetingSignalingService;
     private final JsonUtil jsonUtil;
     private final RateLimiter rateLimiter;
     private final ImProperties imProperties;
@@ -121,6 +123,11 @@ public class WsInboundDispatcher {
                 // 只在这一类上加闸门；超阈值抛业务异常，由 dispatch 翻译成 error 帧，不断连
                 requireGroupCallQuota(connection);
                 groupCallSignalingService.handle(connection, packet);
+            }
+            case MEETING -> {
+                // 多人会议同样是 mesh（9 人下行帧量比群通话更高），闸门比照 GROUPCALL 的写法
+                requireMeetingQuota(connection);
+                meetingSignalingService.handle(connection, packet);
             }
             // 剩下的全是下行类型。客户端发这些过来，要么是前端写错了枚举，
             // 要么是有人在探协议边界，两种情况都只回错误、不断连
@@ -242,6 +249,15 @@ public class WsInboundDispatcher {
         ImProperties.RateLimiting limit = imProperties.getRateLimit();
         if (limit.isEnabled() && !rateLimiter.tryAcquire("ws.groupcall", String.valueOf(connection.userId()),
                 limit.getWsGroupCallCount(), limit.getWsGroupCallSeconds())) {
+            throw new BusinessException(ResultCode.TOO_MANY_REQUESTS);
+        }
+    }
+
+    /** 多人会议信令的频率闸门：写法与阈值口径同 {@link #requireGroupCallQuota}，只是键与配额独立（9 人帧量更高） */
+    private void requireMeetingQuota(WsConnection connection) {
+        ImProperties.RateLimiting limit = imProperties.getRateLimit();
+        if (limit.isEnabled() && !rateLimiter.tryAcquire("ws.meeting", String.valueOf(connection.userId()),
+                limit.getWsMeetingCount(), limit.getWsMeetingSeconds())) {
             throw new BusinessException(ResultCode.TOO_MANY_REQUESTS);
         }
     }

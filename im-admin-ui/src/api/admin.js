@@ -1,4 +1,6 @@
 import http from './request'
+import axios from 'axios'
+import { getToken, getTokenName } from '@/utils/token'
 
 /**
  * 管理后台的接口封装：看板、用户管理、举报工单、角色分配，以及三期的
@@ -81,7 +83,33 @@ import http from './request'
  *  - /api/admin/agreement/consent/user/{userId} GET，个人同意链，不分页（服务端硬截 200 条）
  *  这一批与公告那一屏长得像，但【没有删除也没有改已发布版本】：那两个动作在语义上等于
  *  销毁一份对用户生效过的合同原件，所以后端根本不开这两个端点，前端也就没有对应按钮（见 AgreementView）。
- *  新的权限点 125 system:agreement:manage：跑完 SQL 必须清一次 im:auth:* 缓存，否则已登录的 admin 看不到这一屏。
+ * 新的权限点 125 system:agreement:manage：跑完 SQL 必须清一次 im:auth:* 缓存，否则已登录的 admin 看不到这一屏。
+ *
+ * 直播三板块新增（图片 / 音乐 / 小说，一套端点按 type 分发）：
+ *  - /api/admin/work/{type}/page | /{id}   GET；POST /{type} 代建；PUT /{type}/{id} 编辑
+ *  - /api/admin/work/{type}/{id}/offline | /online  POST，reason 是 @RequestParam；/{type}/{id}  DELETE
+ *  - /api/admin/work/{type}/category/list | POST | /{id}(PUT|DELETE)   分类字典，与视频那组同形状
+ *  - /api/file/upload       媒体先上传拿 fileId 再提交表单（bizType=image_work / music / music_cover / novel_cover）
+ *  新的三个权限点 129~131（system:image:manage / system:music:manage / system:novel:manage）：
+ *  跑完 V1.0.6 同样必须清一次 im:auth:perm:*。权限是在方法体里按 URL 的 {type} 动态校的
+ *  （注解里的权限串必须是编译期常量），所以三个薄壳页面共用一组端点（见 components/WorkManage.vue）。
+ *
+ * 交友三屏新增（V1.0.7，三个权限点 132~134）：
+ *  - /api/admin/dating/profile/page  GET；/profile/{userId}/hide | /reveal | /quality  POST，
+ *    reason 与 flag 都是 @RequestParam；/api/admin/dating/photo/page | /{id}/approve |
+ *    /{id}/reject  POST | /{id}  DELETE
+ *  - /api/admin/dating/dict/tag/*   标签字典（list 不分页）；/icebreaker/*  破冰文案
+ *  - /api/admin/moment/page | /{id}  GET；/{id}/offline | /online  POST；/{id}  DELETE；
+ *    /comment/page | /comment/{id}/offline | /online  POST | /comment/{id}  DELETE
+ *  学历 / 收入 / 婚恋 / 交友目的这四处码表<b>复用用户侧的 /api/dating/dict</b>（只要登录态，
+ *  与 /api/report/config 同一做法）：同一份枚举开两个端点，两份就会开始漂移。
+ *  跑完 V1.0.7 必须清一次 im:auth:perm:*，否则已登录的 admin 三屏全是 1003。
+ *
+ * 1.0.10 用户详情弹窗（零 DDL 之外的 im_user 三列由 V1.0.10 提供，但<b>不加权限点</b>所以不必清 Redis）：
+ *  - /api/admin/user/{id}/login-records  GET，limit 可选（服务端夹 50）
+ *  - /api/admin/user/{id}/profile        PUT，body { account, phone, avatar }，null 字段不改、空串=解绑/清除
+ *  - /api/admin/user/{id}/violation      POST，body { scope, reason }：昵称重置随机用户名/头像清除+推 notify 帧
+ *  积分继续走 wallet adjust（system:wallet），没有因为详情弹窗顺手能调就把两道门合一道。
  *
  * disable 的 reason 用 params 而不是 data 传：后端没写 @RequestBody，
  * 发一个 JSON body 过去它会当成「reason 为空」而打回「请填写禁用事由」，
@@ -114,6 +142,37 @@ export function disableUser(userId, reason, minutes) {
 
 export function enableUser(userId) {
   return http.post(`/admin/user/${userId}/enable`)
+}
+
+/* ==================== 用户详情弹窗与违规处置（1.0.10，仍挂 system:user:manage） ====================
+ *
+ * 三个端点都复用既有的「管人」权限点，没另开 RBAC 权限位（也就不需要清 im:auth:* 缓存）。
+ * 登录记录只到 IP 不到城市（服务端没有归属地库，后端不会编城市名）。
+ * 代改资料与违规标记的入参都是 <b>@RequestBody JSON</b>（与 disableUser 的 @RequestParam 相反），
+ * 所以这里用第二个参数传 body 而不是 params。积分调整不在本组——它继续走上面的
+ * adjustWalletBalance（system:wallet），管钱与管人刻意拆开做风险隔离。
+ */
+
+/** 历史登录记录：时间倒序，limit 默认 20、服务端夹到 50；返回行含 event/eventDesc/deviceType/deviceTypeDesc/deviceName/ip/detail/createTime */
+export function fetchUserLoginRecords(userId, limit) {
+  return http.get(`/admin/user/${userId}/login-records`, { params: { limit } })
+}
+
+/**
+ * 代改用户资料（账号/手机号/头像）：<b>不传的字段保持 null 即不改动</b>；
+ * 空串对手机号=解绑、头像=清除。不含昵称（昵称只走违规标记链路，代填等于绕过敏感词校验）。
+ * 返回处置后的最新档案，调用方就地刷新详情，不必再拉一次。
+ */
+export function updateUserProfile(userId, { account, phone, avatar } = {}) {
+  return http.put(`/admin/user/${userId}/profile`, { account, phone, avatar })
+}
+
+/**
+ * 违规标记：昵称重置为随机用户名（1）/ 头像清除（2）/ 两者（3），事由随 notify 帧送达本人。
+ * 解除由用户本人重设资料触发，后台没有撤销标记的端点（能一键恢复违规原文的话「不保留」就白说了）。
+ */
+export function markUserViolation(userId, scope, reason) {
+  return http.post(`/admin/user/${userId}/violation`, { scope, reason })
 }
 
 export function fetchReportPage(params) {
@@ -214,6 +273,91 @@ export function deleteVideoCategory(id) {
   return http.delete(`/admin/video/category/${id}`)
 }
 
+/* ==================== 作品管理（图片 / 音乐 / 小说，新权限点 129~131） ====================
+ *
+ * 一套端点按 type 分发：/api/admin/work/{type}/**。视频板块仍走上面那组 /api/admin/video/**，
+ * 传 type=video 会被后端守卫拒（400），不是权限问题而是路由归属。
+ * 三个板块共用一个 AdminWorkDTO：不适用的字段为 null（图集只有 imageUrls、音乐只有 fileUrl、
+ * 小说只有 content），列表格时按板块取自己那一列。
+ *
+ * 权限点是动态的（后端 WorkAuthGuard 把 type 映射到 129/130/131 之一），所以
+ * 「只有图片权限」的管理员换个 type 请求会拿到 1003，与一屏一个权限点的约定对齐。
+ */
+
+/** 作品列表：含已下架（status=2）；纯数字关键词额外认作品 ID / 作者 ID；小说列表不含正文 */
+export function fetchWorkPage(type, params) {
+  return http.get(`/admin/work/${type}/page`, { params })
+}
+
+/** 作品详情：不拒已下架的行；小说带 Markdown 正文，供编辑弹窗回填 */
+export function fetchWorkDetail(type, id) {
+  return http.get(`/admin/work/${type}/${id}`)
+}
+
+/** 代建作品：发布即可见，归属记在当前管理员名下 */
+export function createWork(type, body) {
+  return http.post(`/admin/work/${type}`, body)
+}
+
+/** 编辑作品：只改传了值的字段（null 即不改），不改归属不改状态；coverFileId 传 0 表示去掉封面 */
+export function updateWork(type, id, body) {
+  return http.put(`/admin/work/${type}/${id}`, body)
+}
+
+/** 下架作品：reason 走 query 参数进服务端审计日志，与下架视频同一口径 */
+export function offlineWork(type, id, reason) {
+  return http.post(`/admin/work/${type}/${id}/offline`, null, { params: { reason } })
+}
+
+/** 恢复上架，幂等 */
+export function onlineWork(type, id) {
+  return http.post(`/admin/work/${type}/${id}/online`)
+}
+
+/** 逻辑删除，不可自助恢复——前端必须二次确认 */
+export function deleteWork(type, id) {
+  return http.delete(`/admin/work/${type}/${id}`)
+}
+
+/* ---------- 作品分类字典（四板块共用一张表，按 type 取本板块那一段） ---------- */
+
+/** 分类列表：含停用项，按 sort 升序；type 也认 video，所以视频那一屏不必改调用 */
+export function fetchWorkCategories(type) {
+  return http.get(`/admin/work/${type}/category/list`)
+}
+
+/** 新增分类：name 必填，sort 为空则排最后（同板块内同名才拒，跨板块可重名） */
+export function createWorkCategory(type, name, sort) {
+  return http.post(`/admin/work/${type}/category`, null, { params: { name, sort } })
+}
+
+/** 修改分类：改名 / 调序 / 启停，不传的项不改；id 不属于该板块时后端拒绝 */
+export function updateWorkCategory(type, id, { name, sort, status } = {}) {
+  return http.put(`/admin/work/${type}/category/${id}`, null, { params: { name, sort, status } })
+}
+
+/** 删除分类（逻辑删除）：不动历史作品的分类文本，幂等 */
+export function deleteWorkCategory(type, id) {
+  return http.delete(`/admin/work/${type}/category/${id}`)
+}
+
+/**
+ * 代建/编辑作品时的媒体上传：走通用单请求上传，bizType 必传 image_work / music /
+ * music_cover / novel_cover 之一（服务端按 bizType 收扩展名白名单，传错会被拒）。
+ *
+ * 不移植 im-ui 那套分片秒传：后台这一屏传的是几十 MB 以内的图与曲，而分片通道要额外的
+ * MD5 计算与三个往返，收益不抵多一处要维护的失效逻辑；安装包那条大文件通道见 utils/releaseUpload.js。
+ */
+export function uploadWorkFile(file, bizType, duration) {
+  const form = new FormData()
+  // 后端用 @RequestPart("file") 接收，字段名必须是 file；Content-Type 交给浏览器生成 boundary
+  form.append('file', file)
+  return http.post('/file/upload', form, {
+    params: { bizType, duration },
+    timeout: 300000
+  })
+}
+
 /* ==================== 直播管理（三期） ==================== */
 
 /** 场次列表：含全部历史与已封禁场次；直播中恒排最前，响应绝不含 streamKey */
@@ -245,6 +389,31 @@ export function fetchMonitorSlow() {
   return http.get('/admin/monitor/slow')
 }
 
+/** 错误聚合：读 error.log 尾部按归一签名聚类，同因异常归一簇，按命中条数倒序（被动查看，不判定不通知） */
+export function fetchErrorClusters() {
+  return http.get('/admin/monitor/error-clusters')
+}
+
+/** 系统告警翻页：type / status 可空过滤，缺省按最近命中时刻倒序（只看未确认传 status=FIRING） */
+export function fetchAlerts(params) {
+  return http.get('/admin/monitor/alerts', { params })
+}
+
+/** 未确认（FIRING）告警条数：监控页红点用，比翻整页便宜 */
+export function fetchAlertsFiringCount() {
+  return http.get('/admin/monitor/alerts/firing-count')
+}
+
+/** 确认一条 FIRING 告警（置 ACK，记确认人/时刻）；已处置或非 FIRING 后端拒绝 */
+export function ackAlert(id) {
+  return http.post('/admin/monitor/alert/' + id + '/ack')
+}
+
+/** 日志磁盘水位：总占用对照 im.log.total-size-cap 的占比与分档明细（后端短 TTL 缓存） */
+export function fetchLogDisk() {
+  return http.get('/admin/monitor/log-disk')
+}
+
 /* ==================== 日志管理（三期） ==================== */
 
 /** 七个逻辑档的存在性、大小与最后修改时间；前端只认 key，永远不传路径 */
@@ -271,9 +440,62 @@ export function fetchLogArchives(key) {
   return http.get('/admin/log/archives', { params: { key } })
 }
 
+/** traceId 全链路检索：traceId 与 userId 至少一个（都在时 AND 收窄），跨五档按行首时间戳升序归并；
+ * 带 date 则扫该天归档分段；每档只扫尾部 trace-scan-lines 行，总数超上限后端截断并回 truncated */
+export function fetchLogTrace(traceId, userId, date, scanLines) {
+  return http.get('/admin/log/trace', {
+    params: {
+      traceId: traceId || undefined,
+      userId: userId || undefined,
+      date: date || undefined,
+      scanLines: scanLines || undefined
+    }
+  })
+}
+
 /** 审核命中流水分页（im_moderation_log，五期·路线 2）：userId / scene / hitClass / startTime / endTime 都可空 */
 export function fetchModerationLogs(params) {
   return http.get('/admin/log/moderation/page', { params })
+}
+
+/* ==================== 文字审核记录（im_text_moderation_log，需 system:message:manage） ==================
+ *
+ * 与图片审核分属两张表、两套权限：这一屏吐的是敏感词遮罩<b>前的聊天原文</b>，读它 = 读聊天正文，
+ * 门是 system:message:manage 而非图片记录的 system:log。写侧与读侧都在 im-message，im-admin 经 SPI 取数。
+ */
+
+/** 文字命中流水分页：userId / scene(chat_send|chat_edit) / startTime / endTime 都可空；列表正文截断 */
+export function fetchTextModerationLogs(params) {
+  return http.get('/admin/text-moderation/page', { params })
+}
+
+/** 单条全文（遮罩前后正文不截断，供并排比对）；后端读一次留一行只读审计 */
+export function fetchTextModerationDetail(id) {
+  return http.get(`/admin/text-moderation/${id}`)
+}
+
+/** 经客服好友向该记录用户下发内容警告（content 留空走后端默认模板）；回写后的那一行 */
+export function sendTextModerationWarn(id, content) {
+  return http.post(`/admin/text-moderation/${id}/warn`, { content: content || undefined })
+}
+
+/* ==================== 中间件运行体检（Redis / MySQL 实时查询，非日志文件） ==================
+ *
+ * 数据来自应用<b>已有的连接</b>：Redis 走 Lettuce（INFO / CONFIG GET / SLOWLOG GET），MySQL 走
+ * JDBC（SHOW GLOBAL VARIABLES / STATUS / SHOW FULL PROCESSLIST，log_output 含 TABLE 时再读 mysql.slow_log）。
+ * 之所以不读它们的服务器日志文件：MySQL/Redis 在独立容器里，应用容器看不到那些文件，而读文件要引路径参数
+ * （越权面）还得区分 dev/prod 落盘位置——运行时查询这条路零 DDL、零文件依赖。权限沿用日志页的 system:log。
+ * 两个面板都是「点一次查一次」的手动刷新，不常驻轮询（SLOWLOG/PROCESSLIST 每次都真打一趟中间件）。
+ */
+
+/** Redis 运行体检：返回 RedisRuntimeVO（available / note / info / config / slowCommands），取不到不报错只标 available=false */
+export function fetchMiddlewareRedis() {
+  return http.get('/admin/log/redis')
+}
+
+/** MySQL 运行体检：返回 MySqlRuntimeVO（available / note / variables / status / slowLogReadable / slowQueries / processList / processTruncated） */
+export function fetchMiddlewareMysql() {
+  return http.get('/admin/log/mysql')
 }
 
 /* ==================== 系统配置（四期） ==================== */
@@ -482,6 +704,81 @@ export function fetchGiftRecordPage(params) {
   return http.get('/admin/wallet/gift-record/page', { params })
 }
 
+/* ==================== 资金运营台（V1.0.11，沿用权限点 system:wallet） ==================== */
+
+/**
+ * 批量调整余额：userIds 是逗号分隔串（后端去重、单批上限 200）。
+ *
+ * 每人一个独立事务，失败不整批回滚——响应 AdminBatchAdjustResultDTO 里
+ * successCount / failureCount / failures（"userId: 原因"），前端把失败行摊开给人看。
+ */
+export function adminWalletBatchAdjust(userIds, delta, reason) {
+  return http.post('/admin/wallet/batch-adjust', null, { params: { userIds, delta, reason } })
+}
+
+/** 冻结/解冻钱包总闸：on=true 冻结后充值、送礼、转账、后台调账全被 13015 拦下；reason 必填 */
+export function adminWalletSetFrozen(userId, on, reason) {
+  return http.post(`/admin/wallet/${userId}/frozen`, null, { params: { on, reason } })
+}
+
+/** 流水异常标记：status 0撤销 / 1疑似异常 / 2已核实（非撤销时 reason 必填），upsert 到 im_wallet_tx_flag */
+export function adminWalletTxFlag(txId, status, reason) {
+  return http.post(`/admin/wallet/tx/${txId}/flag`, null, { params: { status, reason } })
+}
+
+/**
+ * CSV 导出账本流水：走裸 axios 拿原始响应——拦截器会把 blob 拆包，而这里需要
+ * 两样拦截器给不了的东西：响应头 X-Export-Truncated（撞 5 万行上限的截断告知），
+ * 以及「HTTP 200 + JSON 错误体」的识别（后端业务失败同样回 200，responseType=blob
+ * 时 axios 不拆 JSON，不判就会把错误 JSON 存成 .csv 文件）。上限内浏览器侧内存可接受。
+ */
+export async function adminWalletTxExport(params) {
+  const resp = await axios.get('/api/admin/wallet/tx/export', {
+    params,
+    responseType: 'blob',
+    timeout: 120000,
+    headers: { [getTokenName()]: getToken() }
+  })
+  const blob = resp.data
+  if (blob && typeof blob.type === 'string' && blob.type.includes('application/json')) {
+    throw new Error('导出失败：服务端返回了错误信息')
+  }
+  return { blob, truncated: resp.headers['x-export-truncated'] === '1' }
+}
+
+/* ==================== AI 积分与充值套餐（V1.0.14，沿用权限点 system:wallet） ==================
+ *
+ * AI 积分使用按人聚合钱包里 type∈{ai_text,ai_voice,ai_video} 的扣分流水（数据在 im-user 账本），
+ * 与「大模型消耗」（token 口径，数据在 im-ai 的 im_ai_usage）是两个视角：这里看「扣了多少钱」。
+ * 时间入参同样 yyyy-MM-ddTHH:mm:ss（后端 @DateTimeFormat 定的），不传即全历史。
+ * 套餐三个写动作走 @RequestBody / @RequestParam，saveRechargePackage 传 body、setRechargePackageStatus 传 query。
+ */
+
+/** AI 积分使用（按人聚合，总扣分倒序）：params startTime / endTime / current / size */
+export function fetchWalletAiPage(params) {
+  return http.get('/admin/wallet/ai', { params })
+}
+
+/** AI 积分使用概览：全站总扣分/今日/三类/流水条数/扣费人数 + 全站充值与余额合计 */
+export function fetchWalletAiOverview() {
+  return http.get('/admin/wallet/ai/overview')
+}
+
+/** 充值套餐列表（含已下架），按 sort 升序 */
+export function fetchRechargePackages() {
+  return http.get('/admin/wallet/package')
+}
+
+/** 新增 / 修改充值套餐：dto { id?, name, price, points, bonus, tag, sort, status }；id 为空则新增 */
+export function saveRechargePackage(dto) {
+  return http.post('/admin/wallet/package', dto)
+}
+
+/** 套餐上 / 下架：只改 status，onShelf 走 query */
+export function setRechargePackageStatus(packageId, onShelf) {
+  return http.post(`/admin/wallet/package/${packageId}/status`, null, { params: { onShelf } })
+}
+
 /* ==================== AI 面试记录（四期第五批，权限点 system:interview） ==================== */
 
 /** 场次台账：进行中的恒排最前；列表行不带问答与事件正文，细节在单场档案里 */
@@ -527,6 +824,14 @@ export function banAiUser(userId, reason) {
 /** 解除 AI 封禁，幂等：没封过也回成功 */
 export function unbanAiUser(userId) {
   return http.post(`/admin/ai/${userId}/unban`)
+}
+
+/**
+ * 大模型 token 消耗统计（V1.0.14）：一次回总量 + 分场景 + 按人倒序（前 10）。
+ * params: startTime / endTime（yyyy-MM-ddTHH:mm:ss，不传即全历史）、scene / userId 可选。
+ */
+export function fetchAiTokens(params) {
+  return http.get('/admin/ai/tokens', { params })
 }
 
 /* ==================== 群组管理（四期第五批，权限点 system:group:manage） ==================== */
@@ -784,4 +1089,178 @@ export function applySchemaVersion(version) {
 /** 一键回滚某版本（执行 U 脚本；服务端只认最近一次已应用版本，LIFO） */
 export function rollbackSchemaVersion(version) {
   return http.post('/admin/schema/rollback', null, { params: { version } })
+}
+
+/* ==================== 交友管理（V1.0.7，权限点 132 system:dating:manage） ==================
+ *
+ * 后端三个屏是三个 Controller、三个权限点（Sa-Token 的类级与方法级注解是「都要过」而不是
+ * 后者覆盖前者，并到一个类里只有交友权限的管理员就连字典页也进不去）。
+ * reason / flag 都是 @RequestParam，与 disableUser 的 reason 同一口径。
+ * 跑完 V1.0.7 必须清一次 im:auth:perm:* 与 im:auth:role:*，否则已登录的 admin 三屏全是 1003。
+ */
+
+/** 学历 / 收入 / 婚恋 / 交友目的的码表：<b>直接读用户侧那一份</b>，不为后台再开一个同形端点 */
+export function fetchDatingDict() {
+  return http.get('/dating/dict')
+}
+
+/** 交友资料翻页：含隐身与已降权的人；入参 keyword / userId / city / discoverable / qualityFlag / minScore / current / size */
+export function fetchDatingProfilePage(params) {
+  return http.get('/admin/dating/profile/page', { params })
+}
+
+/** 强制隐身：不再进推荐流与附近的人，已配对与好友关系不受影响；<b>本人也能自己再打开</b>，硬封走账号封禁 */
+export function hideDatingProfile(userId, reason) {
+  return http.post(`/admin/dating/profile/${userId}/hide`, null, { params: { reason } })
+}
+
+/** 恢复可被发现，幂等 */
+export function revealDatingProfile(userId) {
+  return http.post(`/admin/dating/profile/${userId}/reveal`)
+}
+
+/** 推荐质量标记：0 正常 1 低质降权 2 已升权（真人认证，只有这里能写 2） */
+export function setDatingQuality(userId, flag, reason) {
+  return http.post(`/admin/dating/profile/${userId}/quality`, null, { params: { flag, reason } })
+}
+
+/** 照片墙翻页：默认停在 auditStatus=0 那个待审队列；上传时间正序（先传来的先审） */
+export function fetchDatingPhotoPage(params) {
+  return http.get('/admin/dating/photo/page', { params })
+}
+
+/** 照片通过：只有这一档对外可见，后端顺带重算作者的完资料度 */
+export function approveDatingPhoto(id) {
+  return http.post(`/admin/dating/photo/${id}/approve`)
+}
+
+/** 照片驳回：<b>保留行与原因</b>而不删——那是用户自己的图，他得知道哪张被拦 */
+export function rejectDatingPhoto(id, reason) {
+  return http.post(`/admin/dating/photo/${id}/reject`, null, { params: { reason } })
+}
+
+/** 删除照片：逻辑删，用于重复上传与明显垃圾；不可自助恢复 */
+export function deleteDatingPhoto(id) {
+  return http.delete(`/admin/dating/photo/${id}`)
+}
+
+/* ==================== 交友字典（权限点 134 system:tag:manage） ==================
+ * 标签与破冰文案共用一个权限点与一个页面：前台本来就是同一屏（选标签 -> 出开场白），
+ * 拆两个点只会多出一个「给了标签忘了给破冰」的错误授权组合。
+ * 写动作全是 @RequestParam，params 传。
+ */
+
+/** 标签全量（不分页，前端要它当下拉数据源）：category 可选 */
+export function fetchAdminTagList(category) {
+  return http.get('/admin/dating/dict/tag/list', { params: { category } })
+}
+
+/** 新增标签：同名校验在库里，重名直接报错 */
+export function createAdminTag({ name, category, icon, sort } = {}) {
+  return http.post('/admin/dating/dict/tag', null, { params: { name, category, icon, sort } })
+}
+
+/** 改标签：只改传进来的字段，status=0 是停用而<b>不删用户已有的绑定</b> */
+export function updateAdminTag(id, { name, category, icon, sort, status } = {}) {
+  return http.put(`/admin/dating/dict/tag/${id}`, null, { params: { name, category, icon, sort, status } })
+}
+
+/** 删标签：会连带删掉绑在这个标签上的开场白文案 */
+export function deleteAdminTag(id) {
+  return http.delete(`/admin/dating/dict/tag/${id}`)
+}
+
+/** 破冰文案翻页：入参 type / tagId / keyword / current / size */
+export function fetchAdminIcebreakerPage(params) {
+  return http.get('/admin/dating/dict/icebreaker/page', { params })
+}
+
+/** 新增破冰文案：type=3（标签开场白）必须给出已存在的 tagId */
+export function createAdminIcebreaker({ type, tagId, content, sort } = {}) {
+  return http.post('/admin/dating/dict/icebreaker', null, { params: { type, tagId, content, sort } })
+}
+
+/** 改破冰文案：把 type 改成 1/3 时不会顺手清掉旧 tagId（对那两类是无害冗余） */
+export function updateAdminIcebreaker(id, { type, tagId, content, sort, status } = {}) {
+  return http.put(`/admin/dating/dict/icebreaker/${id}`, null, { params: { type, tagId, content, sort, status } })
+}
+
+/** 删破冰文案：用户端取文案是随机抽样，删一条只是候选少一条 */
+export function deleteAdminIcebreaker(id) {
+  return http.delete(`/admin/dating/dict/icebreaker/${id}`)
+}
+
+/* ==================== 动态管理（V1.0.7，权限点 133 system:moment:manage） ==================
+ *
+ * 「下架」与「删除」是两个端点而不是一个带 boolean 的：删除会连带清掉媒体 / 评论 /
+ * 点赞 / 可见范围白名单四张附属表且不可恢复，误删成本远高于下架。
+ * mediaUrls 与用户端一样是受控地址，必须过 fetchMedia 才能变成 <img src> / <video src>。
+ * ★ mediaTypes 与 mediaUrls **同序一一对应**（1 图片 / 2 视频）：渲染时只拿地址就会把视频
+ * 当图画成碎图标，后台「动态管理看不了视频」就是这么来的，所以这两个数组必须成对使用。
+ */
+
+/** 动态翻页：含已下架的；入参 keyword / userId / status / visibility / current / size */
+export function fetchMomentPage(params) {
+  return http.get('/admin/moment/page', { params })
+}
+
+/** 动态详情：完整正文与全部媒体，已下架的也能查（处理申诉时正是要看被藏起来的那条） */
+export function fetchMomentDetail(id) {
+  return http.get(`/admin/moment/${id}`)
+}
+
+/** 下架动态：作者本人仍能在自己主页看到并删掉它，别人全看不到；幂等 */
+export function offlineMoment(id, reason) {
+  return http.post(`/admin/moment/${id}/offline`, null, { params: { reason } })
+}
+
+/** 恢复动态，幂等 */
+export function onlineMoment(id) {
+  return http.post(`/admin/moment/${id}/online`)
+}
+
+/** 删除动态：连带四张附属表，不可自助恢复——前端必须二次确认 */
+export function deleteMoment(id) {
+  return http.delete(`/admin/moment/${id}`)
+}
+
+/** 评论翻页：不传 momentId 就是全站待处理队列，含已下架动态下的评论 */
+export function fetchMomentCommentPage(params) {
+  return http.get('/admin/moment/comment/page', { params })
+}
+
+/** 下架评论：<b>连带藏掉它当前的回复</b>并同步回写动态的评论数，否则计数与实条数永久对不上 */
+export function offlineMomentComment(id, reason) {
+  return http.post(`/admin/moment/comment/${id}/offline`, null, { params: { reason } })
+}
+
+/** 恢复评论：只恢复被点的这一条，不连带子树（子行被藏往往是它自己被单独处置过） */
+export function onlineMomentComment(id) {
+  return http.post(`/admin/moment/comment/${id}/online`)
+}
+
+/** 删除评论：连带删它下面的全部回复，评论数按本次真正删掉的行数回退 */
+export function deleteMomentComment(id) {
+  return http.delete(`/admin/moment/comment/${id}`)
+}
+
+/* ==================== 操作审计（V1.0.12，权限点 135 system:audit） ==================
+ *
+ * 后端只有读与验链，没有任何删除/修改端点；id 是雪花，按字符串流转（同其余模块）。
+ * verify 用 POST 而不是 GET：重算整条链是 O(n) 哈希计算，不能让浏览器预取/探活误触。
+ */
+
+/** 审计翻页：入参 adminId / module / action / result / startTime / endTime / keyword / current / size */
+export function fetchAdminAuditPage(params) {
+  return http.get('/admin/audit/page', { params })
+}
+
+/** 审计详情：单行全字段（含 prevHash / rowHash 原文）；不存在回 1004 */
+export function fetchAdminAuditDetail(id) {
+  return http.get(`/admin/audit/detail/${id}`)
+}
+
+/** 哈希链验真：返回 AuditVerifyVO（ok / total / checked / brokenSeq / brokenType / message） */
+export function verifyAdminAuditChain() {
+  return http.post('/admin/audit/verify')
 }

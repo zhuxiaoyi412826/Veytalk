@@ -29,6 +29,15 @@ public class InterviewChatRequest {
     @Schema(description = "对话历史（role=user/assistant），空数组表示开始新面试")
     private List<Message> messages;
 
+    /**
+     * 发送通道：{@code text}=文字页（键盘/按住说话），扣文字条数池；
+     * {@code realtime}=电话或视频通话内的一轮，受实时时长池门控（时长另由 start/stop 结算）。
+     * 为空按 {@code text} 处理。
+     */
+    @Pattern(regexp = "text|realtime", message = "channel 只能是 text 或 realtime")
+    @Schema(description = "发送通道：text=文字（默认），realtime=电话/视频通话内", example = "text")
+    private String channel;
+
     @Data
     @Schema(description = "单条对话消息")
     public static class Message {

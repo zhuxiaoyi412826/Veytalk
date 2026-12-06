@@ -41,6 +41,15 @@ public class AdminAiUsageDTO implements Serializable {
     /** 模型调用耗时（毫秒） */
     private Long durationMs;
 
+    /** 本次调用输入 token（V1.0.14 新增统计维度，厂商未回为 0） */
+    private Long promptTokens;
+
+    /** 本次调用输出 token（V1.0.14，厂商未回为 0） */
+    private Long completionTokens;
+
+    /** 本次调用总 token（V1.0.14，prompt+completion，厂商未回为 0） */
+    private Long totalTokens;
+
     /** 是否成功：1 成功（扣预算） 0 失败（只留痕） */
     private Integer success;
 

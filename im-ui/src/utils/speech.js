@@ -11,6 +11,7 @@
  * 分句排队播报；「朗读完成」以最后一句的 onend 为准。
  */
 import { synthesizeSpeech } from '@/api/ai'
+import { beginQuotaCall, endQuotaCall } from '@/utils/aiQuota'
 
 export const TTS_ENGINE_KEY = 'im-interview-tts-engine'
 
@@ -85,6 +86,67 @@ export function createSpeech({ engine = 'system', onEnd = null, onError = null }
   let remoteAbort = null
   let remoteAudio = null
   let remoteUrl = null
+  // 神经音色口型同步：把 <audio> 经 Web Audio 接一条 AnalyserNode，供 AiAvatar 取 RMS。
+  // AudioContext 懒建（首次远端播报时），createMediaElementSource 每个 <audio> 只能建一次。
+  let audioCtx = null
+  let analyserNode = null
+  let mediaSourceNode = null
+
+  /** 确保有一个可用的 AnalyserNode（失败静默：拿不到振幅 AiAvatar 会自动回退 phase 动画） */
+  function ensureAnalyser() {
+    if (analyserNode) {
+      return analyserNode
+    }
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext
+      if (!Ctx) {
+        return null
+      }
+      audioCtx = new Ctx()
+      analyserNode = audioCtx.createAnalyser()
+      analyserNode.fftSize = 1024
+      analyserNode.smoothingTimeConstant = 0.75
+      return analyserNode
+    } catch {
+      return null
+    }
+  }
+
+  /** 持久复用一个 <audio>：createMediaElementSource 每元素只能建一次，每次新建会漏 node 且接不上 */
+  function ensureAudioEl() {
+    if (remoteAudio) {
+      return remoteAudio
+    }
+    remoteAudio = new Audio()
+    remoteAudio.onended = () => {
+      stopRemote()
+      finish(sessionId)
+    }
+    remoteAudio.onerror = () => {
+      stopRemote()
+      fail(new Error('音频播放失败，请重试或切换系统音色'))
+    }
+    return remoteAudio
+  }
+
+  /** 把 remoteAudio 接到 analyser → destination（只建一次），让声音照常外放同时可被采样 */
+  function attachAnalyserSource() {
+    const analyser = ensureAnalyser()
+    if (!analyser || !audioCtx || mediaSourceNode) {
+      return
+    }
+    try {
+      if (audioCtx.state === 'suspended') {
+        audioCtx.resume().catch(() => {})
+      }
+      mediaSourceNode = audioCtx.createMediaElementSource(ensureAudioEl())
+      mediaSourceNode.connect(analyser)
+      analyser.connect(audioCtx.destination)
+    } catch {
+      // iOS 个别版本 createMediaElementSource 受限：接不上就只丢口型，播放本身不受影响
+      mediaSourceNode = null
+    }
+  }
 
   function finish(id) {
     if (id !== sessionId) {
@@ -115,10 +177,11 @@ export function createSpeech({ engine = 'system', onEnd = null, onError = null }
       remoteAbort.abort()
       remoteAbort = null
     }
+    // 元素与 analyser 接线保留复用，只暂停并剪掉当前源
     if (remoteAudio) {
       remoteAudio.pause()
-      remoteAudio.src = ''
-      remoteAudio = null
+      remoteAudio.removeAttribute('src')
+      remoteAudio.load()
     }
     if (remoteUrl) {
       URL.revokeObjectURL(remoteUrl)
@@ -158,24 +221,30 @@ export function createSpeech({ engine = 'system', onEnd = null, onError = null }
   }
 
   async function speakRemote(text, id) {
+    // 计费窗口只到合成请求返回：后面的播放是本地行为不花钱，倒计时不能跟着播多久扣多久
+    let billed = false
     try {
       remoteAbort = new AbortController()
+      beginQuotaCall()
+      billed = true
       const blob = await synthesizeSpeech(text)
+      if (billed) {
+        endQuotaCall()
+        billed = false
+      }
       if (id !== sessionId) {
         return // 等合成期间被 stop/新 speak 取代
       }
       remoteUrl = URL.createObjectURL(blob)
-      remoteAudio = new Audio(remoteUrl)
-      remoteAudio.onended = () => {
-        stopRemote()
-        finish(id)
-      }
-      remoteAudio.onerror = () => {
-        stopRemote()
-        fail(new Error('音频播放失败，请重试或切换系统音色'))
-      }
-      await remoteAudio.play()
+      const audio = ensureAudioEl()
+      attachAnalyserSource()
+      audio.src = remoteUrl
+      await audio.play()
     } catch (err) {
+      if (billed) {
+        endQuotaCall()
+        billed = false
+      }
       if (err && err.name === 'AbortError') {
         return // 主动 stop
       }
@@ -217,6 +286,13 @@ export function createSpeech({ engine = 'system', onEnd = null, onError = null }
     },
     getEngine() {
       return currentEngine
+    },
+    /** 神经音色正在播报时回 AnalyserNode（供 AiAvatar 取实时口型），否则 null */
+    getAnalyser() {
+      if (currentEngine === 'remote' && speakingFlag && analyserNode) {
+        return analyserNode
+      }
+      return null
     },
     get speaking() {
       // speechSynthesis 的 paused/pending 也视为在说（分句排队间隙）

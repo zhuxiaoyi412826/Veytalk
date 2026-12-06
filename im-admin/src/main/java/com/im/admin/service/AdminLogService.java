@@ -1,12 +1,15 @@
 package com.im.admin.service;
 
+import com.im.admin.audit.AdminReadAuditRecorder;
 import com.im.admin.config.AdminProperties;
 import com.im.admin.dto.vo.LogArchiveVO;
 import com.im.admin.dto.vo.LogContentVO;
 import com.im.admin.dto.vo.LogFileVO;
+import com.im.admin.dto.vo.LogTraceVO;
 import com.im.common.api.ResultCode;
 import com.im.common.config.ImProperties;
 import com.im.common.exception.BusinessException;
+import com.im.common.util.PiiScrubber;
 import com.im.common.util.TextUtil;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -76,6 +79,20 @@ public class AdminLogService {
     /** 归档文件名：{@code base-yyyy-MM-dd.N.log}，与 logback 的 fileNamePattern 逐字对应 */
     private static final Pattern ARCHIVE_FILE = Pattern.compile("^(.+)-(\\d{4}-\\d{2}-\\d{2})\\.(\\d+)\\.log$");
 
+    /**
+     * 全链路扫描覆盖的日志档。刻意不含 debug（本次运行镜像、重启即清，跨档拼链路时它是噪声）
+     * 与 moderation（审核上报通道，日志体里没有 traceId/uid 语义，扫了也命不中）。
+     */
+    private static final List<String> TRACE_CHANNELS = List.of("info", "warn", "error", "slowSql", "slowApi");
+
+    /**
+     * 按 logback 的 FILE_PATTERN 解析一行日志：{@code ts LEVEL [thread] [traceId] [uid:x] logger : message}。
+     * 解析不出的行（多行堆栈的续行、非本 pattern 落地的内容）直接跳过，不影响其余行归并。
+     */
+    private static final Pattern TRACE_LINE = Pattern.compile(
+            "^(\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d{3})\\s+(\\S+)\\s+"
+                    + "\\[([^\\]]*)]\\s+\\[([^\\]]*)]\\s+\\[uid:([^\\]]*)]\\s+(\\S+)\\s*:\\s*(.*)$");
+
     /** 日志档位定义：key → (中文名, 相对路径, 是否敏感)。与 logback-spring.xml 的落地布局一一对应 */
     private record Definition(String label, String relPath, boolean sensitive) {
     }
@@ -96,6 +113,8 @@ public class AdminLogService {
 
     private final ImProperties imProperties;
     private final AdminProperties adminProperties;
+    /** 「查看即留痕」：读日志正文/全链路这类触碰隐私的只读动作补一行审计（fail-open，见该类注释） */
+    private final AdminReadAuditRecorder readAuditor;
 
     /** 列出全部日志档（含不存在的：还没写过 error 的实例上 error.log 缺席是常态不是故障） */
     public List<LogFileVO> files() {
@@ -203,7 +222,7 @@ public class AdminLogService {
             } else {
                 note = null;
             }
-            return LogContentVO.builder()
+            LogContentVO vo = LogContentVO.builder()
                     .key(key)
                     .relPath(relPath)
                     .exists(true)
@@ -212,10 +231,172 @@ public class AdminLogService {
                     .truncated(tailResult.windowTruncated() || lines.size() >= want)
                     .filterNote(note)
                     .build();
+            // 真正读到了正文才留痕：看不到内容（文件不存在）的分支在上面已返回，不记
+            Map<String, Object> auditParams = new LinkedHashMap<>();
+            auditParams.put("key", key);
+            auditParams.put("tail", want);
+            auditParams.put("keyword", keyword);
+            auditParams.put("date", date);
+            auditParams.put("index", index);
+            auditParams.put("returnedLines", lines.size());
+            readAuditor.record("log", "查看日志",
+                    key + (TextUtil.isBlank(date) ? "" : ":" + date), auditParams);
+            return vo;
         } catch (IOException e) {
             log.warn("[日志管理] 读取失败 key={}: {}", key, e.getMessage());
             throw new BusinessException(ResultCode.BUSINESS_ERROR, "日志读取失败：" + e.getMessage());
         }
+    }
+
+    /* ==================== traceId 全链路检索（三期补强） ==================== */
+
+    /**
+     * 取某档当天活动文件的尾部 {@code lines} 行原文（供错误聚合 / 告警扫描复用）。
+     *
+     * <p>把文件读取与路径越界防护收在本类一处（{@link #CATALOG} + {@link #safeResolve}），
+     * 不让 monitor/alert 包自己另写一套拼接——安全口径只有一份。档不存在回空列表。
+     */
+    public List<String> tailRawLines(String key, int lines) {
+        Definition def = CATALOG.get(key == null ? "" : key);
+        if (def == null) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "未知的日志档：" + key);
+        }
+        Path file = safeResolve(logRoot(), def.relPath());
+        if (!Files.isRegularFile(file)) {
+            return List.of();
+        }
+        try {
+            return readTail(file, Math.max(1, lines)).lines();
+        } catch (IOException e) {
+            log.warn("[日志管理] 尾部行读取失败 key={}: {}", key, e.getMessage());
+            return List.of();
+        }
+    }
+
+    /**
+     * 按 traceId（或 userId）跨档拉一条时间线。
+     *
+     * <p>做法很轻：不依赖 ELK，只对 {@link #TRACE_CHANNELS} 每档取尾部 {@code traceScanLines} 行，
+     * 用 {@link #TRACE_LINE} 解析出行首时间戳 / traceId / uid，按条件过滤后跨档合并按 ts 升序，
+     * 超出 {@code trace-max-lines} 截断并置 {@code truncated=true}。
+     *
+     * @param traceId   要串的 traceId；与 {@code userId} 至少给一个（都在时按 AND 收窄）
+     * @param userId    要串的用户 ID（比对 {@code [uid:x]} 段）
+     * @param date      归档日期 yyyy-MM-dd，空表示读当天活动文件；非空则扫该天已滚存的全部分段
+     * @param scanLines 单档尾读行数，null 取 {@code trace-scan-lines}
+     */
+    public LogTraceVO trace(String traceId, String userId, String date, Integer scanLines) {
+        String wantTrace = TextUtil.isBlank(traceId) ? null : traceId.trim();
+        String wantUser = TextUtil.isBlank(userId) ? null : userId.trim();
+        BusinessException.throwIf(wantTrace == null && wantUser == null,
+                ResultCode.BAD_REQUEST, "traceId 与 userId 至少提供一个");
+        if (!TextUtil.isBlank(date)) {
+            try {
+                LocalDate.parse(date.trim(), ARCHIVE_DATE);
+            } catch (Exception e) {
+                throw new BusinessException(ResultCode.BAD_REQUEST, "归档日期格式必须是 yyyy-MM-dd");
+            }
+        }
+        int maxScan = (int) Math.max(1, adminProperties.getTraceScanLines());
+        int perChannel = scanLines == null ? maxScan : (int) Math.min(Math.max(1, scanLines), maxScan);
+        int cap = (int) Math.max(1, adminProperties.getTraceMaxLines());
+
+        boolean archive = !TextUtil.isBlank(date);
+        List<LogTraceVO.Entry> all = new ArrayList<>();
+        int matched = 0;
+        for (String key : TRACE_CHANNELS) {
+            Definition def = CATALOG.get(key);
+            if (def == null) {
+                continue;
+            }
+            for (Path file : traceFiles(def, archive ? date.trim() : null)) {
+                try {
+                    List<String> lines = readTail(file, perChannel).lines();
+                    for (String line : lines) {
+                        Matcher m = TRACE_LINE.matcher(line);
+                        if (!m.matches()) {
+                            continue;
+                        }
+                        String lineTrace = m.group(4);
+                        String lineUid = m.group(5);
+                        if (wantTrace != null && !wantTrace.equals(lineTrace)) {
+                            continue;
+                        }
+                        if (wantUser != null && !wantUser.equals(lineUid)) {
+                            continue;
+                        }
+                        matched++;
+                        all.add(LogTraceVO.Entry.builder()
+                                .ts(m.group(1))
+                                .channel(key)
+                                .level(m.group(2))
+                                .logger(m.group(6))
+                                // 落盘时已过 %piiMsg，这里再兜一次是为覆盖改造之前写下的旧文件（幂等）
+                                .message(PiiScrubber.scrub(m.group(7)))
+                                .build());
+                    }
+                } catch (IOException e) {
+                    log.warn("[日志管理] 全链路读取失败 key={} file={}: {}", key, file, e.getMessage());
+                }
+            }
+        }
+        // 按时间戳升序归并；ts 同值时用 logger 兜一个稳定次序，避免不同档之间的抖动
+        all.sort(Comparator.comparing(LogTraceVO.Entry::getTs)
+                .thenComparing(LogTraceVO.Entry::getChannel));
+        boolean truncated = all.size() > cap;
+        List<LogTraceVO.Entry> entries = truncated
+                ? new ArrayList<>(all.subList(all.size() - cap, all.size())) : all;
+        // 全链路检索同样吐日志正文（跨五档），留痕与查看日志同性质
+        Map<String, Object> traceAudit = new LinkedHashMap<>();
+        traceAudit.put("traceId", wantTrace);
+        traceAudit.put("userId", wantUser);
+        traceAudit.put("date", archive ? date.trim() : null);
+        traceAudit.put("matched", matched);
+        readAuditor.record("log", "全链路检索",
+                wantTrace != null ? wantTrace : ("uid:" + wantUser), traceAudit);
+        return LogTraceVO.builder()
+                .traceId(wantTrace)
+                .userId(wantUser)
+                .date(archive ? date.trim() : null)
+                .matched(matched)
+                .truncated(truncated)
+                .entries(entries)
+                .scannedChannels(String.join(",", TRACE_CHANNELS))
+                .build();
+    }
+
+    /**
+     * 解析某个档在全链路检索时要扫的文件集合。
+     *
+     * <p>当天：只有活动文件那一个（{@code def.relPath()}）。指定 date：扫该档目录下所有
+     * {@code base-date.N.log} 分段（一天超 50MB 会滚多个序号，链路可能横跨分段，只扫 0 段会漏）。
+     * 全部经 {@link #safeResolve} 兜底越界，且只读真实存在的常规文件。
+     */
+    private List<Path> traceFiles(Definition def, String date) {
+        Path root = logRoot();
+        if (date == null) {
+            Path active = safeResolve(root, def.relPath());
+            return Files.isRegularFile(active) ? List.of(active) : List.of();
+        }
+        Path dir = safeResolve(root, dirOf(def.relPath()).isEmpty() ? "." : dirOf(def.relPath()));
+        if (!Files.isDirectory(dir)) {
+            return List.of();
+        }
+        String base = baseOf(def.relPath());
+        List<Path> files = new ArrayList<>();
+        try (Stream<Path> stream = Files.list(dir)) {
+            stream.forEach(p -> {
+                String name = p.getFileName().toString();
+                Matcher m = ARCHIVE_FILE.matcher(name);
+                if (m.matches() && base.equals(m.group(1)) && date.equals(m.group(2)) && Files.isRegularFile(p)) {
+                    files.add(p);
+                }
+            });
+        } catch (IOException e) {
+            log.warn("[日志管理] 全链路归档枚举失败 key={}: {}", base, e.getMessage());
+        }
+        files.sort(Comparator.comparing(p -> p.getFileName().toString()));
+        return files;
     }
 
     /* ==================== 内部 ==================== */

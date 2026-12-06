@@ -48,6 +48,15 @@ RUN set -eu; \
 # 这几个 mkdir 的目录都会被 compose 的 bind mount 覆盖，留着是为了「不挂卷时也能起来」
 # （调试场景常见），以及给 IM_FILE_STORAGE=local 一个落点。
 
+# 服务端视频转码依赖外部 ffmpeg / ffprobe 可执行文件（见 im.file.transcode 与 im-file 的
+# com.im.file.transcode 包）。镜像里没有 ffmpeg 时转码会优雅降级为不转（fail-safe），
+# 但 HEVC 视频就退回「有音无画」现状，故必须把它内置进运行镜像。
+# --no-install-recommends 避免拖进 x11 等成套推荐依赖把镜像撑大数倍；装完清掉 apt 列表省层体积。
+# ★ 续行符 \ 前不能加注释（会让该行变成注释、断掉拼接的命令），注释一律写在 RUN 之外。
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+
 # 由 CI（.github/workflows/build-and-package.yml）或构建机放进 Docker/app/ 的产物；
 # 名字来自 im-bootstrap/pom.xml 的 <finalName>im-server</finalName>，不是 xxx-1.0.0.jar
 COPY --chown=1000:1000 im-server.jar /app/im-server.jar

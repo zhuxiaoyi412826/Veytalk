@@ -2,6 +2,7 @@ package com.im.admin.controller;
 
 import cn.dev33.satoken.annotation.SaCheckLogin;
 import cn.dev33.satoken.annotation.SaCheckPermission;
+import com.im.admin.audit.AdminOperation;
 import com.im.admin.service.AdminLiveService;
 import com.im.common.api.PageResult;
 import com.im.common.api.Result;
@@ -58,6 +59,7 @@ public class AdminLiveController {
     @Operation(summary = "强制关播",
             description = "以 ban 原因中断直播：断弹幕通道、清心跳与门禁、删回放入口，主播需重新开播才能再来；"
                     + "对已结束的场次幂等跳过，返回当前档案。无解封接口——封禁是终态")
+    @AdminOperation(module = "live", action = "强制关播", critical = true, targetExpr = "#roomId")
     @PostMapping("/{roomId}/stop")
     public Result<AdminLiveDTO> stop(@Parameter(description = "房间 ID") @PathVariable("roomId") Long roomId) {
         AdminLiveDTO room = adminLiveService.forceStop(roomId, SecurityUtil.getUserId());

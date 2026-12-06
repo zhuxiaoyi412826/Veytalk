@@ -76,6 +76,18 @@ public interface FileService {
     boolean canAccess(FileEntity file, Long userId);
 
     /**
+     * 回存储确认对象字节是否真的还在（statObject）。
+     *
+     * <p>与「元数据记录是否存在」是两回事：MinIO 控制台手工删对象、生命周期策略回收都
+     * 不会通知本服务，库里那条记录会变成指向空气的孤儿。秒传前的复用判定与后台「源文件
+     * 已被删除」的提示都依赖这个真实存在性，不能只看库。
+     *
+     * @param file 元数据记录，为 {@code null} 时返回 {@code false}
+     * @return 存储实现不匹配（切过存储）或对象不在时返回 {@code false}
+     */
+    boolean objectExists(FileEntity file);
+
+    /**
      * 转成前端视图，同时为 {@code viewerId} 签发一个可直接渲染的临时地址。
      */
     FileVO toView(FileEntity file, Long viewerId);

@@ -75,6 +75,13 @@ public class SensitiveWordFilter {
 
     private static final String WORDLIST_PATH = "wordlists/sensitive_words.txt";
 
+    /** 命中词最多记几条：留痕用，防一条被刻意玩坏的消息（整篇都是词）塞爆留痕字段 */
+    private static final int MAX_HIT_WORDS = 16;
+    /** 单个命中词入库上限（字符）：折空白后仍超长就截，留痕只要「看得出命中了什么」 */
+    private static final int HIT_WORD_MAX = 30;
+    /** 命中片段里的连续空白（含换行）折成单空格，留痕字段必须一行一词 */
+    private static final Pattern HIT_WHITESPACE = Pattern.compile("\\s+");
+
     /**
      * 当前词库快照：由 {@link #fileWords} ∪ 后台词条建出的字典树。
      *
@@ -163,15 +170,31 @@ public class SensitiveWordFilter {
      * 不会出现「前半句用旧树、后半句用新树」这种比遮错词更难解释的结果。
      */
     public String mask(String text) {
+        return maskDetailed(text).getMasked();
+    }
+
+    /**
+     * 命中即遮，并把命中的原文片段一并带出来，供文字审核留痕（后台要看「屏蔽前后」与命中词）。
+     *
+     * <p>与 {@link #mask(String)} 共用同一次快照遍历，不走第二遍：全服每条消息都过这里，
+     * 多一次遍历就是一倍开销。{@code hitWords} 是<b>遮罩前</b>的原文片段（含词内干扰符，已折空白限长去重），
+     * 仅在 {@code changed} 为真时非空；过滤关闭或词库为空时原样返回、{@code changed=false}，
+     * 调用方据此不落一条「什么都没遮住」的空记录。
+     */
+    public MaskResult maskDetailed(String text) {
+        if (text == null || text.isEmpty()) {
+            return new MaskResult(text, List.of(), false);
+        }
         Lexicon current = this.lexicon;
-        if (current.size == 0 || !enabled || text == null || text.isEmpty()) {
-            return text;
+        if (current.size == 0 || !enabled) {
+            return new MaskResult(text, List.of(), false);
         }
         Node root = current.root;
         char[] chars = text.toCharArray();
         int len = chars.length;
         int i = 0;
         boolean changed = false;
+        Set<String> hits = new LinkedHashSet<>();
         while (i < len) {
             char first = normalize(chars[i]);
             if (isNoise(first)) {
@@ -207,12 +230,24 @@ public class SensitiveWordFilter {
                     chars[k] = '*';
                 }
                 changed = true;
+                if (hits.size() < MAX_HIT_WORDS) {
+                    String hit = cleanHitWord(text.substring(i, matchedEnd));
+                    if (!hit.isEmpty()) {
+                        hits.add(hit);
+                    }
+                }
                 i = matchedEnd;
             } else {
                 i++;
             }
         }
-        return changed ? new String(chars) : text;
+        return new MaskResult(changed ? new String(chars) : text, List.copyOf(hits), changed);
+    }
+
+    /** 命中片段的可入库形态：折空白、去首尾空白、限长，绝不把带换行的原文直接写进留痕字段 */
+    private static String cleanHitWord(String raw) {
+        String cleaned = HIT_WHITESPACE.matcher(raw.trim()).replaceAll(" ").trim();
+        return cleaned.length() > HIT_WORD_MAX ? cleaned.substring(0, HIT_WORD_MAX) : cleaned;
     }
 
     /** 词库是否可用（快照里真有条目）；后台配置页拿它区分「没配词」和「配了但没装载成功」 */
@@ -394,6 +429,36 @@ public class SensitiveWordFilter {
             return decoder.decode(ByteBuffer.wrap(bytes, offset, bytes.length - offset)).toString();
         } catch (CharacterCodingException e) {
             return new String(bytes, offset, bytes.length - offset, Charset.forName("GB18030"));
+        }
+    }
+
+    /**
+     * {@link #maskDetailed(String)} 的结果：遮罩后文本 + 命中的原文片段 + 是否发生过遮蔽。
+     *
+     * <p>不可变；语义见 {@link #maskDetailed(String)}。{@code hitWords} 已去重限长，
+     * {@code changed=false} 时必为空列表。
+     */
+    public static final class MaskResult {
+        private final String masked;
+        private final List<String> hitWords;
+        private final boolean changed;
+
+        MaskResult(String masked, List<String> hitWords, boolean changed) {
+            this.masked = masked;
+            this.hitWords = hitWords;
+            this.changed = changed;
+        }
+
+        public String getMasked() {
+            return masked;
+        }
+
+        public List<String> getHitWords() {
+            return hitWords;
+        }
+
+        public boolean isChanged() {
+            return changed;
         }
     }
 }

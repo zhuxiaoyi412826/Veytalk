@@ -27,7 +27,32 @@ CREATE DATABASE IF NOT EXISTS `im_db`
 USE `im_db`;
 
 -- 重复执行时按依赖倒序清理，保证脚本幂等
+-- ★ 加表必须回头补这里：本块的 DROP 与后面的 CREATE 条数要相等，少一条就会在重跑时
+--   撞「表已存在」中断，库变成半新半旧（先例：im_live_room 漏在其中一次）。
+--   开头这张是 V1.0.13 系统告警（二十二节）；紧接着是 V1.0.12 管理员操作审计（二十一节）；再往后两张是 V1.0.9 登录设备与流水
+--   （二十节）——最后建、最先删；再往后的十六张是 V1.0.7 交友域；im_wallet_tx_flag
+--   是 V1.0.11 资金运营台的流水标记附表（十一节），跟着钱包那族删。
 SET FOREIGN_KEY_CHECKS = 0;
+DROP TABLE IF EXISTS `im_system_alert`;
+DROP TABLE IF EXISTS `im_admin_operation_log`;
+DROP TABLE IF EXISTS `im_login_log`;
+DROP TABLE IF EXISTS `im_user_device`;
+DROP TABLE IF EXISTS `im_icebreaker`;
+DROP TABLE IF EXISTS `im_moment_comment`;
+DROP TABLE IF EXISTS `im_moment_like`;
+DROP TABLE IF EXISTS `im_moment_visible`;
+DROP TABLE IF EXISTS `im_moment_media`;
+DROP TABLE IF EXISTS `im_moment`;
+DROP TABLE IF EXISTS `im_intimacy`;
+DROP TABLE IF EXISTS `im_profile_visit`;
+DROP TABLE IF EXISTS `im_match_exposure`;
+DROP TABLE IF EXISTS `im_match_preference`;
+DROP TABLE IF EXISTS `im_match_pair`;
+DROP TABLE IF EXISTS `im_match_like`;
+DROP TABLE IF EXISTS `im_user_tag`;
+DROP TABLE IF EXISTS `im_tag`;
+DROP TABLE IF EXISTS `im_user_photo`;
+DROP TABLE IF EXISTS `im_user_profile`;
 DROP TABLE IF EXISTS `im_schema_migration_log`;
 DROP TABLE IF EXISTS `im_schema_migration`;
 DROP TABLE IF EXISTS `im_feedback`;
@@ -40,9 +65,13 @@ DROP TABLE IF EXISTS `im_config`;
 DROP TABLE IF EXISTS `im_report`;
 DROP TABLE IF EXISTS `im_live_room`;
 DROP TABLE IF EXISTS `im_gift_record`;
+DROP TABLE IF EXISTS `im_wallet_tx_flag`;
 DROP TABLE IF EXISTS `im_wallet_transaction`;
 DROP TABLE IF EXISTS `im_gift`;
 DROP TABLE IF EXISTS `im_user_wallet`;
+DROP TABLE IF EXISTS `im_live_novel`;
+DROP TABLE IF EXISTS `im_live_music`;
+DROP TABLE IF EXISTS `im_live_image`;
 DROP TABLE IF EXISTS `im_live_video_category`;
 DROP TABLE IF EXISTS `im_live_video`;
 DROP TABLE IF EXISTS `im_article`;
@@ -55,6 +84,7 @@ DROP TABLE IF EXISTS `im_remote_audit_log`;
 DROP TABLE IF EXISTS `im_remote_session`;
 DROP TABLE IF EXISTS `im_remote_device`;
 DROP TABLE IF EXISTS `im_moderation_log`;
+DROP TABLE IF EXISTS `im_text_moderation_log`;
 DROP TABLE IF EXISTS `im_file`;
 DROP TABLE IF EXISTS `im_group_member`;
 DROP TABLE IF EXISTS `im_group_join_request`;
@@ -95,6 +125,9 @@ CREATE TABLE `im_user`
     `email`           VARCHAR(64)           DEFAULT NULL COMMENT '邮箱',
     `status`          TINYINT      NOT NULL DEFAULT 1 COMMENT '状态：1 正常 0 禁用',
     `disable_until`   DATETIME              DEFAULT NULL COMMENT '封禁到期时间：NULL 为永久（或未被封禁），仅 status=0 时有意义；到期由定时任务自动解封',
+    `violation_type`  TINYINT      NOT NULL DEFAULT 0 COMMENT '违规标记位：bit0(1) 昵称违规已重置为随机用户名 bit1(2) 头像违规已清除；0=无标记，用户重新设置对应资料后自动清位',
+    `violation_reason` VARCHAR(200)         DEFAULT NULL COMMENT '违规标记事由（后台管理员填写，随 notify 帧送达用户本人）',
+    `violation_time`  DATETIME              DEFAULT NULL COMMENT '最近一次违规标记时间；violation_type=0 时为本版遗留值，展示以 type 为准',
     `last_login_time` DATETIME              DEFAULT NULL COMMENT '最近登录时间',
     `last_login_ip`   VARCHAR(64)           DEFAULT NULL COMMENT '最近登录 IP',
     `create_time`     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
@@ -502,6 +535,33 @@ CREATE TABLE `im_moderation_log`
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4 COMMENT ='图片审核命中流水（追责数据落库，判定字段只增不改；与审计文件双写）';
 
+-- 文字敏感词命中流水：聊天文本被 SensitiveWordFilter 遮罩时就近留痕，供后台「审核记录 · 文字」查屏蔽前后并下发警告。
+-- 与图片表 im_moderation_log 分列：图片记的是模型判定（类别/概率/阈值/评分 + 隔离区图），文字记的是遮罩对照
+-- （原文/遮罩后/命中词），字段几乎不重合，硬并一张会让图片侧一半列恒空。继承 AuditEntity（无 deleted，只增）。
+-- ★ 存 content_before（遮罩前原文）是一次刻意的越权放开：默认遮罩后原文哪都不留，读它要 system:message:manage。
+-- ★ warn_* 四列是对判定的一次性补写（发送警告后回写），与图片表 evidence_file_id 同理；判定/正文列永不回改。
+CREATE TABLE `im_text_moderation_log`
+(
+    `id`              BIGINT      NOT NULL COMMENT '主键（雪花，兼时间排序键）',
+    `user_id`         BIGINT      NOT NULL COMMENT '发送用户 ID',
+    `scene`           VARCHAR(32) NOT NULL COMMENT '文本场景：chat_send（发送）/ chat_edit（编辑）',
+    `content_before`  TEXT        NOT NULL COMMENT '遮罩前原文（已 XSS 清洗但未遮词）',
+    `content_after`   TEXT        NOT NULL COMMENT '遮罩后正文（实际落库与投递的内容）',
+    `hit_words`       VARCHAR(500)         DEFAULT NULL COMMENT '命中的敏感词片段，逗号分隔（服务端去重限长）',
+    `conversation_id` BIGINT               DEFAULT NULL COMMENT '会话 ID',
+    `message_id`      BIGINT               DEFAULT NULL COMMENT '关联 im_message.id，便于后台跳转定位',
+    `warn_count`      INT         NOT NULL DEFAULT 0 COMMENT '已发送警告次数（0 为从未警告）',
+    `warn_time`       DATETIME             DEFAULT NULL COMMENT '最近一次警告时刻',
+    `warn_content`    VARCHAR(500)         DEFAULT NULL COMMENT '最近一次警告正文（冗余留痕）',
+    `warn_by`         BIGINT               DEFAULT NULL COMMENT '最近一次警告的后台操作人 ID',
+    `create_time`     DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '命中时间',
+    `update_time`     DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间（仅回写警告态时被动一次，正文列不回改）',
+    PRIMARY KEY (`id`),
+    KEY `idx_user` (`user_id`, `id`),
+    KEY `idx_scene` (`scene`, `id`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='文字敏感词命中流水（可查屏蔽前后与命中词；警告态可补写，正文只增不改）';
+
 -- =====================================================================================
 --  七、远程控制（im-remote）
 --
@@ -670,6 +730,10 @@ CREATE TABLE `im_ai_usage`
     `user_id`     BIGINT       NOT NULL COMMENT '发起人用户 ID',
     `scene`       VARCHAR(32)  NOT NULL COMMENT '计费场景：interview_chat 面试对话 / interview_asr 面试语音转文字 / interview_tts 文字合成朗读 / message_to_text 聊天语音转文字',
     `duration_ms` BIGINT       NOT NULL DEFAULT 0 COMMENT '模型调用实际耗时（毫秒，服务端单调时钟）：护栏的计费口径',
+    -- 大模型 token 消耗（V1.0.14）：纯新增观测维度，供后台「大模型消耗」聚合；厂商未回 usage 时后端写 0，不影响 duration_ms 计费口径
+    `prompt_tokens`     BIGINT  NULL DEFAULT NULL COMMENT '本次调用输入 token（厂商 usage.prompt_tokens，缺省写 0）',
+    `completion_tokens` BIGINT  NULL DEFAULT NULL COMMENT '本次调用输出 token（厂商 usage.completion_tokens，缺省写 0）',
+    `total_tokens`      BIGINT  NULL DEFAULT NULL COMMENT '本次调用总 token（prompt+completion，厂商给了就直接取，缺省写 0）',
     `success`     TINYINT      NOT NULL DEFAULT 1 COMMENT '是否成功：1 成功（扣预算） 0 失败（只留痕不扣）',
     `error_msg`   VARCHAR(255)          DEFAULT NULL COMMENT '失败原因摘要（成功为空），写入前截到 255',
     `create_time` DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '调用完成时间',
@@ -757,30 +821,141 @@ CREATE TABLE `im_live_video`
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4 COMMENT ='直播页视频板块（短视频信息流）';
 
--- 视频板块二级分类字典：驱动前端顶部分类栏与发布分类下拉，后台可增删改（不硬编码在前端）。
--- name 与 im_live_video.category 取值对齐；sort 升序即前端展示顺序；status=0 停用不在前端出现。
+-- 直播页四个内容板块（视频 / 图片 / 音乐 / 小说）共用的二级分类字典，驱动前端顶部分类栏与发布分类下拉，
+-- 后台可增删改（不硬编码在前端）。靠 `type` 区分归属板块：每个板块只拉自己那一套启用项。
+-- name 与各板块作品表的 category 列取值对齐（无外键，停用/删除分类都不动历史作品的 category 文本）；
+-- sort 升序即前端展示顺序；status=0 停用不在前端出现。
 CREATE TABLE `im_live_video_category`
 (
     `id`          BIGINT      NOT NULL COMMENT '分类 ID',
-    `name`        VARCHAR(32) NOT NULL COMMENT '分类名称（与 im_live_video.category 取值对齐）',
+    `type`        VARCHAR(16) NOT NULL DEFAULT 'video' COMMENT '所属板块：video 视频 / image 图片 / music 音乐 / novel 小说',
+    `name`        VARCHAR(32) NOT NULL COMMENT '分类名称（与各板块作品表的 category 列取值对齐）',
     `sort`        INT         NOT NULL DEFAULT 0 COMMENT '排序（升序，前端分类栏按此顺序展示）',
     `status`      TINYINT     NOT NULL DEFAULT 1 COMMENT '状态：1 启用 0 停用（停用不在前端分类栏出现）',
     `create_time` DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     `update_time` DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
     `deleted`     TINYINT     NOT NULL DEFAULT 0 COMMENT '逻辑删除：0 未删除 1 已删除',
     PRIMARY KEY (`id`),
-    -- 分类栏主查询：按启用状态过滤后按 sort 升序
-    KEY `idx_status_sort` (`status`, `sort`)
+    -- 分类栏主查询：先按板块圈定，再按启用状态过滤后按 sort 升序
+    KEY `idx_type_status_sort` (`type`, `status`, `sort`)
 ) ENGINE = InnoDB
-  DEFAULT CHARSET = utf8mb4 COMMENT ='直播页视频板块二级分类字典（后台可增删改）';
+  DEFAULT CHARSET = utf8mb4 COMMENT ='直播页内容板块二级分类字典（按 type 分板块，后台可增删改）';
 
--- 初始分类：与视频板块抖音化上线时的硬编码 17 项一致，保证升级后前端分类栏行为不变
+-- 初始分类：与视频板块抖音化上线时的硬编码 17 项一致，保证升级后前端分类栏行为不变。
+-- 这些行不写 type，靠列默认值落 'video'（板块归属与上线时序一致，读起来也比重复 17 次 'video' 清爽）。
 INSERT INTO `im_live_video_category` (`id`, `name`, `sort`, `status`) VALUES
 (1, '综合', 1, 1), (2, '游戏', 2, 1), (3, '二次元', 3, 1), (4, '音乐', 4, 1),
 (5, '影视', 5, 1), (6, '美食', 6, 1), (7, '知识', 7, 1), (8, '小剧场', 8, 1),
 (9, '生活vlog', 9, 1), (10, '体育', 10, 1), (11, '旅行', 11, 1), (12, '亲子', 12, 1),
 (13, '动物', 13, 1), (14, '三农', 14, 1), (15, '汽车', 15, 1), (16, '美妆穿搭', 16, 1),
 (17, '公开课', 17, 1);
+
+-- 三个新板块的初始分类：id 按板块分段预留（图片 101~110、音乐 121~130、小说 141~150），每段首项固定「综合」，
+-- 与作品表 category 的缺省值同一口径。后台可自由增删改，这里只是让新装环境一打开分类栏就不是空的。
+INSERT INTO `im_live_video_category` (`id`, `type`, `name`, `sort`, `status`) VALUES
+(101, 'image', '综合', 1, 1), (102, 'image', '风景', 2, 1), (103, 'image', '人像', 3, 1),
+(104, 'image', '二次元', 4, 1), (105, 'image', '美食', 5, 1), (106, 'image', '动物', 6, 1),
+(107, 'image', '建筑', 7, 1), (108, 'image', '插画', 8, 1), (109, 'image', '摄影教程', 9, 1),
+(110, 'image', '生活记录', 10, 1);
+
+INSERT INTO `im_live_video_category` (`id`, `type`, `name`, `sort`, `status`) VALUES
+(121, 'music', '综合', 1, 1), (122, 'music', '流行', 2, 1), (123, 'music', '摇滚', 3, 1),
+(124, 'music', '说唱', 4, 1), (125, 'music', '电子', 5, 1), (126, 'music', '古典', 6, 1),
+(127, 'music', '民谣', 7, 1), (128, 'music', '纯音乐', 8, 1), (129, 'music', '翻唱', 9, 1),
+(130, 'music', '有声朗读', 10, 1);
+
+INSERT INTO `im_live_video_category` (`id`, `type`, `name`, `sort`, `status`) VALUES
+(141, 'novel', '综合', 1, 1), (142, 'novel', '玄幻', 2, 1), (143, 'novel', '都市', 3, 1),
+(144, 'novel', '科幻', 4, 1), (145, 'novel', '悬疑推理', 5, 1), (146, 'novel', '历史', 6, 1),
+(147, 'novel', '言情', 7, 1), (148, 'novel', '武侠', 8, 1), (149, 'novel', '短篇', 9, 1),
+(150, 'novel', '同人', 10, 1);
+
+-- =====================================================================================
+--  直播页「图片 / 音乐 / 小说」三个内容板块（im-live 持有）：与视频板块同一形态——
+--  媒体与封面本体存 im_file（bizType=image_work / music / music_cover / novel_cover，对所有登录用户公开），
+--  三张表只存元数据与受控访问地址；发布即可见（status 只有 1 正常 / 2 已下架），不走文章的审核状态机。
+--  三表的列口径刻意与 im_live_video 对齐（同名同义），包括计数列统一叫 play_count：
+--  前端一个信息流组件吃三个板块，字段名不一致就得在模板里写三套分支。
+-- =====================================================================================
+
+-- 图片板块：一行一个图集（1~9 张，首图作封面）。image_ids / image_urls 逗号并列而不是建子表：
+-- 两边的元素分别是雪花 ID 与 /api/file/download/{id}，都不含逗号，拆分无歧义；上限 9 张使字段长度可控，
+-- 省一张子表与一次 join。两个字段同序，第 N 张图的 ID 与地址一一对应。
+CREATE TABLE `im_live_image`
+(
+    `id`            BIGINT        NOT NULL COMMENT '图片作品 ID',
+    `uploader_id`   BIGINT        NOT NULL COMMENT '上传用户 ID',
+    `title`         VARCHAR(60)   NOT NULL COMMENT '作品标题',
+    `category`      VARCHAR(32)   NOT NULL DEFAULT '综合' COMMENT '分类（图片板块二级分类标签），缺省 综合',
+    `image_ids`     VARCHAR(1024) NOT NULL COMMENT '图集文件 ID 逗号并列（im_file.id，bizType=image_work，顺序即展示顺序，1~9 张）',
+    `image_urls`    TEXT          NOT NULL COMMENT '图集受控访问地址逗号并列（与 image_ids 同序，服务端现拼，不采信前端传来的 URL）',
+    `cover_file_id` BIGINT                 DEFAULT NULL COMMENT '封面文件 ID，等于首图 ID（冗余一份便于卡片与后台列表直接取）',
+    `cover_url`     VARCHAR(1024)          DEFAULT NULL COMMENT '封面受控访问地址，等于首图地址',
+    `image_count`   INT           NOT NULL DEFAULT 1 COMMENT '图集张数（1~9）',
+    `size`          BIGINT        NOT NULL DEFAULT 0 COMMENT '各图字节数合计',
+    `ext`           VARCHAR(32)            DEFAULT NULL COMMENT '首图扩展名，不含点',
+    `content_type`  VARCHAR(128)           DEFAULT NULL COMMENT '首图 MIME 类型',
+    `play_count`    INT           NOT NULL DEFAULT 0 COMMENT '打开次数（每次点开图集 +1，非去重）',
+    `status`        TINYINT       NOT NULL DEFAULT 1 COMMENT '状态：1 正常 2 已下架',
+    `create_time`   DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `update_time`   DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    `deleted`       TINYINT       NOT NULL DEFAULT 0 COMMENT '逻辑删除：0 未删除 1 已删除',
+    PRIMARY KEY (`id`),
+    KEY `idx_status_create` (`status`, `create_time`),
+    KEY `idx_uploader_create` (`uploader_id`, `create_time`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='直播页图片板块（图集信息流，一行一个作品）';
+
+-- 音乐板块：一行一首。与 im_live_video 同构（只是不放 width/height：音频没有画面尺寸）。
+CREATE TABLE `im_live_music`
+(
+    `id`            BIGINT        NOT NULL COMMENT '音乐作品 ID',
+    `uploader_id`   BIGINT        NOT NULL COMMENT '上传用户 ID',
+    `title`         VARCHAR(60)   NOT NULL COMMENT '作品标题',
+    `category`      VARCHAR(32)   NOT NULL DEFAULT '综合' COMMENT '分类（音乐板块二级分类标签），缺省 综合',
+    `file_id`       BIGINT        NOT NULL COMMENT '音频文件 ID（im_file.id，bizType=music）',
+    `file_url`      VARCHAR(1024) NOT NULL COMMENT '音频受控访问地址（/api/file/download/{fileId}，前端经 mediaUrl 取 blob 后交给 <audio>）',
+    `cover_file_id` BIGINT                 DEFAULT NULL COMMENT '封面图文件 ID（im_file.id，bizType=music_cover），可空',
+    `cover_url`     VARCHAR(1024)          DEFAULT NULL COMMENT '封面图受控访问地址，可空（前端退化为占位图）',
+    `duration`      INT           NOT NULL DEFAULT 0 COMMENT '时长（秒），上传前由客户端读取元数据后上报，缺省 0',
+    `size`          BIGINT        NOT NULL DEFAULT 0 COMMENT '文件字节数',
+    `ext`           VARCHAR(32)            DEFAULT NULL COMMENT '扩展名，不含点',
+    `content_type`  VARCHAR(128)           DEFAULT NULL COMMENT 'MIME 类型',
+    `play_count`    INT           NOT NULL DEFAULT 0 COMMENT '播放次数（每次点开 +1，非去重）',
+    `status`        TINYINT       NOT NULL DEFAULT 1 COMMENT '状态：1 正常 2 已下架',
+    `create_time`   DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `update_time`   DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    `deleted`       TINYINT       NOT NULL DEFAULT 0 COMMENT '逻辑删除：0 未删除 1 已删除',
+    PRIMARY KEY (`id`),
+    KEY `idx_status_create` (`status`, `create_time`),
+    KEY `idx_uploader_create` (`uploader_id`, `create_time`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='直播页音乐板块（音频信息流，一行一首）';
+
+-- 小说板块：一行一篇 Markdown 正文。与文章那一张表的区别：不带审核状态机（发布即可见）、带分类与阅读计数。
+-- content 是 LONGTEXT，列表查询永远不选它（服务层显式排除，只有详情接口取），否则一页 15 条就能拖几百 MB。
+CREATE TABLE `im_live_novel`
+(
+    `id`            BIGINT        NOT NULL COMMENT '小说作品 ID',
+    `uploader_id`   BIGINT        NOT NULL COMMENT '作者用户 ID',
+    `title`         VARCHAR(60)   NOT NULL COMMENT '作品标题（与图片/音乐同长，保证卡片一行放得下）',
+    `category`      VARCHAR(32)   NOT NULL DEFAULT '综合' COMMENT '分类（小说板块二级分类标签），缺省 综合',
+    `summary`       VARCHAR(255)           DEFAULT NULL COMMENT '列表摘要，空则服务端从正文截取前 80 字',
+    `content`       LONGTEXT      NOT NULL COMMENT 'Markdown 正文（列表接口不返回，只在详情取）',
+    `word_count`    INT           NOT NULL DEFAULT 0 COMMENT '字数，服务端按正文去空白后的字符数现算，不采信前端上报',
+    `cover_file_id` BIGINT                 DEFAULT NULL COMMENT '封面图文件 ID（im_file.id，bizType=novel_cover），可空',
+    `cover_url`     VARCHAR(1024)          DEFAULT NULL COMMENT '封面图受控访问地址，可空（前端退化为占位图）',
+    `size`          BIGINT        NOT NULL DEFAULT 0 COMMENT '正文字节数（UTF-8）',
+    `play_count`    INT           NOT NULL DEFAULT 0 COMMENT '阅读次数（每次打开详情 +1，非去重）',
+    `status`        TINYINT       NOT NULL DEFAULT 1 COMMENT '状态：1 正常 2 已下架',
+    `create_time`   DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `update_time`   DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    `deleted`       TINYINT       NOT NULL DEFAULT 0 COMMENT '逻辑删除：0 未删除 1 已删除',
+    PRIMARY KEY (`id`),
+    KEY `idx_status_create` (`status`, `create_time`),
+    KEY `idx_uploader_create` (`uploader_id`, `create_time`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='直播页小说板块（Markdown 长篇，一行一篇）';
 
 -- =====================================================================================
 --  直播页「文章」板块（im-live 持有）：Markdown 文章 + 审核状态机。
@@ -825,6 +1000,9 @@ CREATE TABLE `im_user_wallet`
     `total_recharged` BIGINT   NOT NULL DEFAULT 0 COMMENT '累计充值到账',
     `total_consumed`  BIGINT   NOT NULL DEFAULT 0 COMMENT '累计消费（送礼等）',
     `sign_last_date`  DATE              DEFAULT NULL COMMENT '最近签到自然日，按天去重',
+    -- 冻结总闸（V1.0.11）：拦的是用户侧金流（credit/debit/recharge 统一抛 13004），
+    -- 后台 adjust 走同一路径也受控——风控优先，解冻前谁都不能动账
+    `frozen`          TINYINT  NOT NULL DEFAULT 0 COMMENT '冻结：0 正常 1 冻结（用户侧金流 credit/debit/recharge 全拦，后台 adjust 同受控）',
     `create_time`     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     `update_time`     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
     `deleted`         TINYINT  NOT NULL DEFAULT 0 COMMENT '逻辑删除：0 未删除 1 已删除',
@@ -857,7 +1035,7 @@ CREATE TABLE `im_wallet_transaction`
 (
     `id`            BIGINT      NOT NULL COMMENT '流水 ID（雪花）',
     `user_id`       BIGINT      NOT NULL COMMENT '钱包归属用户 ID',
-    `type`          VARCHAR(16) NOT NULL COMMENT '类型：recharge 充值 / gift 送礼 / checkin 签到 / adjust 后台调整 / transfer 转账 / packet 红包 / refund 红包过期退回',
+    `type`          VARCHAR(16) NOT NULL COMMENT '类型：recharge 充值 / gift 送礼 / checkin 签到 / adjust 后台调整 / transfer 转账 / packet 红包 / refund 红包过期退回 / ai_text 面试文字扣费 / ai_voice 面试语音扣费 / ai_video 面试视频扣费',
     `amount`        BIGINT      NOT NULL COMMENT '变动额（有符号，支出为负）',
     `balance_after` BIGINT      NOT NULL COMMENT '交易后余额快照',
     `ref_id`        BIGINT               DEFAULT NULL COMMENT '关联业务 ID（语义随 type 变：送礼存记录/房间 ID，transfer 存对方用户 ID，packet/refund 存红包 ID）',
@@ -868,6 +1046,23 @@ CREATE TABLE `im_wallet_transaction`
     KEY `idx_user_time` (`user_id`, `create_time`)
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4 COMMENT ='钱包账本流水（只增不改）';
+
+-- 流水异常标记（V1.0.11）：账本「只增不改」是铁律，而「疑似异常」是人的主观结论，
+-- 不该写进账本本体——所以另建这张附表承载，可改写的是本表的 status，流水行一个字不动。
+-- uk_tx_id 既兜「一行一笔」，也是服务重复标记时 upsert 的依赖。
+CREATE TABLE `im_wallet_tx_flag`
+(
+    `id`          BIGINT      NOT NULL COMMENT '主键（雪花）',
+    `tx_id`       BIGINT      NOT NULL COMMENT '被标记的流水 ID（= im_wallet_transaction.id，只引用不改账本）',
+    `status`      TINYINT     NOT NULL DEFAULT 1 COMMENT '标记状态：0 未标 1 疑似异常 2 已核实',
+    `reason`      VARCHAR(255)         DEFAULT NULL COMMENT '事由（人工判定结论，随 status 一起改写）',
+    `operator_id` BIGINT               DEFAULT NULL COMMENT '最近一次标记的管理员 ID（= im_user.id）',
+    `create_time` DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '首次标记时间',
+    `update_time` DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '最近一次改写时间',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_tx_id` (`tx_id`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='钱包流水异常标记（账本只增不改的旁支附表：一行一笔可标记流水，改的是本表 status）';
 
 -- 送礼流水：一行一笔送礼，冗余礼物名/图标/成交单价，礼物后续下架或改价也不影响历史展示与对账。
 CREATE TABLE `im_gift_record`
@@ -889,6 +1084,26 @@ CREATE TABLE `im_gift_record`
     KEY `idx_receiver_time` (`receiver_id`, `create_time`)
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4 COMMENT ='送礼流水（账本性质，只增不改）';
+
+-- AI 充值套餐档位（V1.0.14，归 im-user · 会员体系）：选套餐→模拟支付（MockPaymentSpi）→按 points+bonus 到账。
+-- price 单位「分」仅展示、非真实收款；下架仅前台隐藏，历史流水不受影响（账本只增不改）。
+CREATE TABLE `im_ai_package`
+(
+    `id`          BIGINT      NOT NULL COMMENT '主键（种子固定 1001~1004，后台新增走雪花）',
+    `name`        VARCHAR(64) NOT NULL COMMENT '套餐名（体验包/标准包/尊享包/豪华包）',
+    `price`       BIGINT      NOT NULL DEFAULT 0 COMMENT '展示价格，单位分（模拟支付仅展示，非真实收款）',
+    `points`      BIGINT      NOT NULL COMMENT '基础到账积分',
+    `bonus`       BIGINT      NOT NULL DEFAULT 0 COMMENT '额外赠送积分，实际入账 = points + bonus',
+    `tag`         VARCHAR(32)          DEFAULT NULL COMMENT '角标文案（如「最划算」），空则不显示',
+    `sort`        INT         NOT NULL DEFAULT 0 COMMENT '升序展示',
+    `status`      TINYINT     NOT NULL DEFAULT 1 COMMENT '状态：1 上架 0 下架（下架仅前台隐藏，历史流水不受影响）',
+    `create_time` DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `update_time` DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    `deleted`     TINYINT     NOT NULL DEFAULT 0 COMMENT '逻辑删除：0 未删除 1 已删除',
+    PRIMARY KEY (`id`),
+    KEY `idx_status_sort` (`status`, `sort`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='AI 充值套餐档位（会员体系：选套餐→模拟支付→按 points+bonus 到账，只增不删、下架即隐藏）';
 
 -- =====================================================================================
 --  十二、举报工单（im-admin）
@@ -1220,3 +1435,636 @@ VALUES (1, '1.0.0', '历史脚本合集（im_schema.sql + im_data.sql + migratio
 INSERT INTO `im_schema_migration_log` (`id`, `version`, `action`, `result`, `statement_count`, `duration_ms`,
                                        `message`, `operator_name`)
 VALUES (1, '1.0.0', 'MARK', 'SUCCESS', 0, 0, '引导脚本补登基线，详见 md/SQL变更文档.md 1.0.0~1.0.3 条目', 'SYSTEM');
+
+-- =====================================================================================
+--  十九、交友域（资料卡扩展 / 照片墙 / 兴趣标签 / 滑动匹配 / 附近的人 / 访客 / 亲密度 / 动态 / 破冰）
+--
+--  不新建 Maven 模块：im_user_profile / im_user_photo / im_tag / im_user_tag 归 im-user
+--  （都是「这个人是什么」），其余 12 张归 im-friend（都是「人与人之间的动作」：滑动、配对、
+--  访客、亲密度、动态）。
+--  本节与 sql/versions/V1.0.7__dating_core.sql 逐字同构：这里靠文件头的 DROP 块保证幂等，
+--  那里靠 CREATE TABLE IF NOT EXISTS（存量库走后台「SQL 版本」页应用它，不需要重跑本文件）。
+--  标签与破冰文案字典的种子跟建表放在一起（与分类栏种子同一处理），其余种子与权限点在 im_data.sql。
+-- =====================================================================================
+
+-- -------------------------------------------------------------------------------------
+-- 1. im_user_profile：资料卡扩展（1:1 挂 im_user，含位置、隐私开关、完资料度与质量分）
+--
+--    主键直接取 user_id 而不再发一个雪花 ID：这是一张「一个人的另一份档案」，
+--    1:1 且永远按 user_id 取，多一个代理键只会让每次 join 都多绕一步。
+--    profile_score 与 quality_flag 是<b>冗余计算值</b>：推荐流与筛选要按它们排序过滤，
+--    实时算就得每次把标签数、照片数、字段填充度全 join 一遍；由服务端在保存资料/照片/标签
+--    后重算写入，代价是「改完照片到分数更新之间有几秒不一致」，可接受。
+-- -------------------------------------------------------------------------------------
+CREATE TABLE `im_user_profile`
+(
+    `user_id`             BIGINT        NOT NULL COMMENT '用户 ID（= im_user.id，1:1 扩展，主键即外键）',
+    `birthday`            DATE                   DEFAULT NULL COMMENT '出生日期；年龄由服务端按当天现算，不存冗余年龄列',
+    `height_cm`           SMALLINT               DEFAULT NULL COMMENT '身高 cm（合法 100~250，越界按未填处理）',
+    `education`           TINYINT       NOT NULL DEFAULT 0 COMMENT '学历：0 未填 1 初中及以下 2 高中/中专 3 大专 4 本科 5 硕士 6 博士',
+    `occupation`          VARCHAR(32)            DEFAULT NULL COMMENT '职业（下拉建议 + 可自填，长度与 nickname 同档）',
+    `income`              TINYINT       NOT NULL DEFAULT 0 COMMENT '收入区间：0 未填 1 3千以下 2 3千~5千 3 5千~1万 4 1万~2万 5 2万~5万 6 5万以上',
+    `marriage`            TINYINT       NOT NULL DEFAULT 0 COMMENT '婚恋状况：0 未填 1 未婚 2 单身离异 3 丧偶 4 不愿透露',
+    `dating_goal`         TINYINT       NOT NULL DEFAULT 0 COMMENT '交友目的：0 未填 1 认真交往 2 先聊聊看 3 交朋友 4 找线下活动搭子',
+    `province`            VARCHAR(32)            DEFAULT NULL COMMENT '所在省份（「同城」筛选取 city，province 只用于展示与省级筛选）',
+    `city`                VARCHAR(32)            DEFAULT NULL COMMENT '所在城市，精确到市；同城与推荐流的地区筛选按它等值匹配',
+    `district`            VARCHAR(32)            DEFAULT NULL COMMENT '区县（选填，只参与展示，不参与任何计算）',
+    `lng`                 DECIMAL(10,6)          DEFAULT NULL COMMENT '经度 WGS84（-180~180）。附近的人按它算距离；只服务端使用，绝不下发给陌生人',
+    `lat`                 DECIMAL(10,6)          DEFAULT NULL COMMENT '纬度 WGS84（-90~90）。同上',
+    `geohash`             VARCHAR(12)            DEFAULT NULL COMMENT '经纬度的 geohash（服务端算，6 位约 ±0.6 km）。附近的人先用它做前缀检索圈候选池，再算精确距离，避免全表扫描',
+    `location_time`       DATETIME               DEFAULT NULL COMMENT '定位写入时间；超过 7 天视为过期，附近的人不再采用（旧坐标会把人说成在别处）',
+    `moment_visible_days` TINYINT       NOT NULL DEFAULT 0 COMMENT '动态可见范围偏好：0 全部 3 三天 7 一周 30 一个月（是全局偏好，不是单条属性）',
+    `show_age`            TINYINT       NOT NULL DEFAULT 1 COMMENT '资料卡是否显示年龄：1 显示 0 隐藏（隐藏时列表位置留空而不是显示 0 岁）',
+    `show_distance`       TINYINT       NOT NULL DEFAULT 1 COMMENT '是否显示距离：1 显示 0 隐藏（隐藏时仍参与「附近」排序，只是不显数字）',
+    `show_online`         TINYINT       NOT NULL DEFAULT 1 COMMENT '是否对陌生人显示在线状态：1 显示 0 隐藏（好友与配对不受影响）',
+    `discoverable`        TINYINT       NOT NULL DEFAULT 1 COMMENT '是否出现在推荐流/附近的人/动态流：0 隐身（已配对与好友关系不受影响，只是不再被陌生人刷到）',
+    `profile_score`       SMALLINT      NOT NULL DEFAULT 0 COMMENT '完资料度 0~100：字段填充度 + 照片数 + 标签数加权，服务端重算写入；推荐流按它排序，低完资料度等于低质量曝光',
+    `last_active_time`    DATETIME               DEFAULT NULL COMMENT '最近活跃时间（登录/发消息/滑动时刷新），「活跃度优先」排序取它',
+    `quality_flag`        TINYINT       NOT NULL DEFAULT 0 COMMENT '推荐质量标记：0 正常 1 低质降权 2 已升权（服务端按完资料度与行为自动落，用户不可改；2 留给后续真人认证）',
+    `create_time`         DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `update_time`         DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    `deleted`             TINYINT       NOT NULL DEFAULT 0 COMMENT '逻辑删除：0 未删除 1 已删除（随账号注销一并置 1，不物理删，便于申诉期恢复）',
+    PRIMARY KEY (`user_id`),
+    KEY `idx_geohash` (`geohash`),
+    KEY `idx_city` (`city`),
+    KEY `idx_birthday` (`birthday`),
+    KEY `idx_discover_score` (`discoverable`, `profile_score`),
+    KEY `idx_active` (`last_active_time`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='交友资料卡扩展（1:1 挂 im_user：结构化条件 + 位置 + 隐私开关 + 完资料度）';
+
+-- -------------------------------------------------------------------------------------
+-- 2. im_user_photo：照片墙（多张 + 排序 + 单张审核状态 + 主封面）
+--
+--    审核状态按<b>单张</b>存而不是整份资料一个状态：一张违规不该把其余八张一起下架，
+--    否则用户只能重传全部，而违规那张往往正是他不想删的那张。
+--    is_main 全表内同一用户最多一行为 1，由服务层保证（MySQL 不带部分唯一索引，
+--    用「同一用户的多行不能同时为 1」这种约束表达不了，交给业务层收敛更直白）。
+-- -------------------------------------------------------------------------------------
+CREATE TABLE `im_user_photo`
+(
+    `id`            BIGINT        NOT NULL COMMENT '照片 ID（雪花）',
+    `user_id`       BIGINT        NOT NULL COMMENT '所属用户 ID',
+    `file_id`       BIGINT        NOT NULL COMMENT '图片文件 ID（im_file.id，bizType=dating_photo）',
+    `url`           VARCHAR(1024) NOT NULL COMMENT '受控访问地址（/api/file/download/{fileId}，服务端现拼，不采信前端传来的 URL）',
+    `sort`          INT           NOT NULL DEFAULT 0 COMMENT '展示顺序（升序；「设为封面」= 把它挪到 0 并置 is_main）',
+    `is_main`       TINYINT       NOT NULL DEFAULT 0 COMMENT '是否主封面：1 是 0 否（同一用户最多一行 1，服务层保证；资料卡与匹配卡片取它）',
+    `audit_status`  TINYINT       NOT NULL DEFAULT 0 COMMENT '单张审核状态：0 待审 1 通过 2 驳回（只有 1 对外可见，2 保留行与驳回原因供申诉）',
+    `reject_reason` VARCHAR(255)           DEFAULT NULL COMMENT '驳回原因（audit_status=2 时写，只给本人看）',
+    `width`         INT           NOT NULL DEFAULT 0 COMMENT '像素宽（客户端上报，用于版式占位，避免图片加载时抖动）',
+    `height`        INT           NOT NULL DEFAULT 0 COMMENT '像素高',
+    `size`          BIGINT        NOT NULL DEFAULT 0 COMMENT '字节数',
+    `create_time`   DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `update_time`   DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    `deleted`       TINYINT       NOT NULL DEFAULT 0 COMMENT '逻辑删除：0 未删除 1 已删除',
+    PRIMARY KEY (`id`),
+    KEY `idx_user_sort` (`user_id`, `sort`),
+    KEY `idx_user_audit` (`user_id`, `audit_status`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='交友照片墙（一行一张，含排序、单张审核状态与主封面标记）';
+
+-- -------------------------------------------------------------------------------------
+-- 3. im_tag + im_user_tag：兴趣标签库与用户自选
+--
+--    标签必须是<b>字典 + 关联表</b>而不是 im_user_profile 上一个逗号串：标签体系要反查
+--    「同好的人」（推荐流与破冰话题都靠它），逗号串只能全表 LIKE，且改名要刷全表。
+--    use_count 是冗余计数，供标签库排序与「热门标签」展示，由绑定/解绑时增减。
+-- -------------------------------------------------------------------------------------
+CREATE TABLE `im_tag`
+(
+    `id`          BIGINT      NOT NULL COMMENT '标签 ID',
+    `name`        VARCHAR(32) NOT NULL COMMENT '标签名（全局唯一，前端 chip 文案）',
+    `category`    VARCHAR(16) NOT NULL DEFAULT '其他' COMMENT '所属分类：运动/美食/影视音乐/阅读/旅行/生活/游戏/社交/其他（选择器按分类分组）',
+    `icon`        VARCHAR(32)          DEFAULT NULL COMMENT '图标名（前端 emoji 或 element 图标名，可空则吃分类默认图标）',
+    `sort`        INT         NOT NULL DEFAULT 0 COMMENT '排序（升序，同分类内）',
+    `status`      TINYINT     NOT NULL DEFAULT 1 COMMENT '状态：1 启用 0 停用（停用不再出现在选择器，但已绑定的用户标签保留）',
+    `use_count`   INT         NOT NULL DEFAULT 0 COMMENT '被多少用户选用（冗余计数，热门标签排序与运营看数用）',
+    `create_time` DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `update_time` DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    `deleted`     TINYINT     NOT NULL DEFAULT 0 COMMENT '逻辑删除：0 未删除 1 已删除',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_name` (`name`),
+    KEY `idx_category_status_sort` (`category`, `status`, `sort`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='兴趣标签库（后台可维护，交友选择器与破冰话题的公共字典）';
+
+CREATE TABLE `im_user_tag`
+(
+    `id`          BIGINT   NOT NULL COMMENT '主键',
+    `user_id`     BIGINT   NOT NULL COMMENT '用户 ID',
+    `tag_id`      BIGINT   NOT NULL COMMENT '标签 ID（im_tag.id）',
+    `sort`        INT      NOT NULL DEFAULT 0 COMMENT '用户自己拖的顺序（资料卡按它展示，最重要的兴趣放前面）',
+    `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `update_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    PRIMARY KEY (`id`),
+    -- 物理删除 + 唯一键：解绑即删行，同一标签才能再被选上（与 im_friend 同一口径）
+    UNIQUE KEY `uk_user_tag` (`user_id`, `tag_id`),
+    KEY `idx_tag` (`tag_id`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='用户兴趣标签关联（一行一个绑定，idx_tag 供「同好的人」反查）';
+
+-- -------------------------------------------------------------------------------------
+-- 4. im_match_like：滑动喜欢/跳过流水
+--
+--    跳过也要落行：推荐流要按「不再出现」过滤，不落跳过就只能靠曝光池的时间衰减去猜，
+--    用户划过的会反复回来。UK(from,to) 让「同一对方向只记一次」，重复滑动改的是这一行的
+--    action（先喜欢后跳过 = 改成 2），而不是插第二行。
+-- -------------------------------------------------------------------------------------
+CREATE TABLE `im_match_like`
+(
+    `id`           BIGINT   NOT NULL COMMENT '主键',
+    `from_user_id` BIGINT   NOT NULL COMMENT '操作方用户 ID',
+    `to_user_id`   BIGINT   NOT NULL COMMENT '被操作用户 ID',
+    `action`       TINYINT  NOT NULL DEFAULT 1 COMMENT '动作：1 喜欢 2 跳过（撤销喜欢就改成 2，不删行，保留「他喜欢过我」的痕迹给推荐流降权用）',
+    `source`       TINYINT  NOT NULL DEFAULT 1 COMMENT '来源场景：1 推荐流 2 附近的人 3 动态 4 访客 5 标签同好（运营看转化，也决定配对后的会话提示语）',
+    `create_time`  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '首次操作时间',
+    `update_time`  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '最近一次改动作的时间（「谁喜欢我」按它倒序）',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_from_to` (`from_user_id`, `to_user_id`),
+    KEY `idx_to_action_time` (`to_user_id`, `action`, `update_time`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='交友滑动记录（单向一行，双向都 1 即配对；含跳过，推荐流靠它过滤已划过的人）';
+
+-- -------------------------------------------------------------------------------------
+-- 5. im_match_pair：配对关系（双向喜欢成会话，不自动加好友）
+--
+--    user_a_id / user_b_id 约定<b>a < b</b>（服务层写入前排序），这样一对人在表里只可能
+--    有一行，UK 才有意义；否则 (1,2) 与 (2,1) 会各存一行，查询要写两个方向。
+--    解除配对置 status=2 而不删行：再配回来复用同一行并置回 1，conversation_id 也留着
+--    （会话本身不删，删聊天记录的语义归 im_conversation，不由配对决定）。
+-- -------------------------------------------------------------------------------------
+CREATE TABLE `im_match_pair`
+(
+    `id`              BIGINT   NOT NULL COMMENT '配对 ID（雪花）',
+    `user_a_id`       BIGINT   NOT NULL COMMENT '较小的一方用户 ID（服务层排序后写入，保证一对人只有一行）',
+    `user_b_id`       BIGINT   NOT NULL COMMENT '较大的一方用户 ID',
+    `conversation_id` BIGINT            DEFAULT NULL COMMENT '配对时由 ConversationSpi 建好的私聊会话 ID（不写 im_friend，用户选定口径）',
+    `status`          TINYINT  NOT NULL DEFAULT 1 COMMENT '状态：1 配对中 2 已解除（解除不删行，重新配对复用本行置回 1）',
+    `like_source`     TINYINT  NOT NULL DEFAULT 1 COMMENT '在哪成对的：1 推荐流 2 附近的人 3 动态 4 访客 5 标签同好',
+    `msg_count`       INT      NOT NULL DEFAULT 0 COMMENT '配对后累计消息数（冗余，用于「三天无互聊降权」与僵尸配对提示）',
+    `last_msg_time`   DATETIME          DEFAULT NULL COMMENT '配对后最近一条消息时间（由消息链路顺手更新；NULL 表示成对后一句没说）',
+    `create_time`     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '配对时间',
+    `update_time`     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_pair` (`user_a_id`, `user_b_id`),
+    KEY `idx_a_status` (`user_a_id`, `status`),
+    KEY `idx_b_status` (`user_b_id`, `status`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='交友配对关系（双向喜欢成一行，带私聊会话 ID；与 im_friend 完全独立）';
+
+-- -------------------------------------------------------------------------------------
+-- 6. im_match_preference：筛选与偏好（一人一行）
+--
+--    年龄与身高存<b>区间两端</b>而不是「最小/最大」两列语义混着存：条件筛选要按 birthday
+--    反算，服务端把「想要 24~32 岁」换算成 birthday BETWEEN 两个日期，偏好表只存岁数。
+--    target_* 前缀统一表示「我对对方的要求」，与 im_user_profile 里「我自己是什么」区分开，
+--    两个 education 混在一列里迟早写错。
+-- -------------------------------------------------------------------------------------
+CREATE TABLE `im_match_preference`
+(
+    `id`             BIGINT   NOT NULL COMMENT '主键（雪花）',
+    `user_id`        BIGINT   NOT NULL COMMENT '归属用户 ID（一人一份偏好）',
+    `target_gender`  TINYINT  NOT NULL DEFAULT 0 COMMENT '对方性别：0 不限 1 男 2 女（默认 0，与 im_user.gender 同一取值）',
+    `age_min`        TINYINT  NOT NULL DEFAULT 18 COMMENT '对方年龄下限（18~80，服务端夹取；小于 18 一律按 18——未成年人不进交友池）',
+    `age_max`        TINYINT  NOT NULL DEFAULT 45 COMMENT '对方年龄上限（18~80，且不小于 age_min，服务层校验）',
+    `distance_km`    INT      NOT NULL DEFAULT 0 COMMENT '距离上限 km：0 不限（有坐标时生效；无坐标的候选人只在「同城」口径下参与）',
+    `target_city`    VARCHAR(32)       DEFAULT NULL COMMENT '只看指定城市（空 = 不限；与 distance_km 是两条独立通道，同城筛选不依赖定位权限）',
+    `height_min`     SMALLINT NOT NULL DEFAULT 0 COMMENT '对方身高下限 cm：0 不限',
+    `height_max`     SMALLINT NOT NULL DEFAULT 0 COMMENT '对方身高上限 cm：0 不限',
+    `target_education` TINYINT NOT NULL DEFAULT 0 COMMENT '最低学历：0 不限，其余同 im_user_profile.education 取值',
+    `target_marriage`  TINYINT NOT NULL DEFAULT 0 COMMENT '婚恋状况：0 不限，其余同 im_user_profile.marriage 取值',
+    `online_first`   TINYINT  NOT NULL DEFAULT 0 COMMENT '在线优先：1 把在线的排前面（在线态来自 Redis，不落库）',
+    `sort_by`        VARCHAR(16) NOT NULL DEFAULT 'recommend' COMMENT '排序口径：recommend 综合 hot 热度 new 新鲜 distance 距离 active 活跃',
+    `exclude_passed` TINYINT  NOT NULL DEFAULT 1 COMMENT '是否排除已跳过的人：1 排除（默认，与「不再出现」一致） 0 允许重新出现',
+    `create_time`    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `update_time`    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_user` (`user_id`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='交友筛选与偏好（一人一行：性别/年龄/距离/城市/身高/学历/婚恋 + 排序口径）';
+
+-- -------------------------------------------------------------------------------------
+-- 7. im_match_exposure：曝光池（冷启动与「别把同一个人推 20 遍」）
+--
+--    与 im_match_like 分开存：喜欢/跳过是<b>用户表态</b>，曝光是<b>系统行为</b>，
+--    混在一张表里就没法区分「推了 5 次没表态」与「推了 5 次划走 5 次」，而这两种人在
+--    推荐流里该得到的待遇相反（前者继续推、后者降权）。
+-- -------------------------------------------------------------------------------------
+CREATE TABLE `im_match_exposure`
+(
+    `id`              BIGINT   NOT NULL COMMENT '主键',
+    `user_id`         BIGINT   NOT NULL COMMENT '被推送一方（看的人）',
+    `candidate_id`    BIGINT   NOT NULL COMMENT '被推的人（候选）',
+    `expose_count`    INT      NOT NULL DEFAULT 1 COMMENT '累计曝光次数（同一次会话内重复出现只加一次，靠前端去重）',
+    `last_expose_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '最近一次曝光时间（超过 7 天允许重新进池，冷启动补量就靠这条）',
+    `create_time`     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '首次曝光时间',
+    `update_time`     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_user_candidate` (`user_id`, `candidate_id`),
+    KEY `idx_user_last` (`user_id`, `last_expose_time`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='交友曝光记录（系统行为，与用户表态分开；推荐流按它去重与做时间衰减）';
+
+-- -------------------------------------------------------------------------------------
+-- 8. im_profile_visit：访客记录「谁看过我」
+--
+--    一人一天一行（visit_date 进唯一键）而不是每次访问一行：访客列表要的是「谁来过」，
+--    一天刷二十次就出二十条同名记录既没用又撑爆表；times 累加保留热度信息。
+--    这张表是后续会员权益（「看完整访客列表」）的变现点，所以字段现在就按不可少的设计：
+--    view_type 记下他看了资料卡还是照片墙，权益拆分时不用再改表。
+-- -------------------------------------------------------------------------------------
+CREATE TABLE `im_profile_visit`
+(
+    `id`          BIGINT   NOT NULL COMMENT '主键',
+    `visitor_id`  BIGINT   NOT NULL COMMENT '访问者用户 ID',
+    `visited_id`  BIGINT   NOT NULL COMMENT '被访问用户 ID（访客列表按它查）',
+    `visit_date`  DATE     NOT NULL COMMENT '访问日期（服务端按当天写入，与 UK 一起把「一天多次」压成一行）',
+    `view_type`   TINYINT  NOT NULL DEFAULT 1 COMMENT '看的什么：1 资料卡 2 照片墙 3 动态列表 4 匹配卡片（取最近一次的类型）',
+    `times`       INT      NOT NULL DEFAULT 1 COMMENT '当天访问次数',
+    `first_time`  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '当天首次访问时间',
+    `last_time`   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '当天最近访问时间（列表按它倒序）',
+    `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `update_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_visitor_visited_date` (`visitor_id`, `visited_id`, `visit_date`),
+    KEY `idx_visited_last` (`visited_id`, `last_time`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='资料卡访客记录（一人一天一行，「谁看过我」与后续会员权益的数据源）';
+
+-- -------------------------------------------------------------------------------------
+-- 9. im_intimacy：亲密度与火花（streak）
+--
+--    同样 a < b（与 im_match_pair 同一约定）。火花按<b>自然日</b>算：last_chat_date 存日期，
+--    今天与昨天差 1 天则 streak+1、差 >1 天则清零重起——存时间戳的话「昨天 23:50 与今天
+--    00:10」会被算成隔一天，火花在跨零点必断，这是这类功能最常见的投诉来源。
+--    更新走消息链路（发消息时顺手 upsert），不做定时扫描：没有「过期」概念，只有「断没断」。
+-- -------------------------------------------------------------------------------------
+CREATE TABLE `im_intimacy`
+(
+    `id`             BIGINT   NOT NULL COMMENT '主键',
+    `user_a_id`      BIGINT   NOT NULL COMMENT '较小的一方用户 ID（服务层排序写入，与 im_match_pair 同一约定）',
+    `user_b_id`      BIGINT   NOT NULL COMMENT '较大的一方用户 ID',
+    `score`          INT      NOT NULL DEFAULT 0 COMMENT '亲密度值：聊天/互赞/评论/送礼累计，上限与档位由服务层常量定义',
+    `streak_days`    INT      NOT NULL DEFAULT 0 COMMENT '当前连续聊天天数（火花）：按自然日算，中断即归零',
+    `max_streak`     INT      NOT NULL DEFAULT 0 COMMENT '历史最高连续天数（中断后仍显示「曾经 30 天」，比只显当前值更留人）',
+    `last_chat_date` DATE              DEFAULT NULL COMMENT '最近一次互聊的自然日（判定 +1 还是清零的唯一依据）',
+    `msg_count`      INT      NOT NULL DEFAULT 0 COMMENT '累计消息条数（双向合计）',
+    `interact_count` INT      NOT NULL DEFAULT 0 COMMENT '累计互动数（动态互赞/互评/送礼/连麦等，一次互动加一）',
+    `create_time`    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `update_time`    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_pair` (`user_a_id`, `user_b_id`),
+    KEY `idx_a_score` (`user_a_id`, `score`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='亲密度与火花（一行一对人，按自然日算 streak；由消息链路顺手 upsert）';
+
+-- -------------------------------------------------------------------------------------
+-- 10. im_moment + 三张附属表：短时动态（朋友圈式 Feed）
+--
+--     与 im_article 的分工：文章是长内容、走审核状态机、进文章板块信息流；动态是
+--     社交信号，可带图、可点赞评论、有可见范围，只在好友与匹配对象之间流转。
+--     visibility 存<b>单条</b>而「三天可见」存 profile：前者是发这条时的决定，
+--     后者是对全部历史动态的口径，两者混成一个字段就会出现「改了偏好把三年前动态也藏了」。
+-- -------------------------------------------------------------------------------------
+CREATE TABLE `im_moment`
+(
+    `id`            BIGINT        NOT NULL COMMENT '动态 ID（雪花）',
+    `user_id`       BIGINT        NOT NULL COMMENT '发布用户 ID',
+    `content`       VARCHAR(1024)          DEFAULT NULL COMMENT '动态正文（纯文本，上限 500 字，服务端按字符数校验；可为空即纯图动态）',
+    `visibility`    TINYINT       NOT NULL DEFAULT 1 COMMENT '可见范围：1 公开（好友与匹配对象可见） 2 仅好友 3 部分人可见（读 im_moment_visible） 4 仅自己',
+    `media_count`   INT           NOT NULL DEFAULT 0 COMMENT '媒体条数（冗余，卡片决定画一格还是九宫格）',
+    `like_count`    INT           NOT NULL DEFAULT 0 COMMENT '点赞数（冗余计数，写时增减，与 im_moment_like 行数最终一致）',
+    `comment_count` INT           NOT NULL DEFAULT 0 COMMENT '评论数（冗余计数，含一级与子回复）',
+    `view_count`    INT           NOT NULL DEFAULT 0 COMMENT '浏览量（详情页每次打开 +1，非去重）',
+    `status`        TINYINT       NOT NULL DEFAULT 1 COMMENT '状态：1 正常 2 已下架（后台或本人下架，行保留）',
+    `create_time`   DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '发布时间（Feed 排序按它，三天可见也按它算）',
+    `update_time`   DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    `deleted`       TINYINT       NOT NULL DEFAULT 0 COMMENT '逻辑删除：0 未删除 1 已删除',
+    PRIMARY KEY (`id`),
+    KEY `idx_user_status_time` (`user_id`, `status`, `create_time`),
+    KEY `idx_status_time` (`status`, `create_time`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='交友动态（短时朋友圈内容，一行一条，正文 + 九宫格 + 可见范围）';
+
+CREATE TABLE `im_moment_media`
+(
+    `id`          BIGINT        NOT NULL COMMENT '媒体 ID（雪花）',
+    `moment_id`   BIGINT        NOT NULL COMMENT '所属动态 ID',
+    `file_id`     BIGINT        NOT NULL COMMENT '文件 ID（im_file.id，bizType=moment_image / moment_video）',
+    `url`         VARCHAR(1024) NOT NULL COMMENT '受控访问地址（服务端现拼）',
+    `type`        TINYINT       NOT NULL DEFAULT 1 COMMENT '类型：1 图片 2 视频',
+    `sort`        INT           NOT NULL DEFAULT 0 COMMENT '九宫格内顺序（升序，首图兼作列表卡片缩略图）',
+    `width`       INT           NOT NULL DEFAULT 0 COMMENT '像素宽',
+    `height`      INT           NOT NULL DEFAULT 0 COMMENT '像素高',
+    `duration`    INT           NOT NULL DEFAULT 0 COMMENT '视频时长秒（图片为 0）',
+    `size`        BIGINT        NOT NULL DEFAULT 0 COMMENT '字节数',
+    `create_time` DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `update_time` DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    `deleted`     TINYINT       NOT NULL DEFAULT 0 COMMENT '逻辑删除：0 未删除 1 已删除（随动态删除一起置 1）',
+    PRIMARY KEY (`id`),
+    KEY `idx_moment_sort` (`moment_id`, `sort`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='动态附图/附视频（一行一个媒体，最多 9 图或 1 视频，上限由服务层校验）';
+
+CREATE TABLE `im_moment_visible`
+(
+    `id`          BIGINT   NOT NULL COMMENT '主键',
+    `moment_id`   BIGINT   NOT NULL COMMENT '动态 ID（visibility=3 时才有行）',
+    `user_id`     BIGINT   NOT NULL COMMENT '被允许看到这条动态的用户 ID',
+    `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `update_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_moment_user` (`moment_id`, `user_id`),
+    KEY `idx_user` (`user_id`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='动态「部分人可见」白名单（一行一个人；改可见范围时整批重写）';
+
+CREATE TABLE `im_moment_like`
+(
+    `id`          BIGINT   NOT NULL COMMENT '主键',
+    `moment_id`   BIGINT   NOT NULL COMMENT '动态 ID',
+    `user_id`     BIGINT   NOT NULL COMMENT '点赞用户 ID',
+    `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '点赞时间',
+    `update_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    PRIMARY KEY (`id`),
+    -- 取消点赞删行以释放唯一键，同一人才能再点赞（与 im_friend 同一口径）
+    UNIQUE KEY `uk_moment_user` (`moment_id`, `user_id`),
+    KEY `idx_user_time` (`user_id`, `create_time`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='动态点赞（一行一次，取消即删；idx_user_time 查「我赞过哪些」）';
+
+CREATE TABLE `im_moment_comment`
+(
+    `id`             BIGINT       NOT NULL COMMENT '评论 ID（雪花）',
+    `moment_id`      BIGINT       NOT NULL COMMENT '所属动态 ID',
+    `user_id`        BIGINT       NOT NULL COMMENT '评论人 ID',
+    `parent_id`      BIGINT       NOT NULL DEFAULT 0 COMMENT '父评论 ID：0 一级评论，非 0 为某条一级评论下的回复（两层封顶，不做无限嵌套）',
+    `reply_user_id`  BIGINT                DEFAULT NULL COMMENT '被回复人 ID（只有 parent_id 非 0 时有值，前端显「回复 xxx」）',
+    `content`        VARCHAR(500) NOT NULL COMMENT '评论内容（服务端按字符数校验）',
+    `like_count`     INT          NOT NULL DEFAULT 0 COMMENT '评论点赞数（评论点赞本身不建表，交友场景里它带来的写入远大于价值）',
+    `status`         TINYINT      NOT NULL DEFAULT 1 COMMENT '状态：1 正常 2 已下架',
+    `create_time`    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '评论时间',
+    `update_time`    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    `deleted`        TINYINT      NOT NULL DEFAULT 0 COMMENT '逻辑删除：0 未删除 1 已删除',
+    PRIMARY KEY (`id`),
+    KEY `idx_moment_status_time` (`moment_id`, `status`, `create_time`),
+    KEY `idx_user_time` (`user_id`, `create_time`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='动态评论（两层结构：一级 + 回复，靠 parent_id 串起来）';
+
+-- -------------------------------------------------------------------------------------
+-- 11. im_icebreaker：打招呼模板 / 话题卡 / 标签开场白字典（后台可维护）
+--
+--     三种文案同表存、靠 type 区分：它们都是「服务端下发给前端的现成话术」，
+--     读写路径完全一样（按 type 取启用行、按 sort 排），为三种文案开三张表是自找三倍代码。
+--     tag_id 非 0 表示这条只在「双方共有该标签」时出现——这是「基于对方标签的开场白建议」
+--     的数据侧；AI 生成的那一路走 im-ai，不落表（生成结果缓存归 Redis）。
+-- -------------------------------------------------------------------------------------
+CREATE TABLE `im_icebreaker`
+(
+    `id`          BIGINT       NOT NULL COMMENT '文案 ID',
+    `type`        TINYINT      NOT NULL DEFAULT 1 COMMENT '类型：1 打招呼模板 2 话题卡 3 标签定制开场白',
+    `tag_id`      BIGINT       NOT NULL DEFAULT 0 COMMENT '绑定兴趣标签 ID：0 通用，非 0 只在双方共有该标签时出现（type=3 基本都非 0）',
+    `content`     VARCHAR(255) NOT NULL COMMENT '文案内容（{nickname}/{city}/{tag} 三个占位符由前端或服务端替换）',
+    `sort`        INT          NOT NULL DEFAULT 0 COMMENT '排序（升序；同 type 内）',
+    `status`      TINYINT      NOT NULL DEFAULT 1 COMMENT '状态：1 启用 0 停用',
+    `use_count`   INT          NOT NULL DEFAULT 0 COMMENT '被点击使用次数（运营据此淘汰没人用的文案）',
+    `create_time` DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `update_time` DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    `deleted`     TINYINT      NOT NULL DEFAULT 0 COMMENT '逻辑删除：0 未删除 1 已删除',
+    PRIMARY KEY (`id`),
+    KEY `idx_type_status_sort` (`type`, `status`, `sort`),
+    KEY `idx_tag` (`tag_id`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='交友破冰文案字典（打招呼模板 / 话题卡 / 按标签的开场白，后台维护）';
+
+INSERT INTO `im_tag` (`id`, `name`, `category`, `sort`, `status`) VALUES
+(1, '健身', '运动', 1, 1), (2, '跑步', '运动', 2, 1), (3, '骑行', '运动', 3, 1),
+(4, '游泳', '运动', 4, 1), (5, '篮球', '运动', 5, 1), (6, '羽毛球', '运动', 6, 1),
+(7, '滑雪', '运动', 7, 1), (8, '露营', '运动', 8, 1), (9, '徒步', '运动', 9, 1),
+(10, '瑜伽', '运动', 10, 1),
+(11, '烹饪', '美食', 11, 1), (12, '咖啡', '美食', 12, 1), (13, '烘焙', '美食', 13, 1),
+(14, '探店', '美食', 14, 1), (15, '美酒', '美食', 15, 1), (16, '火锅', '美食', 16, 1),
+(17, '电影', '影视音乐', 17, 1), (18, '追剧', '影视音乐', 18, 1), (19, '演唱会', '影视音乐', 19, 1),
+(20, '民谣', '影视音乐', 20, 1), (21, '摇滚', '影视音乐', 21, 1), (22, '说唱', '影视音乐', 22, 1),
+(23, '吉他', '影视音乐', 23, 1), (24, '钢琴', '影视音乐', 24, 1),
+(25, '读书', '阅读', 25, 1), (26, '历史', '阅读', 26, 1), (27, '心理学', '阅读', 27, 1),
+(28, '编程', '阅读', 28, 1), (29, '外语', '阅读', 29, 1), (30, '金融投资', '阅读', 30, 1),
+(31, '自驾', '旅行', 31, 1), (32, '出境游', '旅行', 32, 1), (33, '摄影', '旅行', 33, 1),
+(34, '民宿', '旅行', 34, 1), (35, '潜水', '旅行', 35, 1),
+(36, '穿搭', '生活', 36, 1), (37, '美妆', '生活', 37, 1), (38, '家居', '生活', 38, 1),
+(39, '宠物', '生活', 39, 1), (40, '手工', '生活', 40, 1), (41, '茶道', '生活', 41, 1),
+(42, '游戏', '游戏', 42, 1), (43, '电竞', '游戏', 43, 1), (44, '二次元', '游戏', 44, 1),
+(45, '桌游', '社交', 45, 1), (46, '剧本杀', '社交', 46, 1), (47, '密室逃脱', '社交', 47, 1),
+(48, '志愿者', '社交', 48, 1);
+
+INSERT INTO `im_icebreaker` (`id`, `type`, `tag_id`, `content`, `sort`, `status`) VALUES
+(1, 1, 0, '你好呀，{nickname}，看到你在{city}，想认识一下', 1, 1),
+(2, 1, 0, '你的资料卡里有一处让我很好奇，能聊聊吗？', 2, 1),
+(3, 1, 0, '嗨，我们好像有共同好友，先打个招呼', 3, 1),
+(4, 1, 0, '周末一般怎么安排？我在{city}，想找点事做', 4, 1),
+(5, 1, 0, '你好，我不太会开场，但很想认识你', 5, 1),
+(6, 1, 0, '{nickname}，你的笑容挺有感染力的', 6, 1),
+(7, 1, 0, '刚刷到你，觉得我们的节奏可能合得来', 7, 1),
+(8, 1, 0, '在{city}吗？这阵子天气不错，适合出门', 8, 1),
+(9, 1, 0, '想问一句，你更爱安静聊天还是出去走走？', 9, 1),
+(10, 1, 0, '你好，我是刚来这个平台的，先熟悉一下', 10, 1),
+(11, 1, 0, '你的兴趣里有我熟悉的，聊两句？', 11, 1),
+(12, 1, 0, '不催不赶，有空再回，先认识一下', 12, 1),
+(13, 1, 0, '你好呀，今天过得怎么样？', 13, 1),
+(14, 1, 0, '看到你的交友目的也是想认真聊聊，我也是', 14, 1),
+(15, 1, 0, '{nickname}，你的照片拍得挺自然，在哪儿取的景？', 15, 1),
+(16, 1, 0, '我在这儿没什么熟人，你要不要当第一个', 16, 1),
+(17, 1, 0, '你好，先自我介绍：我在{city}，做的工作比较普通', 17, 1),
+(18, 1, 0, '刷到你几次了，打个招呼不算唐突吧', 18, 1),
+(19, 1, 0, '如果只能问一个问题，我想问你最近在读什么', 19, 1),
+(20, 1, 0, '不聊条件，先聊点轻松的？', 20, 1),
+(21, 2, 0, '最近有没有什么让你特别期待的事？', 21, 1),
+(22, 2, 0, '你理想中的一个周末是怎么度过的？', 22, 1),
+(23, 2, 0, '有没有一家你反复去的店？', 23, 1),
+(24, 2, 0, '你上一次旅行去了哪儿，最记得什么？', 24, 1),
+(25, 2, 0, '工作之外，你把时间花在哪里？', 25, 1),
+(26, 2, 0, '有没有什么技能是你一直想学的？', 26, 1),
+(27, 2, 0, '你更相信感觉还是更相信聊得来的判断？', 27, 1),
+(28, 2, 0, '最近循环的一首歌是什么？', 28, 1),
+(29, 2, 0, '如果明天完全空闲，你会做什么？', 29, 1),
+(30, 2, 0, '你觉得自己身上最像家人的一点是什么？', 30, 1),
+(31, 2, 0, '有没有一本书或一部片子改变了你的想法？', 31, 1),
+(32, 2, 0, '你平时怎么解压？', 32, 1),
+(33, 2, 0, '在{city}生活，你觉得最舒服和最麻烦的分别是什么？', 33, 1),
+(34, 2, 0, '你会为了一件小事专门跑一趟吗？', 34, 1),
+(35, 2, 0, '你养过宠物吗，或者想养什么？', 35, 1),
+(36, 2, 0, '最近学会的一道菜是什么？', 36, 1),
+(37, 2, 0, '你更喜欢热闹还是两个人安静待着？', 37, 1),
+(38, 2, 0, '有没有什么爱好是你坚持了三年以上的？', 38, 1),
+(39, 2, 0, '你最近一次笑出来是因为什么？', 39, 1),
+(40, 2, 0, '如果聊完觉得合得来，你更接受吃饭还是散步？', 40, 1),
+(41, 3, 1, '你也练健身？我最近卡在深蹲重量上，怎么突破的？', 41, 1),
+(42, 3, 2, '跑步党握个手，你在{city}有推荐的路线吗？', 42, 1),
+(43, 3, 11, '会做饭的人都很靠谱。你的拿手菜是什么？', 43, 1),
+(44, 3, 12, '咖啡爱好者？我正想找家不吵的咖啡馆办公，有推荐吗', 44, 1),
+(45, 3, 17, '最近看了什么片？我需要一份不踩雷的片单', 45, 1),
+(46, 3, 25, '你也在读书，最近在读哪本？我想换换口味', 46, 1),
+(47, 3, 28, '同行打招呼：最近在啃什么技术，我帮你排雷', 47, 1),
+(48, 3, 31, '自驾党，你在{city}周边有没有值得跑一趟的地方？', 48, 1),
+(49, 3, 33, '摄影的同好，你平时拍人像还是拍风景？', 49, 1),
+(50, 3, 39, '有宠物的人聊得来，你家那位什么脾气？', 50, 1),
+(51, 3, 42, '游戏搭子难找，你常玩哪个时间段？', 51, 1),
+(52, 3, 44, '二次元的同好，最近有在追什么吗？', 52, 1),
+(53, 3, 45, '桌游局缺人，你常去哪家店？', 53, 1),
+(54, 3, 46, '剧本杀玩家，你偏情感本还是硬核本？', 54, 1),
+(55, 3, 10, '练瑜伽的人体态都不差，你是从什么时候开始的？', 55, 1);
+
+-- =====================================================================================
+--  二十、登录设备与账号安全流水（im-user）
+--
+--  本节与 sql/versions/V1.0.9__login_device.sql 逐字同构：这里靠文件头的 DROP 块保证幂等，
+--  那里靠 CREATE TABLE IF NOT EXISTS（存量库走后台「SQL 版本」页应用它，不需要重跑本文件）。
+--
+--  历史上请求字段 deviceId 装的一直是设备类型码，后端因此分不清「同一个 android 是几台手机」，
+--  同端顶号根本没法实现（当年 kickSameDevice 被删就是因为它）。这两张表把「设备位 = 类型:实例」
+--  落进库，同时接管 Sa-Token 终端列表存不下的那些展示字段（设备名 / IP / UA / 累计次数）。
+--  只记 IP 不记城市：全仓没有离线 GeoIP 库，不能凭空编一个地名给用户看。
+-- =====================================================================================
+
+-- -------------------------------------------------------------------------------------
+-- 1. im_user_device：登录设备登记（一台登录实例一行，多端策略与「下线其他设备」的数据来源）
+--
+--    为什么不能只靠 Sa-Token 的终端列表：它的 SaTerminalInfo 只有 deviceType / deviceId /
+--    createTime / tokenValue，没有设备名、IP、UA，而且会话一过期这批信息就随 Redis 键一起没了
+--    ——「上次登录：iPhone 15，192.168.1.20」这种要留几个月的展示字段，必须落在库里。
+--    device_id 用 NOT NULL DEFAULT '' 而不是 NULL：MySQL 唯一索引里 NULL 与 NULL 不算重复，
+--    写成可空的话 uk_user_device 对老客户端（不带实例 ID）完全失效。
+-- -------------------------------------------------------------------------------------
+CREATE TABLE `im_user_device`
+(
+    `id`               BIGINT       NOT NULL COMMENT '主键（雪花）',
+    `user_id`          BIGINT       NOT NULL COMMENT '所属用户 ID（= im_user.id）',
+    `device_type`      VARCHAR(16)  NOT NULL COMMENT '设备类型码：web 浏览器 / pc 桌面端 / android 安卓 / ios iOS / mini 小程序',
+    `device_id`        VARCHAR(64)  NOT NULL DEFAULT '' COMMENT '安装实例 ID（客户端首启生成的 UUID，卸载重装会变）；空串=老客户端只上送了类型码，这类行不参与顶号',
+    `device_name`      VARCHAR(50)           DEFAULT NULL COMMENT '客户端自报的友好名（如「张三的 Pixel 8」），仅展示与踢下线提示，不参与任何判定',
+    `ip`               VARCHAR(64)           DEFAULT NULL COMMENT '最近一次登录的客户端 IP（IPv6 最长 45 字符，留 64）；未接归属地库，故只到 IP',
+    `user_agent`       VARCHAR(255)          DEFAULT NULL COMMENT '最近一次登录的 User-Agent（已洗成单行并截断），device_name 缺失时靠它兜底推设备名',
+    `login_count`      INT          NOT NULL DEFAULT 1 COMMENT '该实例累计登录成功次数（同一实例重复登录只更新本行，不新增行）',
+    `last_login_time`  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '最近登录时间',
+    `last_logout_time` DATETIME              DEFAULT NULL COMMENT '最近下线时间（主动注销 / 被同端顶号 / 被后台踢 / 撤销设备时写入）',
+    `status`           TINYINT      NOT NULL DEFAULT 1 COMMENT '状态：1 在用 0 已撤销（撤销只注销既有会话，凭密码重新登录会自动回到 1）',
+    `create_time`      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '该实例首次登记时间',
+    `update_time`      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    PRIMARY KEY (`id`),
+    -- 一个账号在同一台机器上只有一行：类型 + 实例唯一确定一台设备，重复登录走 UPDATE
+    UNIQUE KEY `uk_user_device` (`user_id`, `device_type`, `device_id`),
+    -- 「我的登录设备」列表按最近登录倒序取一页（上限 50 行，见 im.account.device-list-max）
+    KEY `idx_user_last` (`user_id`, `last_login_time`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='登录设备登记表（一台登录实例一行：多端登录策略、被踢提示、设备管理页的数据来源）';
+
+-- -------------------------------------------------------------------------------------
+-- 2. im_login_log：登录与设备变动流水（账号安全留痕）
+--
+--    与设备表分表的意义：设备表答「现在有哪些设备在用」（状态表，一行一台），
+--    流水表答「谁在什么时候从哪个 IP 进来过、被谁挤掉了」（事件表，只增）。
+--    出盗号投诉时要的是后者，而状态表里的 last_login_time 只有一个，历史全被覆盖掉了。
+--    继承 AuditEntity 口径：不启 deleted 列，超保留期由定时任务物理删除。
+-- -------------------------------------------------------------------------------------
+CREATE TABLE `im_login_log`
+(
+    `id`          BIGINT       NOT NULL COMMENT '主键（雪花，兼时间排序键）',
+    `user_id`     BIGINT       NOT NULL COMMENT '用户 ID（= im_user.id）',
+    `event`       TINYINT      NOT NULL COMMENT '事件：1 登录成功 2 登录失败 3 主动注销 4 同端顶下线 5 被后台踢下线 6 设备被撤销 7 改绑凭证导致全端下线',
+    `device_type` VARCHAR(16)  NOT NULL DEFAULT '' COMMENT '设备类型码；登录失败（账号都不存在）时可能为空串',
+    `device_id`   VARCHAR(64)  NOT NULL DEFAULT '' COMMENT '安装实例 ID；老客户端为空串',
+    `device_name` VARCHAR(50)           DEFAULT NULL COMMENT '设备名（上送的友好名，UA 兜底），仅展示',
+    `ip`          VARCHAR(64)           DEFAULT NULL COMMENT '客户端 IP（未接归属地库，只到 IP）',
+    `user_agent`  VARCHAR(255)          DEFAULT NULL COMMENT 'User-Agent（洗成单行并截断）',
+    `detail`      VARCHAR(255)          DEFAULT NULL COMMENT '补充说明：失败原因 / 顶掉它的那台设备名 / 操作来源（如 bind-phone）',
+    `create_time` DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '发生时间',
+    `update_time` DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间（流水不回改，列仅为与 AuditEntity 对齐）',
+    PRIMARY KEY (`id`),
+    -- 「我的登录记录」按用户过滤后天然按主键倒序取一页
+    KEY `idx_user_time` (`user_id`, `id`),
+    -- 保留期清理任务按天删除（im.account.login-log-keep-days）
+    KEY `idx_create_time` (`create_time`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='登录与设备变动流水（账号安全留痕，只 INSERT 不更新；超保留期由定时任务物理删除）';
+
+-- =====================================================================================
+--  二十一、管理员操作审计（im-admin）
+--
+--  本节与 sql/versions/V1.0.12__admin_operation_audit.sql 逐字同构：这里靠文件头的 DROP 块
+--  保证幂等，那里靠 CREATE TABLE IF NOT EXISTS（存量库走后台「SQL 版本」页应用它）。
+--
+--  此前多处注释写着「一期没有操作审计表」，本节就是补上的那张：管理员在后台做的每个
+--  写动作（调余额、封号、改角色、强关播、应用/回滚 SQL…）留一行证据，出事后能回答
+--  「谁、什么时候、对谁、做了什么」。防篡改靠仅追加 + SHA256 哈希链：每行存上一行的
+--  row_hash，任何人回头改了某行的 params，从该行起整条链的 hash 全部对不上，
+--  /api/admin/audit/verify 按 seq 重算即可报出首个断点。后端只给 INSERT / SELECT / 验真，
+--  不提供任何更新与删除端点；seq 自增是全库「主键不用自增」约定的唯一例外（链序须等于
+--  物理插入序，雪花并发会乱序自断链）。
+-- =====================================================================================
+
+CREATE TABLE `im_admin_operation_log`
+(
+    `id`          BIGINT      NOT NULL COMMENT '主键（雪花，仅作唯一标识；链序看 seq）',
+    `seq`         BIGINT      NOT NULL AUTO_INCREMENT COMMENT '链序号（全库唯一自增例外：哈希链要求链序=物理插入序，雪花并发会乱序自断链；不对外当业务编号用）',
+    `admin_id`    BIGINT      NOT NULL COMMENT '操作人用户 ID（= im_user.id，后台账号）',
+    `admin_name`  VARCHAR(64)          DEFAULT NULL COMMENT '冗余：操作时管理员账号名/昵称（账号后续注销或删除后仍可追责）',
+    `module`      VARCHAR(32) NOT NULL COMMENT '模块：wallet / user / role / report / live / moment / dating / group / message / config / announcement / agreement / release / schema / feedback',
+    `action`      VARCHAR(64) NOT NULL COMMENT '动作（@AdminOperation 注解声明，如 adjust / batch-adjust / frozen / ban / role-reset）',
+    `target`      VARCHAR(128)         DEFAULT NULL COMMENT '对象标识（userId / roomId / msgId 等，批量操作逗号拼接）',
+    `method`      VARCHAR(8)           DEFAULT NULL COMMENT 'HTTP 方法（仅写端点入审计：POST / PUT / DELETE）',
+    `uri`         VARCHAR(255)         DEFAULT NULL COMMENT '请求 URI（不含查询串）',
+    `params`      TEXT                 DEFAULT NULL COMMENT '脱敏后的请求参数 JSON（password/token/idCard 等打码，超长截断）',
+    `result`      TINYINT     NOT NULL DEFAULT 1 COMMENT '结果：1 成功 0 失败（业务异常或 Result.code 非成功即 0）',
+    `error_msg`   VARCHAR(512)         DEFAULT NULL COMMENT '失败原因（异常消息或 Result.msg，截断）',
+    `cost_ms`     INT                  DEFAULT NULL COMMENT '接口耗时（毫秒）',
+    `client_ip`   VARCHAR(64)          DEFAULT NULL COMMENT '客户端 IP（IPv6 最长 45 字符，留 64）',
+    `user_agent`  VARCHAR(255)         DEFAULT NULL COMMENT 'User-Agent（洗成单行并截断）',
+    `critical`    TINYINT     NOT NULL DEFAULT 0 COMMENT '高危：1 是（审计写失败则中止本次操作，fail-closed）0 否（fail-open，仅记 ERROR 告警）',
+    `prev_hash`   CHAR(64)    NOT NULL DEFAULT '' COMMENT '上一行的 row_hash；链首行为 64 个 0 的创世值（service 单例锁串行取上一行）',
+    `row_hash`    CHAR(64)    NOT NULL COMMENT 'SHA256(prev_hash ‖ module ‖ action ‖ admin_id ‖ target ‖ params ‖ result ‖ create_time 秒级 epoch)',
+    `create_time` DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '操作时间',
+    PRIMARY KEY (`id`),
+    -- AUTO_INCREMENT 列必须落在某个键的首列，这条 UNIQUE 同时就是验链的范围扫索引（不再单设 idx_seq）
+    UNIQUE KEY `uk_seq` (`seq`),
+    KEY `idx_admin_time` (`admin_id`, `create_time`),
+    KEY `idx_module_action` (`module`, `action`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='管理员操作审计日志（仅追加：SHA256 哈希链防篡改，后端无更新/删除端点，verify 接口重算链）';
+
+-- =====================================================================================
+--  二十二、应用内系统告警（im-admin）
+--
+--  本节与 sql/versions/V1.0.13__system_alert.sql 逐字同构：这里靠文件头的 DROP 块
+--  保证幂等，那里靠 CREATE TABLE IF NOT EXISTS（存量库走后台「SQL 版本」页应用它）。
+--
+--  日志管理企业化增强的告警引擎落库处：定时扫描（AlertScanner）读 error.log/warn.log 尾窗
+--  与日志目录磁盘水位，命中阈值就经 SystemAlertService.raise 落一行；一条 = 一类持续告警的
+--  当前态。去重冷却：同 dedup_key 距 last_time 未过 im.admin.alert-cooldown-seconds 时只
+--  UPDATE last_time/occur_count/severity 不新插，让一行代表一段持续故障期而不是每扫一次刷一行。
+--  status 本期只自动落 FIRING、只手动 ACK（点确认记 ack_by/ack_time），RESOLVED 为预留态。
+--  本表无权限点、无种子（监控端点复用 system:monitor），是可再生的运维事实——回滚直接 DROP 不前像备份。
+-- =====================================================================================
+
+CREATE TABLE `im_system_alert`
+(
+    `id`          BIGINT      NOT NULL COMMENT '主键（雪花）',
+    `type`        VARCHAR(32) NOT NULL COMMENT '告警类型：ERROR_SPIKE / LOGIN_ANOMALY / TRANSCODE_FAIL / DISK_WATERMARK',
+    `severity`    VARCHAR(16) NOT NULL DEFAULT 'WARN' COMMENT '严重级别：INFO / WARN / CRITICAL（持续期内只升不降）',
+    `title`       VARCHAR(255)         DEFAULT NULL COMMENT '人看标题（如「错误率突增：最近 60s 新增 34 条 ERROR」）',
+    `detail`      TEXT                 DEFAULT NULL COMMENT '结构化明细 JSON（阈值/实际值/样本签名/目录占比等），供页面展开',
+    `dedup_key`   VARCHAR(128)         DEFAULT NULL COMMENT '去重键：同类型 + 稳定子维度（如磁盘档位），冷却窗内命中只更新本行',
+    `status`      VARCHAR(16) NOT NULL DEFAULT 'FIRING' COMMENT '状态：FIRING 触发中 / ACK 已确认 / RESOLVED 已恢复（本期仅 FIRING↔ACK）',
+    `occur_count` INT         NOT NULL DEFAULT 1 COMMENT '本行代表的持续期内累计命中次数（冷却窗内累加）',
+    `first_time`  DATETIME    NOT NULL COMMENT '首次触发时刻',
+    `last_time`   DATETIME    NOT NULL COMMENT '最近一次命中时刻，去重冷却窗据此判定',
+    `ack_by`      BIGINT               DEFAULT NULL COMMENT '确认人 adminId（未确认为 NULL）',
+    `ack_time`    DATETIME             DEFAULT NULL COMMENT '确认时刻',
+    `create_time` DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '落库时刻',
+    PRIMARY KEY (`id`),
+    -- 去重冷却的热查询：WHERE dedup_key=? AND last_time>=? ORDER BY last_time DESC LIMIT 1
+    KEY `idx_dedup_time` (`dedup_key`, `last_time`),
+    KEY `idx_type_time` (`type`, `last_time`),
+    KEY `idx_status` (`status`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='应用内系统告警（日志管理企业化增强：定时扫描判定落库，监控页展示 + 管理员 ack，去重冷却一行代表一段持续期）';

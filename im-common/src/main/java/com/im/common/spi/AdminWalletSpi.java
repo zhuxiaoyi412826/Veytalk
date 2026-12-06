@@ -1,13 +1,19 @@
 package com.im.common.spi;
 
 import com.im.common.api.PageResult;
+import com.im.common.domain.AdminAiWalletOverviewDTO;
+import com.im.common.domain.AdminAiWalletUsageDTO;
+import com.im.common.domain.AdminBatchAdjustResultDTO;
 import com.im.common.domain.AdminGiftDTO;
+import com.im.common.domain.AdminRechargePackageDTO;
 import com.im.common.domain.AdminWalletDTO;
 import com.im.common.domain.AdminWalletOverviewDTO;
 import com.im.common.domain.AdminWalletQueryDTO;
 import com.im.common.domain.AdminWalletTxDTO;
+import com.im.common.domain.AdminWalletTxFlagDTO;
 import com.im.common.domain.AdminWalletTxQueryDTO;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
 /**
@@ -45,6 +51,15 @@ import java.util.List;
  *
  * <p>{@code giftCatalog()} 返回<b>含已下架</b>的全量目录：下架只是让用户的礼簿里看不见，
  * 后台要能看到并把它重新上架；历史送礼流水冗余了礼物名与成交单价，下架与改价都不会影响历史展示。
+ *
+ * <h2>资金运营台三件事（V1.0.11，全部复用 {@code system:wallet}，不新增权限点）</h2>
+ *
+ * <p><b>冻结</b>是用户侧金流的总闸：实现方在 credit/debit/recharge 入口统一拦（抛 13015），
+ * 后台 {@code adjust} 走同一路径<b>同样受控</b>——风控优先，解冻前谁都不能动账，
+ * 免得「冻结」只拦半边变成假闸门。<b>异常标记</b>写的是附表 {@code im_wallet_tx_flag}，
+ * 账本本体一个字不动；<b>批量调整</b>是单笔 adjust 的循环而非新发一条捷径——
+ * 每人各落一条 {@code type=adjust} 流水，失败行收集进结果不整批回滚（补偿事务语义，
+ * 详见方法注释）。
  */
 public interface AdminWalletSpi {
 
@@ -107,4 +122,70 @@ public interface AdminWalletSpi {
      * @return 改动后的礼物行；{@code giftId} 不存在时返回 {@code null}
      */
     AdminGiftDTO setGiftStatus(Long giftId, boolean onShelf);
+
+    /**
+     * 批量调整余额（V1.0.11）：{@code userIds} 去重后逐个走单笔 {@link #adjust} 同一段代码，
+     * 每人各落一条 {@code type=adjust} 流水。
+     *
+     * <p><b>不整批回滚</b>：每人一个独立事务，某人不成功（不存在/被冻结/余额不够扣）
+     * 不牵连其余——批中途炸全回退会让操作人摸不清到底哪几步生效了，而失败明细里
+     * 每人都有原因。成败全量进 {@code AdminBatchAdjustResultDTO}，调用方把整个名单落审计。
+     *
+     * @param userIds 目标用户 ID（实现方去重并夹单批上限）
+     * @param delta   有符号变动额，为 0 直接拒
+     * @param remark  事由，必填（与单笔 adjust 同口径）
+     * @param adminId 操作人，写进每条流水备注
+     */
+    AdminBatchAdjustResultDTO batchAdjust(List<Long> userIds, long delta, String remark, Long adminId);
+
+    /**
+     * 冻结 / 解冻钱包（V1.0.11）：写 {@code im_user_wallet.frozen}，事由进审计不进表。
+     *
+     * <p>无钱包行的用户会惰性建一行零余额再冻（冻一个没开过户的号也是合法的风控动作）。
+     *
+     * @return 改动后的钱包档案（含新 frozen 值）
+     */
+    AdminWalletDTO setFrozen(Long userId, boolean frozen, String reason, Long adminId);
+
+    /**
+     * 标记流水异常（V1.0.11）：写附表 {@code im_wallet_tx_flag}，<b>不动账本本体</b>。
+     *
+     * <p>同一笔流水重复标记走 UPDATE（uk_tx_id 兜一行一笔）；status 取 0 即撤销标记。
+     * 流水不存在时抛异常——标记是指纹对不上就不能落笔，静默建孤儿标记只会污染流水页。
+     */
+    AdminWalletTxFlagDTO markTransactionFlag(Long txId, int status, String reason, Long adminId);
+
+    /**
+     * 导出口径的流水全量（V1.0.11）：复用 {@code pageTransactions} 的同一套筛选，
+     * 硬上限由调用方夹（防把全表拉进内存），昵称批量补齐与列表页同源。
+     */
+    List<AdminWalletTxDTO> listTransactionsForExport(AdminWalletTxQueryDTO query, int limit);
+
+    /**
+     * AI 积分使用（V1.0.14）：按人聚合 {@code type∈{ai_text,ai_voice,ai_video}} 的扣分流水，
+     * 总扣分倒序。时间区间可空（不过滤）；昵称/余额/累计充值由实现方装配。
+     */
+    PageResult<AdminAiWalletUsageDTO> aiUsagePage(LocalDateTime startTime, LocalDateTime endTime, long current, long size);
+
+    /** AI 积分使用顶部概览（V1.0.14）：全站 AI 总扣分/今日/分类与充值盘子。 */
+    AdminAiWalletOverviewDTO aiOverview();
+
+    /**
+     * 充值套餐列表（V1.0.14）。
+     *
+     * @param includeOffline true 含已下架（后台管理用），false 仅上架（前台用，按 sort 升序）
+     */
+    List<AdminRechargePackageDTO> listPackages(boolean includeOffline);
+
+    /**
+     * 新增或修改套餐（V1.0.14）：{@code pkg.id} 为空新增（雪花），否则更新。
+     * 实现方校验 name/points 必填、price/bonus 非负；status 为空默认上架。
+     */
+    AdminRechargePackageDTO savePackage(AdminRechargePackageDTO pkg);
+
+    /**
+     * 套餐上架 / 下架（V1.0.14）：只改 {@code status}，不删行——下架仅前台隐藏，
+     * 历史充值流水（refId=packageId）不受影响。{@code packageId} 不存在时返回 {@code null}。
+     */
+    AdminRechargePackageDTO setPackageStatus(Long packageId, boolean onShelf);
 }

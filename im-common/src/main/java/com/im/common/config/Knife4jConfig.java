@@ -55,7 +55,9 @@ public class Knife4jConfig {
 
     @Bean
     public GroupedOpenApi userApi() {
-        return build("01-用户中心", "/api/auth/**", "/api/captcha/**", "/api/user/**");
+        // /api/device 归本组而不是另开一组：它管的是「这个账号在哪些设备上登过」，
+        // 与改密码、换绑手机号是同一件事的三个面，调用方也是同一个设置页
+        return build("01-用户中心", "/api/auth/**", "/api/captcha/**", "/api/user/**", "/api/device/**");
     }
 
     @Bean
@@ -110,19 +112,27 @@ public class Knife4jConfig {
 
     @Bean
     public GroupedOpenApi adminAccountApi() {
-        return build("12-后台-用户与权限", "/api/admin/user/**", "/api/admin/role/**");
+        // 操作审计（V1.0.12）归本组：它管的是「管理员账号干了什么」，与用户/权限同一条问责线
+        return build("12-后台-用户与权限", "/api/admin/user/**", "/api/admin/role/**", "/api/admin/audit/**");
     }
 
     @Bean
     public GroupedOpenApi adminContentApi() {
         return build("13-后台-内容运营", "/api/admin/article/**", "/api/admin/announcement/**",
-                "/api/admin/video/**", "/api/admin/live/**", "/api/admin/report/**",
-                "/api/admin/sensitive-word/**", "/api/admin/agreement/**");
+                "/api/admin/video/**", "/api/admin/work/**", "/api/admin/live/**", "/api/admin/report/**",
+                "/api/admin/sensitive-word/**", "/api/admin/agreement/**",
+                // 交友三屏（V1.0.7）：资料与照片审核、标签/破冰字典、动态与评论。
+                // dating/dict 被 /api/admin/dating/** 一并吃下，不再单独登记一条前缀
+                "/api/admin/dating/**", "/api/admin/moment/**",
+                // 意见反馈的后台侧与「举报」同属申诉处理线，归本组而不是另开一组；
+                // 用户提交侧的 /api/feedback 在「23-意见反馈」，两边分开的理由见那个 Bean 的注释
+                "/api/admin/feedback/**");
     }
 
     @Bean
     public GroupedOpenApi adminBusinessApi() {
         return build("14-后台-业务与风控", "/api/admin/wallet/**", "/api/admin/message/**",
+                "/api/admin/text-moderation/**",
                 "/api/admin/group/**", "/api/admin/ai/**", "/api/admin/interview/**",
                 "/api/admin/remote/**", "/api/admin/config/**");
     }
@@ -160,14 +170,72 @@ public class Knife4jConfig {
     }
 
     /**
+     * 交友域（资料卡扩展 / 照片墙 / 标签 / 滑动匹配 / 附近的人 / 访客 / 破冰 / 亲密度）的用户侧。
+     *
+     * <p>与「02-好友关系」分开成组：两者虽然同在 im-friend 与 im-user 里，但配对（like/pass）与
+     * 好友是两套语义完全不同的接口（配对不写 {@code im_friend}），揉在一组会让人以为
+     * 「滑动匹配成会话」也会自动加好友。
+     */
+    @Bean
+    public GroupedOpenApi datingApi() {
+        return build("20-交友", "/api/dating/**");
+    }
+
+    /**
+     * 后台的发布与运维两件：客户端安装包版本、SQL 脚本版本台账。
+     *
+     * <p>不折进「13-内容运营」或「14-业务与风控」：这两块动的都不是业务数据行，而是
+     * 「线上跑的是哪个包 / 库表结构到哪个版本」——排查生产问题时是同一拨人查的两件事，
+     * 混进内容运营那一组，找 SQL 回滚接口的人得在二十几条文章接口里翻。
+     */
+    @Bean
+    public GroupedOpenApi adminReleaseSchemaApi() {
+        return build("21-后台-发布与运维", "/api/admin/release/**", "/api/admin/schema/**");
+    }
+
+    /**
+     * 官网下载页的公开侧（匿名）：版本列表、历史版本、安装包流式下载。
+     *
+     * <p>单独一组，与「19-协议与合规」同一个理由：本组全部接口在 Authorize 之前就该调通，
+     * 官网是匿名纯静态站，访客没有 token。
+     */
+    @Bean
+    public GroupedOpenApi publicReleaseApi() {
+        return build("22-官网公开", "/api/release/**");
+    }
+
+    /**
+     * 用户侧提交意见反馈（需登录，要拿 userId 回线）。
+     *
+     * <p>后台处理侧 {@code /api/admin/feedback/**} 归「13-后台-内容运营」而不并进本组：
+     * 分组是按路径前缀切的，用户侧与后台侧的鉴权语义不同（一个要登录态、一个要权限点），
+     * 拼在一组会让人误以为官网式的匿名调用也能走后台那几条。
+     */
+    @Bean
+    public GroupedOpenApi feedbackApi() {
+        return build("23-意见反馈", "/api/feedback");
+    }
+
+    /**
+     * 多人会议（直播板块：独立会议房间，9 人 mesh + floor 控场）。
+     *
+     * <p>不并进「18-通话与群机器人」：会议是独立房间体系（凭码加入、主持人控场、REST 建房），
+     * 与 1:1 通话的邀请-接听语义不同源，混在一组看文档的人会误以为建房也要走 groupcall 那套。
+     */
+    @Bean
+    public GroupedOpenApi meetingApi() {
+        return build("24-多人会议", "/api/meeting/**");
+    }
+
+    /**
      * 按路径前缀分组，而不是按包名。
      *
      * <p>按包名分组的版本实测过：当时七个分组各自都返回了全部 60 个接口，过滤根本没生效，
      * 而 {@code application.yml} 里还同时设着全局 {@code springdoc.packages-to-scan=com.im}。
      * 改成 {@code pathsToMatch} 之后每组的接口数恢复正确，所以保留路径方案。
      *
-     * <p>目前是十九个分组，覆盖实测的 245 条路径（分组号与控制器 {@code @Tag} 的编号
-     * 是两个独立序列，不必强求一致）。
+     * <p>路径条数随功能增长，分组数与接口数都不写死在这里（写死过三次，每次都过时），
+     * 以 {@code /v3/api-docs} 与 {@code swagger-config} 的实测为准。
      *
      * <p><strong>新增控制器时必须同步在这里补前缀。</strong>只写了 {@code @Tag}/{@code @Operation}
      * 而未登记分组前缀的接口，会完完整整地存在于全量 {@code /v3/api-docs} 里，却在

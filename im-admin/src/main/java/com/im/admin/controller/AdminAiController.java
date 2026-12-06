@@ -2,11 +2,14 @@ package com.im.admin.controller;
 
 import cn.dev33.satoken.annotation.SaCheckLogin;
 import cn.dev33.satoken.annotation.SaCheckPermission;
+import com.im.admin.audit.AdminOperation;
 import com.im.admin.service.AdminAiService;
 import com.im.common.api.PageResult;
 import com.im.common.api.Result;
 import com.im.common.constant.ImConstants;
 import com.im.common.domain.AdminAiOverviewDTO;
+import com.im.common.domain.AdminAiTokenQueryDTO;
+import com.im.common.domain.AdminAiTokenStatsDTO;
 import com.im.common.domain.AdminAiUsageDTO;
 import com.im.common.domain.AdminAiUsageQueryDTO;
 import com.im.common.domain.AdminAiUserDTO;
@@ -67,9 +70,19 @@ public class AdminAiController {
         return Result.ok(adminAiService.pageUsage(query));
     }
 
+    @Operation(summary = "大模型 token 消耗统计",
+            description = "V1.0.14：一次回总量 + 分场景 + 按人 token 倒序（前 10）。"
+                    + "startTime/endTime 按调用时间收敛（不传即全历史），scene/userId 可选精筛；"
+                    + "厂商未回 usage 的行 token 计 0，不影响调用次数口径")
+    @GetMapping("/tokens")
+    public Result<AdminAiTokenStatsDTO> tokenStats(AdminAiTokenQueryDTO query) {
+        return Result.ok(adminAiService.tokenStats(query));
+    }
+
     @Operation(summary = "封禁 AI 功能",
             description = "只停这个账号调用付费模型的能力，不影响登录与聊天；即时生效。"
                     + "幂等：已封禁再调只更新原因。reason 会展示给被封者（文案见 10008）")
+    @AdminOperation(module = "ai", action = "封禁 AI", critical = true, targetExpr = "#userId")
     @PostMapping("/{userId}/ban")
     public Result<Void> ban(@Parameter(description = "用户 ID") @PathVariable("userId") Long userId,
                             @Parameter(description = "封禁原因，留空用默认文案")
@@ -80,6 +93,7 @@ public class AdminAiController {
 
     @Operation(summary = "解除 AI 封禁",
             description = "即时恢复调用；幂等：没封过直接返回成功")
+    @AdminOperation(module = "ai", action = "解除 AI 封禁", critical = true, targetExpr = "#userId")
     @PostMapping("/{userId}/unban")
     public Result<Void> unban(@Parameter(description = "用户 ID") @PathVariable("userId") Long userId) {
         adminAiService.unban(userId);

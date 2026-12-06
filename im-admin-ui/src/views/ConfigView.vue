@@ -3,8 +3,19 @@
     <div class="toolbar">
       <h2 class="page-title">系统配置</h2>
       <span class="muted">改的是服务端运行态，不是本机偏好</span>
+      <el-input
+        v-model="keyword"
+        :maxlength="50"
+        clearable
+        class="config-search"
+        placeholder="搜索设置项（名称 / 说明 / 分组）"
+      >
+        <template #prefix>
+          <el-icon><Search /></el-icon>
+        </template>
+      </el-input>
       <span class="grow" />
-      <span v-if="items.length" class="muted">已覆盖 {{ overriddenCount }} / {{ items.length }} 项</span>
+      <span v-if="items.length" class="muted">{{ keyword ? `匹配 ${matchedCount} / ${items.length - 1} 项` : `已覆盖 ${overriddenCount} / ${items.length} 项` }}</span>
       <el-button :loading="loading" @click="load">
         <el-icon><Refresh /></el-icon>
         <span>重新读取</span>
@@ -33,6 +44,12 @@
       </template>
 
       <div v-loading="loading" class="groups">
+        <el-empty
+          v-if="keyword.trim() && !groups.length"
+          class="no-match"
+          :image-size="72"
+          :description="`没有匹配「${keyword.trim()}」的设置项`"
+        />
         <section v-for="group in groups" :key="group.code" class="group">
           <h3 class="group-title">{{ group.label }}</h3>
           <div v-for="item in group.items" :key="item.key" class="row">
@@ -369,6 +386,8 @@ const SENSITIVE_KEY = 'message.sensitive-filter-enabled'
 
 const items = ref([])
 const drafts = reactive({})
+/** 关键词搜索：只过滤本页已加载的运行期旋钮列表，不重新请求服务端 */
+const keyword = ref('')
 const filter = ref(null)
 const enabled = ref(false)
 const loading = ref(false)
@@ -386,11 +405,36 @@ const addDialog = reactive({ visible: false, word: '', remark: '', saving: false
 
 const overriddenCount = computed(() => items.value.filter((item) => item.overridden).length)
 
+/** 去掉说明里的 HTML 标签，只拿纯文本参与匹配（description 带 <b> 强调） */
+function stripHtml(html) {
+  return (html || '').replace(/<[^>]+>/g, '')
+}
+
+/** 某个旋钮是否命中关键词：名称 / 键 / 分组 / 说明纯文本任一包含即可 */
+function matchItem(item, kw) {
+  if (!kw) return true
+  return (
+    (item.title || '').toLowerCase().includes(kw)
+    || (item.key || '').toLowerCase().includes(kw)
+    || (item.groupLabel || '').toLowerCase().includes(kw)
+    || stripHtml(item.description).toLowerCase().includes(kw)
+  )
+}
+
+/** 命中项数（供工具栏「匹配 X / Y」展示，Y 为可搜索的旋钮总数，不含敏感词开关） */
+const matchedCount = computed(() => {
+  const kw = keyword.value.trim().toLowerCase()
+  if (!kw) return items.value.filter((item) => item.key !== SENSITIVE_KEY).length
+  return items.value.filter((item) => item.key !== SENSITIVE_KEY && matchItem(item, kw)).length
+})
+
 /** 按服务端的分组码聚合，顺序就是枚举声明顺序，前端不再自己定一套排序 */
 const groups = computed(() => {
+  const kw = keyword.value.trim().toLowerCase()
   const list = []
   items.value
     .filter((item) => item.key !== SENSITIVE_KEY)
+    .filter((item) => matchItem(item, kw))
     .forEach((item) => {
       let group = list.find((entry) => entry.code === item.group)
       if (!group) {
@@ -653,6 +697,14 @@ onMounted(load)
 
 .groups {
   min-height: 60px;
+}
+
+.config-search {
+  width: 240px;
+}
+
+.no-match {
+  padding: 24px 0;
 }
 
 .group-title {

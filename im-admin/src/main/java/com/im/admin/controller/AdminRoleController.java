@@ -2,6 +2,7 @@ package com.im.admin.controller;
 
 import cn.dev33.satoken.annotation.SaCheckLogin;
 import cn.dev33.satoken.annotation.SaCheckPermission;
+import com.im.admin.audit.AdminOperation;
 import com.im.admin.dto.req.UserRoleAssignRequest;
 import com.im.admin.dto.vo.AdminRoleVO;
 import com.im.admin.service.AdminRoleService;
@@ -59,6 +60,7 @@ public class AdminRoleController {
     @Operation(summary = "重设用户角色",
             description = "整体替换语义：传入的角色集合就是该用户最终应持有的角色，空数组=清空全部后台角色。"
                     + "不能改自己的角色，不能把最后一个可用管理员的 admin 摘掉；改完即时生效（失效权限缓存）")
+    @AdminOperation(module = "role", action = "重设角色", critical = true, targetExpr = "#userId")
     @PutMapping("/user/{userId}")
     public Result<List<AdminRoleVO>> assign(
             @Parameter(description = "用户 ID") @PathVariable("userId") Long userId,
