@@ -15,6 +15,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.im.nativeapp.MainActivity
 import com.im.nativeapp.R
+import com.im.nativeapp.core.log.AppLog
 import com.im.nativeapp.core.network.ApiClient
 import com.im.nativeapp.core.network.LiveApi
 import dagger.hilt.android.AndroidEntryPoint
@@ -92,10 +93,16 @@ class RtmpStreamService : Service() {
                 delay(seconds * 1000L)
                 val alive = runCatching {
                     val envelope = api.roomHeartbeat(roomId)
-                    envelope.code == 200 &&
+                    val ok = envelope.code == 200 &&
                         (envelope.data?.let { apiClient.json.decodeFromJsonElement<Boolean>(it) } ?: true)
-                }.getOrDefault(false)
+                    AppLog.i("LIVE", "服务心跳 roomId=$roomId code=${envelope.code} alive=$ok")
+                    ok
+                }.getOrElse {
+                    AppLog.w("LIVE", "服务心跳异常 roomId=$roomId：${it.stackTraceToString()}")
+                    false
+                }
                 if (!alive) {
+                    AppLog.w("LIVE", "服务心跳判定直播已结束 roomId=$roomId")
                     onRemoteEnded("直播已被结束")
                     break
                 }
@@ -113,6 +120,7 @@ class RtmpStreamService : Service() {
     }
 
     override fun onDestroy() {
+        AppLog.i("LIVE", "推流前台服务销毁 roomId=$roomId ended=$ended streaming=${LiveStreamManager.isStreaming}")
         heartbeatJob?.cancel()
         scope.cancel()
         // 不是主动停播（页面还在推流），说明服务被系统回收：立即停推，避免黑推

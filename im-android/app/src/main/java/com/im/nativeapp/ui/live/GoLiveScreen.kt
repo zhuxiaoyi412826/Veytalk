@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -75,9 +76,12 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.im.nativeapp.core.call.WebRtcSupport
 import com.im.nativeapp.core.live.LiveStreamManager
 import com.pedro.library.view.OpenGlView
 import kotlinx.coroutines.delay
+import org.webrtc.RendererCommon
+import org.webrtc.SurfaceViewRenderer
 import java.util.Locale
 
 /**
@@ -101,6 +105,8 @@ fun GoLiveScreen(
     val needRtmpBase by vm.needRtmpBase.collectAsStateWithLifecycle()
     val rtmpBase by vm.rtmpBase.collectAsStateWithLifecycle()
     val toast by vm.toast.collectAsStateWithLifecycle()
+    val errorDetail by vm.errorDetail.collectAsStateWithLifecycle()
+    val suggestWhip by vm.suggestWhip.collectAsStateWithLifecycle()
 
     var title by rememberSaveable { mutableStateOf("") }
     var resolution by rememberSaveable { mutableStateOf("720p") }
@@ -215,31 +221,55 @@ fun GoLiveScreen(
                     .weight(1f)
                     .background(Color.Black)
             ) {
-                AndroidView(
-                    factory = {
-                        previewView.holder.addCallback(object : SurfaceHolder.Callback {
-                            override fun surfaceCreated(holder: SurfaceHolder) {
-                                surfaceReady.value = true
-                            }
+                if (vm.whipMode) {
+                    // 方案 B：WebRTC 预览用 libwebrtc 的 SurfaceViewRenderer（OpenGlView 只适用于 RTMP 采集）
+                    val whipPreview = remember {
+                        SurfaceViewRenderer(context).apply {
+                            init(WebRtcSupport.eglBaseContext, null)
+                            setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+                            setMirror(true)
+                        }
+                    }
+                    AndroidView(factory = { whipPreview }, modifier = Modifier.fillMaxSize())
+                    LaunchedEffect(hasPermission) {
+                        if (hasPermission) {
+                            vm.attachWhipPreview(whipPreview)
+                            vm.startWhipPreview()
+                        }
+                    }
+                    DisposableEffect(Unit) {
+                        onDispose {
+                            vm.detachWhipPreview()
+                            runCatching { whipPreview.release() }
+                        }
+                    }
+                } else {
+                    AndroidView(
+                        factory = {
+                            previewView.holder.addCallback(object : SurfaceHolder.Callback {
+                                override fun surfaceCreated(holder: SurfaceHolder) {
+                                    surfaceReady.value = true
+                                }
 
-                            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                            }
+                                override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                                }
 
-                            override fun surfaceDestroyed(holder: SurfaceHolder) {
-                                surfaceReady.value = false
-                                // Surface 销毁（退出/旋转）时相机已不可用；推流中交给业务层收尾
-                                if (!streamingState.value) LiveStreamManager.release()
-                            }
-                        })
-                        previewView
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
+                                override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                    surfaceReady.value = false
+                                    // Surface 销毁（退出/旋转）时相机已不可用；推流中交给业务层收尾
+                                    if (!streamingState.value) LiveStreamManager.release()
+                                }
+                            })
+                            previewView
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
 
-                // Surface 就绪且拿到权限后绑定推流器（RootEncoder 要求预览视图先可用）
-                LaunchedEffect(hasPermission, surfaceReady.value, activity) {
-                    if (hasPermission && surfaceReady.value && activity != null) {
-                        LiveStreamManager.attach(activity, previewView)
+                    // Surface 就绪且拿到权限后绑定推流器（RootEncoder 要求预览视图先可用）
+                    LaunchedEffect(hasPermission, surfaceReady.value, activity) {
+                        if (hasPermission && surfaceReady.value && activity != null) {
+                            LiveStreamManager.attach(activity, previewView)
+                        }
                     }
                 }
 
@@ -475,6 +505,42 @@ fun GoLiveScreen(
                 TextButton(onClick = { showExitDialog = false }) {
                     Text("留在本页")
                 }
+            }
+        )
+    }
+
+    // 失败详情：吐司只给一句结论，这里给完整原始错误 + 地址 + 排查步骤，可整段复制
+    errorDetail?.let { detail ->
+        AlertDialog(
+            onDismissRequest = { vm.dismissErrorDetail() },
+            title = { Text("开播失败") },
+            text = {
+                SelectionContainer {
+                    Text(
+                        detail,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier
+                            .heightIn(max = 360.dp)
+                            .verticalScroll(rememberScrollState())
+                    )
+                }
+            },
+            confirmButton = {
+                Row {
+                    if (suggestWhip) {
+                        TextButton(onClick = { vm.switchToWhipMode() }) { Text("改用 WHIP") }
+                    }
+                    TextButton(onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("live-error", detail))
+                        Toast.makeText(context, "已复制全部错误信息", Toast.LENGTH_SHORT).show()
+                    }) {
+                        Text("复制全部")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { vm.dismissErrorDetail() }) { Text("关闭") }
             }
         )
     }

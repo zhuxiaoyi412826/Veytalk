@@ -90,6 +90,9 @@ dependencies {
     // M3：图内文字 OCR（ML Kit 端侧中文识别，替代 Web 端 tesseract.js，无 wasm 依赖）
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
 
+    // 通话背景虚化：ML Kit 人像分割（端侧，无网络依赖），配合 libwebrtc 采集帧做 I420 模糊
+    implementation("com.google.mlkit:segmentation-selfie:16.0.0-beta6")
+
     // M4：扫一扫（扫码登录网页）。CameraX 负责预览/取帧，ML Kit 负责二维码解码——
     // 与 zxing 相比不用自己扛相机生命周期与旋转，端侧解码也不上传画面
     val cameraxVersion = "1.4.2"

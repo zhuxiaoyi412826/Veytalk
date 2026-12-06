@@ -282,6 +282,13 @@ interface LiveApi {
     @POST("live/{roomId}/stop")
     suspend fun stopRoom(@Path("roomId") roomId: String): ApiEnvelope
 
+    /**
+     * 撤销「建房成功但从未推流」的房间：推流地址错/相机打不开时用，
+     * 房间会被直接删除而不是留一条「已结束」记录在列表里
+     */
+    @POST("live/{roomId}/abort")
+    suspend fun abortRoom(@Path("roomId") roomId: String): ApiEnvelope
+
     /** 推流心跳续期；返回 false 表示房间已被关（超时/封禁），推流端应停止 */
     @POST("live/{roomId}/heartbeat")
     suspend fun roomHeartbeat(@Path("roomId") roomId: String): ApiEnvelope
@@ -306,6 +313,8 @@ data class LiveStartVO(
     val pushUrl: String? = null,
     /** SRS 推流地址：rtmp://host:1935/live/{roomId}?token=...；后端未上线时为空 */
     val rtmpPushUrl: String? = null,
+    /** 方案 B：WHIP 推流地址（https://host/whip/?app=live&stream=...）；未启用时为空 */
+    val whipUrl: String? = null,
     val playUrl: String? = null,
     val heartbeatSeconds: Int = 20,
     val danmakuWs: String? = null,

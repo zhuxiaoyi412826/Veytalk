@@ -3,6 +3,7 @@ package com.im.nativeapp.core.live
 import android.app.Activity
 import android.os.Handler
 import android.os.Looper
+import com.im.nativeapp.core.log.AppLog
 import com.pedro.common.ConnectChecker
 import com.pedro.encoder.input.video.CameraHelper
 import com.pedro.encoder.utils.gl.AspectRatioMode
@@ -69,23 +70,28 @@ object LiveStreamManager {
      */
     private val connectChecker = object : ConnectChecker {
         override fun onConnectionStarted(url: String) {
+            AppLog.i("LIVE", "RTMP 连接开始 url=$url")
             _state.value = State.Preparing
         }
 
         override fun onConnectionSuccess() {
+            AppLog.i("LIVE", "RTMP 推流成功")
             _state.value = State.Streaming
         }
 
         override fun onConnectionFailed(reason: String) {
+            AppLog.w("LIVE", "RTMP 连接失败：${reason.ifBlank { "（服务端未返回原因）" }}")
             _state.value = State.Error(reason.ifBlank { "RTMP 连接失败" })
         }
 
         override fun onDisconnect() {
+            AppLog.i("LIVE", "RTMP 已断开（此前状态=${_state.value::class.simpleName}）")
             // 只有「正常推流中被断开」才回 Idle；ERROR 状态要保留给 UI 提示
             if (_state.value == State.Streaming) _state.value = State.Idle
         }
 
         override fun onAuthError() {
+            AppLog.w("LIVE", "RTMP 鉴权失败（服务端拒绝推流）")
             _state.value = State.Error("RTMP 鉴权失败，请检查推流地址与密钥")
         }
 
@@ -115,7 +121,10 @@ object LiveStreamManager {
             val c = RtmpCamera2(previewView, connectChecker)
             camera = c
             runCatching { c.startPreview() }
-                .onFailure { _state.value = State.Error(it.message ?: "相机启动失败") }
+                .onFailure {
+                    AppLog.w("LIVE", "相机预览启动失败：${it.message}")
+                    _state.value = State.Error(it.message ?: "相机启动失败")
+                }
         }
     }
 
@@ -138,8 +147,14 @@ object LiveStreamManager {
         return runCatching {
             val rotation = CameraHelper.getCameraOrientation(context)
             _state.value = State.Preparing
+            AppLog.i(
+                "LIVE",
+                "准备编码：${config.width}x${config.height} ${config.fps}fps " +
+                    "视频码率=${config.bitrateBps / 1024}kbps 音频码率=${config.audioBitrateBps / 1024}kbps rotation=$rotation"
+            )
             val videoOk = c.prepareVideo(config.width, config.height, config.fps, config.bitrateBps, 2, rotation)
             val audioOk = c.prepareAudio(config.audioBitrateBps, config.audioSampleRate, true)
+            AppLog.i("LIVE", "编码器初始化：video=$videoOk audio=$audioOk")
             if (!videoOk || !audioOk) {
                 _state.value = State.Error("编码器初始化失败，请降低分辨率或码率后重试")
                 return@runCatching false
@@ -148,6 +163,7 @@ object LiveStreamManager {
             if (!c.isOnPreview) c.startPreview()
             true
         }.getOrElse {
+            AppLog.w("LIVE", "推流参数准备异常：${it.stackTraceToString()}")
             _state.value = State.Error(it.message ?: "推流参数准备失败")
             false
         }
@@ -161,14 +177,19 @@ object LiveStreamManager {
         }
         if (isStreaming) return
         _state.value = State.Preparing
+        AppLog.i("LIVE", "开始推流 url=$rtmpUrl")
         runCatching { c.startStream(rtmpUrl) }
-            .onFailure { _state.value = State.Error(it.message ?: "推流启动失败") }
+            .onFailure {
+                AppLog.w("LIVE", "startStream 抛异常：${it.stackTraceToString()}")
+                _state.value = State.Error(it.message ?: "推流启动失败")
+            }
     }
 
     /** 主动结束推流（保留预览，方便页面上再次开播） */
     fun stop() {
         onMain {
             val c = camera
+            AppLog.i("LIVE", "主动停止推流（isStreaming=${c?.isStreaming}）")
             runCatching { if (c?.isStreaming == true) c.stopStream() }
             // 主动停止立刻回 Idle（onDisconnect 异步回来时状态已不是 Streaming，不会覆盖）
             if (_state.value !is State.Error) _state.value = State.Idle
@@ -181,6 +202,7 @@ object LiveStreamManager {
      */
     fun stopWithError(message: String) {
         onMain {
+            AppLog.w("LIVE", "推流因错误停止：$message")
             // 先置 ERROR，避免 stopStream 触发的 onDisconnect 把它覆盖成 Idle
             _state.value = State.Error(message)
             val c = camera

@@ -105,6 +105,12 @@
             android:name=".core.live.RtmpStreamService"
             android:exported="false"
             android:foregroundServiceType="camera|microphone" />
+
+        <!-- 通话屏幕共享：Android 14+ 要求 MediaProjection 由前台服务持有 -->
+        <service
+            android:name=".core.call.CallScreenShareService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
     </application>
 
 </manifest>

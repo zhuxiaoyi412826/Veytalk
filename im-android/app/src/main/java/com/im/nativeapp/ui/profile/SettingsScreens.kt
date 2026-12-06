@@ -49,6 +49,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -1147,6 +1148,8 @@ private fun AdvancedPage(vm: SettingsViewModel) {
     var debug by remember { mutableStateOf(UiPrefs.debugLog) }
     var serverDialog by remember { mutableStateOf(false) }
     var rtmpDialog by remember { mutableStateOf(false) }
+    var uplinkDialog by remember { mutableStateOf(false) }
+    var whipDialog by remember { mutableStateOf(false) }
     var exportDialog by remember { mutableStateOf(false) }
     var updateDialog by remember { mutableStateOf(false) }
     val ver by vm.version.collectAsStateWithLifecycle()
@@ -1155,6 +1158,10 @@ private fun AdvancedPage(vm: SettingsViewModel) {
     // 手机开播在「后端没下发 rtmpPushUrl」时用它拼推流地址
     val livePrefs = remember { ctx.getSharedPreferences("im_live", android.content.Context.MODE_PRIVATE) }
     var rtmpBase by remember { mutableStateOf(livePrefs.getString("rtmp_base", "").orEmpty()) }
+    var uplinkMode by remember { mutableStateOf(livePrefs.getString("uplink", "whip").orEmpty()) }
+    var whipBase by remember { mutableStateOf(livePrefs.getString("whip_base", "").orEmpty()) }
+    // 地址模式：dev（开发 http+8889）/ prod（生产 https）/ custom（完整地址）
+    var whipMode by remember { mutableStateOf(livePrefs.getString("whip_mode", "").orEmpty()) }
 
     // 后端清单里的 versionCode 比本地大 → 弹一次更新说明
     LaunchedEffect(ver.message, ver.latestCode) {
@@ -1198,6 +1205,25 @@ private fun AdvancedPage(vm: SettingsViewModel) {
             rtmpBase.ifBlank { "未设置（用于手机开播推流，如 rtmp://192.168.1.10:1935）" }
         ) {
             TextButton(onClick = { rtmpDialog = true }) { Text("修改") }
+        }
+        HorizontalDivider()
+        Row2(
+            "推流方式",
+            if (uplinkMode == "whip") "WHIP（WebRTC / HTTPS，只走 443/8088）" else "RTMP（SRS 1935）"
+        ) {
+            TextButton(onClick = { uplinkDialog = true }) { Text("切换") }
+        }
+        HorizontalDivider()
+        Row2(
+            "WHIP 服务地址",
+            whipBase.ifBlank { WHIP_DEFAULT_BASE } + when (whipMode) {
+                "dev" -> "（开发）"
+                "prod" -> "（生产）"
+                "custom" -> "（自定义）"
+                else -> if (whipBase.isBlank()) "（默认）" else ""
+            }
+        ) {
+            TextButton(onClick = { whipDialog = true }) { Text("修改") }
         }
         HorizontalDivider()
         Row2(
@@ -1290,6 +1316,15 @@ private fun AdvancedPage(vm: SettingsViewModel) {
             confirmButton = {
                 TextButton(onClick = {
                     val v = raw.trim().trimEnd('/')
+                    // http(s) 是 Web/媒体端口，不是推流口；存进去只会在开播时被服务端拒绝
+                    if (v.startsWith("http://", true) || v.startsWith("https://", true)) {
+                        Toast.makeText(
+                            ctx,
+                            "RTMP 地址不能用 http(s)://，请填 rtmp://IP:1935（SRS 默认端口）",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        return@TextButton
+                    }
                     livePrefs.edit().putString("rtmp_base", v).apply()
                     rtmpBase = v
                     rtmpDialog = false
@@ -1297,6 +1332,181 @@ private fun AdvancedPage(vm: SettingsViewModel) {
                 }) { Text("保存") }
             },
             dismissButton = { TextButton(onClick = { rtmpDialog = false }) { Text("取消") } }
+        )
+    }
+
+    if (uplinkDialog) {
+        AlertDialog(
+            onDismissRequest = { uplinkDialog = false },
+            title = { Text("推流方式") },
+            text = {
+                Column {
+                    listOf(
+                        "rtmp" to "RTMP（SRS 1935）：兼容性最好，需要服务器开放 1935",
+                        "whip" to "WHIP（WebRTC/HTTPS）：只走 443/8088，延迟更低，需要 SRS 开启 RTC"
+                    ).forEach { (key, label) ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    livePrefs.edit().putString("uplink", key).apply()
+                                    uplinkMode = key
+                                    uplinkDialog = false
+                                }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(selected = uplinkMode == key, onClick = {
+                                livePrefs.edit().putString("uplink", key).apply()
+                                uplinkMode = key
+                                uplinkDialog = false
+                            })
+                            Text(
+                                label,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(start = 8.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        "切换后重新进入「手机开播」页面生效。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+            },
+            confirmButton = { TextButton(onClick = { uplinkDialog = false }) { Text("关闭") } }
+        )
+    }
+
+    if (whipDialog) {
+        // 三种模式：开发（http + 8889）/ 生产（https，Nginx 反代）/ 自定义（完整 URL）
+        val savedMode = livePrefs.getString("whip_mode", "").orEmpty()
+        val initialMode = savedMode.ifBlank {
+            when {
+                whipBase.isBlank() -> "dev"
+                whipBase.startsWith("https://", true) -> "prod"
+                whipBase.contains(":8889") -> "dev"
+                else -> "custom"
+            }
+        }
+        var mode by remember { mutableStateOf(initialMode) }
+        var host by remember {
+            mutableStateOf(
+                if (initialMode == "custom") "" else whipHostOf(whipBase.ifBlank { WHIP_DEFAULT_BASE })
+            )
+        }
+        var custom by remember { mutableStateOf(if (initialMode == "custom") whipBase else "") }
+        val hostClean = whipHostOf(host)
+        val preview = when (mode) {
+            "custom" -> custom.trim().trim('`', '"', '\'', ' ', '\n', '\r').trimEnd('/')
+            "prod" -> if (hostClean.isBlank()) "" else "https://$hostClean/live/{stream}/whip"
+            else -> if (hostClean.isBlank()) "" else "http://$hostClean:8889/live/{stream}/whip"
+        }
+        AlertDialog(
+            onDismissRequest = { whipDialog = false },
+            title = { Text("WHIP 服务地址") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "开播接口下发了 whipUrl 时以后端为准；这里仅在后端未下发时作为兜底。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                    listOf(
+                        "dev" to "开发模式：填 IP 或域名，自动拼 http://主机:8889",
+                        "prod" to "生产模式：填域名，自动拼 https://域名（由 Nginx 反代到 8889）",
+                        "custom" to "自定义：填完整地址，支持 {stream} / {token} 占位符"
+                    ).forEach { (key, label) ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { mode = key }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(selected = mode == key, onClick = { mode = key })
+                            Text(
+                                label,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(start = 8.dp)
+                            )
+                        }
+                    }
+                    if (mode == "custom") {
+                        OutlinedTextField(
+                            custom,
+                            { custom = it },
+                            label = { Text("如 http://10.84.51.197:8889/live/{stream}/whip") },
+                            singleLine = true
+                        )
+                        Text(
+                            "{stream} 会自动替换为「房间号_推流密钥」；留空则使用默认地址。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                    } else {
+                        OutlinedTextField(
+                            host,
+                            { host = it },
+                            label = {
+                                Text(
+                                    if (mode == "prod") "只填域名，如 live.example.com"
+                                    else "只填 IP 或域名，如 10.84.51.197"
+                                )
+                            },
+                            singleLine = true
+                        )
+                        Text(
+                            "不用写 http://、端口和路径，保存时会自动补齐；粘贴完整地址也可以，多余部分会被自动去掉。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                    }
+                    Text(
+                        "完整地址：${preview.ifBlank { "（请先填写 IP 或域名）" }}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val full = if (mode == "custom") {
+                        val v = custom.trim().trim('`', '"', '\'', ' ', '\n', '\r').trimEnd('/')
+                        if (v.isBlank()) {
+                            "" // 清空 = 回到默认地址
+                        } else if (!v.startsWith("http://", true) && !v.startsWith("https://", true)) {
+                            Toast.makeText(ctx, "自定义地址必须以 http:// 或 https:// 开头", Toast.LENGTH_LONG).show()
+                            return@TextButton
+                        } else {
+                            v
+                        }
+                    } else {
+                        if (hostClean.isBlank()) {
+                            Toast.makeText(ctx, "请填写 IP 或域名", Toast.LENGTH_LONG).show()
+                            return@TextButton
+                        }
+                        preview
+                    }
+                    livePrefs.edit()
+                        .putString("whip_base", full)
+                        .putString("whip_mode", if (full.isBlank()) "" else mode)
+                        .apply()
+                    whipBase = full
+                    whipMode = if (full.isBlank()) "" else mode
+                    whipDialog = false
+                    Toast.makeText(
+                        ctx,
+                        if (full.isBlank()) "已清空，使用默认：$WHIP_DEFAULT_BASE"
+                        else "已保存：$full",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { whipDialog = false }) { Text("取消") } }
         )
     }
 
@@ -1322,3 +1532,25 @@ private fun AdvancedPage(vm: SettingsViewModel) {
 }
 
 /* ============================== 小工具 ============================== */
+
+/** WHIP 默认地址（开发直连 MediaMTX 8889）：设置里未保存时使用 */
+private const val WHIP_DEFAULT_BASE = "http://10.84.51.197:8889/live/{stream}/whip"
+
+/**
+ * 从用户输入里取出纯主机名：容忍粘贴整段 URL、带端口、带路径、反引号/引号。
+ * 开发/生产模式只让用户填 IP 或域名，scheme、端口与路径由程序拼接。
+ */
+private fun whipHostOf(raw: String): String {
+    var s = raw.trim().trim('`', '"', '\'', ' ', '\n', '\r')
+    if (!s.contains("://")) return s.substringBefore('/')
+    s = s.substringAfter("://").substringBefore('/')
+    // 去掉端口；IPv6 的 [::1]:8889 形式保持原样不处理
+    if (!s.startsWith("[")) {
+        val idx = s.lastIndexOf(':')
+        if (idx > 0) {
+            val port = s.substring(idx + 1)
+            if (port.isNotEmpty() && port.all { it.isDigit() }) s = s.substring(0, idx)
+        }
+    }
+    return s
+}
