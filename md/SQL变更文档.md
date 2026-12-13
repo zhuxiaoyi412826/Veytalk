@@ -30,6 +30,7 @@
   - [1.0.12 新增 im_admin_operation_log 与权限点 135（管理员操作审计留痕，2026-11-29）](#1012-新增-im_admin_operation_log-与权限点-135管理员操作审计留痕2026-11-29)
   - [1.0.13 新增 im_system_alert（应用内系统告警引擎，日志管理企业化增强，2026-11-30）](#1013-新增-im_system_alert应用内系统告警引擎日志管理企业化增强2026-11-30)
   - [1.0.15 新增 im_text_moderation_log（文字敏感词命中流水 + 客服警告，审核记录·文字）](#1015-新增-im_text_moderation_log文字敏感词命中流水--客服警告审核记录文字)
+  - [1.0.16 im_article 新增 category 列 + 字典灌 article 段种子（文章板块二级分类，2026-12-07）](#1016-im_article-新增-category-列--字典灌-article-段种子文章板块二级分类2026-12-07)
   - [1.0.1 模板（下一条照抄这个）](#101-模板下一条照抄这个)
 - [六、两类环境的执行方式](#六两类环境的执行方式)
 - [七、改完 SQL 必须清的 Redis 缓存](#七改完-sql-必须清的-redis-缓存)
@@ -537,6 +538,22 @@ SELECT id, code, version, status FROM im_agreement WHERE id BETWEEN 1301 AND 130
 
 > **★ 上线顺序：先应用 SQL（页面跑 V1.0.15），再重启后端**。本轮改了 im-common，需 `mvn -DskipTests install` 后重启。表没建而写侧钩子先跑，命中落库会撞 Table doesn't exist（静默降级、页面永远为空）。
 > 本版无 RBAC 种子，不用清鉴权缓存。im-admin-ui 需重新 build（审核记录页加「文字」tab）；im-ui 无需改动（文字遮罩与命中捕获全在服务端发送链路）。
+
+---
+
+### 1.0.16 im_article 新增 category 列 + 字典灌 article 段种子（文章板块二级分类，2026-12-07）
+
+- **背景**：文章板块此前没有分类——广场/我的列表无分类栏、撰写表单无分类选择。本轮把图片/音乐/小说那套「字典表 `im_live_video_category` 按 `type` 分板块」的机制扩展到文章：`type='article'` 一段字典驱动用户端分类栏与撰写下拉，后台在文章管理页增删改/排序/启停（端点 `/api/admin/article/category/**`，复用既有 `system:article:manage`，零新权限种子）。
+- **脚本文件**：`sql/versions/V1.0.16__article_category.sql` + `U1.0.16__article_category.sql`（页面应用/回滚）
+- **★ 清除**：无（V 脚本不删任何数据）
+- **★ 增加**：列 `im_article.category`（`VARCHAR(32) NOT NULL DEFAULT '综合'`，`AFTER title`，与 `im_live_novel.category` 逐字同口径，存量文章自动落「综合」不需回填）；字典种子 10 行（`im_live_video_category`，`type='article'`，id **161~170**：综合/技术/生活/随笔/教程/资讯/书评/历史/心理/职场，首项固定「综合」与列缺省同口径）
+- **★ 修改**：无（不改任何既有列定义，也不动索引——分类过滤与图片/音乐/小说同口径，走既有 `idx_status_create` 圈定 status 后内存过滤，不另建 category 索引）
+- **是否并回全量脚本**：`im_schema.sql` ☑ `im_article` 建表第 **972** 行、category 列第 **977** 行 + 字典种子 article 段第 **876~879** 行（id 161~170）；`im_data.sql` ☐ 无（文章字典种子随 `im_schema.sql` 的 `im_live_video_category` 种子块，不在 im_data.sql）
+- **需清的 Redis 键**：**无**（不涉及 `im_permission` / `im_role_permission` / `im_config`，复用既有 `system:article:manage`）
+- **回滚方式**：页面点 U1.0.16（先落前像备份表 `im_article_category_bak_20261207`，再守卫式 `ALTER ... DROP COLUMN category`，再 `DELETE` 字典 161~170）。回滚后须同步退回不含 category 的后端 jar，否则文章落库/查询会撞 Unknown column
+- **验证 SQL**：`SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='im_db' AND TABLE_NAME='im_article' AND COLUMN_NAME='category';` 期望 **1**；`SELECT COUNT(*) FROM im_live_video_category WHERE type='article';` 期望 **≥10**
+
+> **★ 上线顺序：先应用 SQL（页面跑 V1.0.16），再重启后端**。本轮改了 im-common（WorkBoardType 新增 ARTICLE + 两个 Admin DTO 加 category），需 `mvn -DskipTests install` 后重启。im-ui 与 im-admin-ui 均需重新 build（文章分类栏/撰写下拉 + 后台分类列/筛选/分类管理页签）。本版无 RBAC 种子，不用清鉴权缓存。
 
 ---
 

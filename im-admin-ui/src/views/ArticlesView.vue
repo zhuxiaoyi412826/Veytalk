@@ -1,5 +1,7 @@
 <template>
   <div class="articles">
+    <el-tabs v-model="activeTab">
+      <el-tab-pane label="文章列表" name="list">
     <div class="toolbar">
       <h2 class="page-title">文章管理</h2>
       <span class="grow" />
@@ -18,6 +20,9 @@
       </el-input>
       <el-select v-model="query.status" class="status" clearable placeholder="全部状态" @change="reload">
         <el-option v-for="opt in STATUS_OPTIONS" :key="opt.value" :value="opt.value" :label="opt.label" />
+      </el-select>
+      <el-select v-model="query.category" class="category" clearable placeholder="全部分类" @change="reload">
+        <el-option v-for="c in categories" :key="c.id" :value="c.name" :label="c.name" />
       </el-select>
       <el-button :loading="loading" @click="reload">
         <el-icon><Refresh /></el-icon>
@@ -57,6 +62,12 @@
               <span class="ellipsis">{{ row.authorName || '已注销用户' }}</span>
               <span class="muted">#{{ row.authorId }}</span>
             </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="分类" width="110">
+          <template #default="{ row }">
+            <el-tag v-if="row.category" effect="plain" size="small">{{ row.category }}</el-tag>
+            <span v-else class="muted">—</span>
           </template>
         </el-table-column>
         <el-table-column label="状态" width="100">
@@ -102,6 +113,48 @@
         />
       </div>
     </el-card>
+      </el-tab-pane>
+
+      <el-tab-pane label="分类管理" name="categories">
+        <div class="toolbar">
+          <span class="muted">
+            自定义文章板块顶部分类栏：增删改、排序（改 sort）、启停。停用/删除只影响展示与新的选择，
+            不动历史文章已落库的分类文本。
+          </span>
+          <span class="grow" />
+          <el-button type="primary" @click="openCategoryCreate">
+            <el-icon><Plus /></el-icon>
+            <span>新增分类</span>
+          </el-button>
+          <el-button :loading="catLoading" @click="loadCategories">
+            <el-icon><Refresh /></el-icon>
+            <span>重新读取</span>
+          </el-button>
+        </div>
+
+        <el-card shadow="never">
+          <el-table v-loading="catLoading" :data="categories">
+            <el-table-column align="center" label="排序" prop="sort" width="90" />
+            <el-table-column label="分类名称" prop="name" min-width="160" />
+            <el-table-column label="状态" width="150">
+              <template #default="{ row }">
+                <el-switch :model-value="row.status === 1" @change="(v) => toggleCategoryStatus(row, v)" />
+                <span class="muted cat-status-text">{{ row.status === 1 ? '启用' : '停用' }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column fixed="right" label="操作" width="160">
+              <template #default="{ row }">
+                <el-button text type="primary" @click="openCategoryEdit(row)">编辑</el-button>
+                <el-button text type="danger" @click="confirmDeleteCategory(row)">删除</el-button>
+              </template>
+            </el-table-column>
+            <template #empty>
+              <el-empty description="还没有分类" :image-size="80" />
+            </template>
+          </el-table>
+        </el-card>
+      </el-tab-pane>
+    </el-tabs>
 
     <!-- 预览弹框：正文是 Markdown，渲成 HTML 后过 DOMPurify；受控图片经 fetchMedia 转 blob。
          左侧一/二级标题目录（点击滚动定位），右侧正文定高内滚；弹框加宽方便读长文 -->
@@ -141,6 +194,16 @@
     >
       <div class="editor">
         <el-input v-model="editor.title" maxlength="120" show-word-limit placeholder="标题（必填，最多 120 字）" />
+        <el-select
+          v-model="editor.category"
+          class="editor__category"
+          filterable
+          allow-create
+          default-first-option
+          placeholder="分类（留空落「综合」）"
+        >
+          <el-option v-for="c in categories" :key="c.id" :value="c.name" :label="c.name" />
+        </el-select>
         <el-input
           v-model="editor.summary"
           type="textarea"
@@ -174,6 +237,27 @@
         <el-button type="primary" :loading="editor.saving" @click="saveEditor">保存</el-button>
       </template>
     </el-dialog>
+
+    <!-- 分类新建 / 编辑弹窗 -->
+    <el-dialog
+      v-model="catDialog.visible"
+      :title="catDialog.id ? '编辑分类' : '新增分类'"
+      width="420px"
+      :close-on-click-modal="false"
+    >
+      <el-form label-width="72px">
+        <el-form-item label="名称">
+          <el-input v-model="catDialog.name" :maxlength="32" show-word-limit placeholder="分类名称（同板块内唯一）" />
+        </el-form-item>
+        <el-form-item label="排序">
+          <el-input-number v-model="catDialog.sort" :min="0" :max="9999" controls-position="right" placeholder="空则排最后" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="catDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="catSaving" @click="submitCategory">保存</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -192,7 +276,11 @@ import {
   rejectArticle,
   offlineArticle,
   onlineArticle,
-  deleteArticle
+  deleteArticle,
+  fetchArticleCategories,
+  createArticleCategory,
+  updateArticleCategory,
+  deleteArticleCategory
 } from '@/api/admin'
 import { fetchMedia } from '@/api/request'
 import { formatListTime, formatNumber } from '@/utils/format'
@@ -216,10 +304,11 @@ const STATUS_OPTIONS = [
   { value: 4, label: '已下架' }
 ]
 
+const activeTab = ref('list')
 const rows = ref([])
 const total = ref(0)
 const loading = ref(false)
-const query = reactive({ keyword: '', status: undefined, current: 1, size: 20 })
+const query = reactive({ keyword: '', status: undefined, category: undefined, current: 1, size: 20 })
 
 function rowClass({ row }) {
   return row.status === 1 ? 'row-pending' : ''
@@ -231,6 +320,7 @@ async function load() {
     const page = await fetchArticlePage({
       keyword: query.keyword || undefined,
       status: query.status,
+      category: query.category || undefined,
       current: query.current,
       size: query.size
     })
@@ -334,6 +424,7 @@ const editor = reactive({
   saving: false,
   id: null,
   title: '',
+  category: '',
   summary: '',
   content: '',
   coverUrl: '',
@@ -345,6 +436,7 @@ const editorBody = ref(null)
 function resetEditor() {
   editor.id = null
   editor.title = ''
+  editor.category = ''
   editor.summary = ''
   editor.content = ''
   editor.coverUrl = ''
@@ -363,6 +455,7 @@ async function openEdit(row) {
     const detail = await fetchArticleDetail(row.id)
     editor.id = detail.id
     editor.title = detail.title || ''
+    editor.category = detail.category || ''
     editor.summary = detail.summary || ''
     editor.content = detail.content || ''
     editor.coverUrl = detail.coverUrl || ''
@@ -394,6 +487,7 @@ async function saveEditor() {
   try {
     const dto = {
       title: editor.title.trim(),
+      category: editor.category.trim() || undefined,
       summary: editor.summary.trim(),
       content: editor.content,
       coverUrl: editor.coverUrl.trim() || undefined
@@ -534,7 +628,98 @@ async function confirmDelete(row) {
   }
 }
 
-onMounted(load)
+/* ==================== 分类字典（「分类管理」页签） ==================== */
+const categories = ref([])
+const catLoading = ref(false)
+const catSaving = ref(false)
+const catDialog = reactive({ visible: false, id: null, name: '', sort: undefined })
+
+async function loadCategories() {
+  catLoading.value = true
+  try {
+    categories.value = (await fetchArticleCategories()) || []
+  } catch {
+    // 提示已由 request.js 弹过；保留上一次结果
+  } finally {
+    catLoading.value = false
+  }
+}
+
+function openCategoryCreate() {
+  catDialog.id = null
+  catDialog.name = ''
+  catDialog.sort = undefined
+  catDialog.visible = true
+}
+
+function openCategoryEdit(row) {
+  catDialog.id = row.id
+  catDialog.name = row.name
+  catDialog.sort = row.sort
+  catDialog.visible = true
+}
+
+async function submitCategory() {
+  const name = catDialog.name.trim()
+  if (!name) {
+    ElMessage.warning('分类名称不能为空')
+    return
+  }
+  catSaving.value = true
+  try {
+    if (catDialog.id) {
+      const updated = await updateArticleCategory(catDialog.id, { name, sort: catDialog.sort })
+      ElMessage.success('分类已保存')
+      if (updated) {
+        const row = categories.value.find((x) => x.id === catDialog.id)
+        if (row) Object.assign(row, updated)
+      }
+    } else {
+      await createArticleCategory(name, catDialog.sort)
+      ElMessage.success('分类已新增')
+    }
+    catDialog.visible = false
+    loadCategories()
+  } catch {
+    // 接口层已弹提示（如同名拒绝）
+  } finally {
+    catSaving.value = false
+  }
+}
+
+async function toggleCategoryStatus(row, enabled) {
+  try {
+    const updated = await updateArticleCategory(row.id, { status: enabled ? 1 : 0 })
+    Object.assign(row, updated)
+    ElMessage.success(enabled ? '分类已启用' : '分类已停用')
+  } catch {
+    // 失败不本地改状态：:model-value 单向绑定，未更新即自动回弹
+  }
+}
+
+async function confirmDeleteCategory(row) {
+  try {
+    await ElMessageBox.confirm(
+      `删除分类「${row.name}」只让它从前端分类栏消失，已发布文章的分类文本不变。`,
+      '删除分类',
+      { confirmButtonText: '确认删除', cancelButtonText: '取消', type: 'warning' }
+    )
+  } catch {
+    return
+  }
+  try {
+    await deleteArticleCategory(row.id)
+    ElMessage.success('分类已删除')
+    loadCategories()
+  } catch {
+    // 同上
+  }
+}
+
+onMounted(() => {
+  load()
+  loadCategories()
+})
 </script>
 
 <style scoped>
@@ -549,6 +734,18 @@ onMounted(load)
 
 .status {
   width: 130px;
+}
+
+.category {
+  width: 130px;
+}
+
+.cat-status-text {
+  margin-left: 8px;
+}
+
+.editor__category {
+  width: 240px;
 }
 
 .hint {

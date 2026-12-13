@@ -13,7 +13,7 @@
  * blob」的异步模型，15 张卡片各挂一个 audio 会一次性拉 15 个音频文件；改成点卡片后在网格
  * 上方起一个播放条，同时只有一个源在取内容，行为也与视频板块一致。
  */
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Delete, Document, EditPen, Picture, Search } from '@element-plus/icons-vue'
 import {
@@ -222,6 +222,26 @@ function closePlayer() {
   playingMusic.value = null
 }
 
+/** 上一曲 / 下一曲：在当前页作品列表内循环切换（与图集翻页同一手感） */
+function musicStep(delta) {
+  if (!playingMusic.value) return
+  const total = works.value.length
+  if (!total) return
+  const idx = works.value.findIndex((w) => w.id === playingMusic.value.id)
+  const base = idx === -1 ? 0 : idx
+  openPlayer(works.value[(base + delta + total) % total])
+}
+
+/** 全屏播放层键盘：Esc 退出、←/→ 切曲 */
+function onMusicKey(e) {
+  if (!isMusic.value || !playingMusic.value) return
+  if (e.key === 'Escape') closePlayer()
+  else if (e.key === 'ArrowLeft') musicStep(-1)
+  else if (e.key === 'ArrowRight') musicStep(1)
+}
+onMounted(() => window.addEventListener('keydown', onMusicKey))
+onBeforeUnmount(() => window.removeEventListener('keydown', onMusicKey))
+
 // mediaUrl 是异步的：src 还是空串时 autoplay 不会重试，所以 blob 到位后再驱动一次
 watch(audioSrc, (src) => {
   if (src && audioEl.value) {
@@ -331,6 +351,14 @@ const bookParsing = ref(false)
 const PIECES_PREVIEW = 120
 const bookWords = computed(() => (book.value ? book.value.pieces.reduce((s, p) => s + p.words, 0) : 0))
 const visiblePieces = computed(() => (book.value ? book.value.pieces.slice(0, PIECES_PREVIEW) : []))
+/** 导入进度：逐篇发布的完成百分比（submitted/总篇数），发布中驱动进度条 */
+const bookProgress = computed(() => {
+  const b = book.value
+  if (!b || !b.pieces.length) return 0
+  return Math.min(100, Math.round(((b.submitted || 0) / b.pieces.length) * 100))
+})
+/** 文件大小上限（MB）：从 novelImport 的字节常量换算，改上限只动一处 */
+const importMaxMb = Math.round(IMPORT_MAX_BYTES / 1024 / 1024)
 /** 编辑时留下的原 size/ext/contentType：图集没有逐张字节数，未增删图片时沿用原值 */
 const originMeta = reactive({ size: null, ext: '', contentType: '' })
 const objectUrls = new Set()
@@ -793,22 +821,23 @@ onBeforeUnmount(releaseUrls)
         >{{ cat }}</span>
       </div>
 
-      <!-- 音乐播放条：与视频板块同一位置，同时只有一个音频在取内容 -->
-      <div v-if="isMusic && playingMusic" class="work-feed__player">
-        <div class="work-feed__player-bar">
-          <UserAvatar :src="playingMusic.uploaderAvatar" :name="playingMusic.uploaderName" :size="26" />
-          <div class="work-feed__player-info">
-            <div class="work-feed__player-title im-ellipsis">{{ playingMusic.title }}</div>
-            <div class="work-feed__player-meta">{{ playingMeta }}</div>
+      <!-- 音乐全屏播放层：与视频板块同一形态——模糊封面满屏背景 + 居中前景，X 退出 + 上一曲/下一曲 -->
+      <Teleport to="body">
+        <div v-if="isMusic && playingMusic" class="music-stage">
+          <img v-if="coverSrc(playingMusic)" :src="coverSrc(playingMusic)" class="music-stage__bg" alt="" />
+          <div v-else class="music-stage__bg music-stage__bg--empty"></div>
+          <span class="music-stage__close" title="退出（Esc）" @click="closePlayer">✕</span>
+          <span class="music-stage__nav music-stage__nav--prev" title="上一曲（←）" @click="musicStep(-1)">‹</span>
+          <span class="music-stage__nav music-stage__nav--next" title="下一曲（→）" @click="musicStep(1)">›</span>
+          <div class="music-stage__center">
+            <img v-if="coverSrc(playingMusic)" :src="coverSrc(playingMusic)" class="music-stage__cover" alt="" />
+            <div v-else class="music-stage__cover music-stage__cover--empty">♪</div>
+            <div class="music-stage__title im-ellipsis">{{ playingMusic.title }}</div>
+            <div class="music-stage__meta">{{ playingMeta }}</div>
+            <audio ref="audioEl" :src="audioSrc" controls autoplay class="music-stage__audio"></audio>
           </div>
-          <el-button text @click="closePlayer">关闭 ✕</el-button>
         </div>
-        <div class="work-feed__player-body">
-          <img v-if="coverSrc(playingMusic)" :src="coverSrc(playingMusic)" class="work-feed__player-cover" alt="" />
-          <div v-else class="work-feed__player-cover work-feed__player-cover--empty">♪</div>
-          <audio ref="audioEl" :src="audioSrc" controls autoplay class="work-feed__audio"></audio>
-        </div>
-      </div>
+      </Teleport>
 
       <!-- 内容网格 -->
       <div v-loading="loading" class="work-feed__grid">
@@ -996,7 +1025,7 @@ onBeforeUnmount(releaseUrls)
                   ? `${book.fileName} · ${book.pieces.length} 篇 / ${bookWords} 字`
                   : editingId
                     ? '编辑单篇不提供导入整本'
-                    : '按「第X章」自动拆成多篇逐篇发布（纯文本，≤ 8MB）'
+                    : `按「第X章」自动拆成多篇逐篇发布（纯文本，≤ ${importMaxMb}MB）`
               }}
             </span>
             <el-button v-if="book" text type="danger" :disabled="saving" @click="clearBook">清除导入</el-button>
@@ -1022,6 +1051,15 @@ onBeforeUnmount(releaseUrls)
                 已发布 {{ book.submitted }} 篇，再点发布从第 {{ book.submitted + 1 }} 篇继续
               </span>
             </div>
+            <!-- 导入进度条：逐篇发布是串行长过程，光看文字提示不知道走到哪，这里给个百分比 -->
+            <el-progress
+              v-if="saving"
+              class="work-edit__pieces-progress"
+              :percentage="bookProgress"
+              :stroke-width="10"
+              striped
+              striped-flow
+            />
             <div class="work-edit__pieces-list">
               <div v-for="(piece, i) in visiblePieces" :key="i" class="work-edit__piece">
                 <span class="work-edit__piece-no">{{ i + 1 }}</span>
@@ -1143,64 +1181,116 @@ onBeforeUnmount(releaseUrls)
   margin-top: 20px;
 }
 
-/* 音乐播放条 */
-.work-feed__player {
-  margin-bottom: 16px;
-  border: 1px solid var(--im-border, #e4e7ed);
-  border-radius: 8px;
-  overflow: hidden;
-  background: #fff;
-}
-
-.work-feed__player-bar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--im-border, #e4e7ed);
-}
-
-.work-feed__player-info {
-  flex: 1;
-  min-width: 0;
-}
-
-.work-feed__player-title {
-  font-size: 14px;
-  font-weight: 600;
-  color: #303133;
-}
-
-.work-feed__player-meta {
-  font-size: 12px;
-  color: #909399;
-  margin-top: 2px;
-}
-
-.work-feed__player-body {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  padding: 12px;
-}
-
-.work-feed__player-cover {
-  width: 84px;
-  height: 84px;
-  border-radius: 6px;
-  object-fit: cover;
-  background: #1f2329;
-  color: #c9cdd1;
+/* 音乐全屏播放层（Teleport 到 body，模糊封面满屏背景 + 居中前景） */
+.music-stage {
+  position: fixed;
+  inset: 0;
+  z-index: 3000;
+  background: #000;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 28px;
+  overflow: hidden;
 }
 
-.work-feed__audio {
-  flex: 1;
-  min-width: 0;
-  height: 40px;
+.music-stage__bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  filter: blur(26px) brightness(0.5);
+  transform: scale(1.1);
+}
+
+.music-stage__bg--empty {
+  background: radial-gradient(circle at 50% 40%, #2b3242, #0b0d12);
+}
+
+.music-stage__close {
+  position: absolute;
+  top: 18px;
+  right: 22px;
+  z-index: 2;
+  color: #fff;
+  font-size: 26px;
+  line-height: 1;
+  padding: 6px;
+  cursor: pointer;
+  opacity: 0.85;
+}
+
+.music-stage__close:hover {
+  opacity: 1;
+}
+
+.music-stage__nav {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 2;
+  color: #fff;
+  font-size: 44px;
+  line-height: 1;
+  padding: 10px 16px;
+  cursor: pointer;
+  user-select: none;
+  opacity: 0.7;
+}
+
+.music-stage__nav:hover {
+  opacity: 1;
+}
+
+.music-stage__nav--prev {
+  left: 12px;
+}
+
+.music-stage__nav--next {
+  right: 12px;
+}
+
+.music-stage__center {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  width: min(420px, 86vw);
+}
+
+.music-stage__cover {
+  width: min(300px, 60vw);
+  aspect-ratio: 1 / 1;
+  object-fit: cover;
+  border-radius: 14px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+}
+
+.music-stage__cover--empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #8b93a7;
+  font-size: 64px;
+  background: #171a21;
+}
+
+.music-stage__title {
+  color: #fff;
+  font-size: 20px;
+  font-weight: 600;
+  max-width: 100%;
+}
+
+.music-stage__meta {
+  color: rgba(255, 255, 255, 0.7);
+  font-size: 13px;
+}
+
+.music-stage__audio {
+  width: 100%;
 }
 
 /* 卡片 */
@@ -1674,6 +1764,11 @@ onBeforeUnmount(releaseUrls)
 /* 断点提示用告警色：它意味着上一轮没跑完，库里已经有前半本了 */
 .work-edit__pieces-done {
   color: var(--el-color-warning, #e6a23c);
+}
+
+/* 导入进度条：贴在篇章清单上方，发布中才出现 */
+.work-edit__pieces-progress {
+  padding: 8px 12px;
 }
 
 .work-edit__pieces-list {

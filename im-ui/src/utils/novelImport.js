@@ -18,10 +18,10 @@
 export const CHAPTER_MAX_CHARS = 195000
 
 /**
- * 导入文件字节上限（8MB）。中文按 UTF-8 3 字节/字算是两百多万字，够一整本长篇；
+ * 导入文件字节上限（25MB）。中文按 UTF-8 3 字节/字算是八百多万字，够一整本长篇；
  * 超过这个量的文件多半是选错了（或者是带图分的 epub 转出来的怪东西），拦下来比慢慢解析好。
  */
-export const IMPORT_MAX_BYTES = 8 * 1024 * 1024
+export const IMPORT_MAX_BYTES = 25 * 1024 * 1024
 
 /** 识别到的章节数超过这个值，提交前要求用户再确认一次（几百次串行请求不是一瞬间的事） */
 export const IMPORT_CONFIRM_COUNT = 100

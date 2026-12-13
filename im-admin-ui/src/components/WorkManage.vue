@@ -236,7 +236,7 @@
                 {{
                   book
                     ? `${book.fileName} · ${book.pieces.length} 篇 / ${bookWords} 字`
-                    : '按「第X章」自动拆成多篇逐篇发布（纯文本，≤ 8MB）'
+                    : '按「第X章」自动拆成多篇逐篇发布（纯文本，≤ 25MB）'
                 }}
               </span>
               <el-button v-if="book" text type="danger" :disabled="editor.saving" @click="book = null">清除导入</el-button>
@@ -249,6 +249,15 @@
                   已发布 {{ book.submitted }} 篇，再点保存从第 {{ book.submitted + 1 }} 篇继续
                 </span>
               </div>
+              <!-- 导入进度条：逐篇发布是串行长过程，光看文字提示不知道走到哪，这里给个百分比 -->
+              <el-progress
+                v-if="editor.saving"
+                class="pieces__progress"
+                :percentage="bookProgress"
+                :stroke-width="10"
+                striped
+                striped-flow
+              />
               <div class="pieces__list">
                 <div v-for="(piece, i) in visiblePieces" :key="i" class="pieces__item">
                   <span class="pieces__no">{{ i + 1 }}</span>
@@ -595,6 +604,52 @@ const bookInput = ref(null)
 const PIECES_PREVIEW = 120
 const bookWords = computed(() => (book.value ? book.value.pieces.reduce((s, p) => s + p.words, 0) : 0))
 const visiblePieces = computed(() => (book.value ? book.value.pieces.slice(0, PIECES_PREVIEW) : []))
+/** 导入进度：逐篇发布的完成百分比（submitted/总篇数），发布中驱动进度条 */
+const bookProgress = computed(() => {
+  const b = book.value
+  if (!b || !b.pieces.length) return 0
+  return Math.min(100, Math.round(((b.submitted || 0) / b.pieces.length) * 100))
+})
+/** 文件大小上限（MB）：从 novelImport 的字节常量换算，改上限只动一处 */
+const importMaxMb = Math.round(IMPORT_MAX_BYTES / 1024 / 1024)
+
+/**
+ * 选 TXT 并解析成待发布篇章。解码 + 逐行判章节是同步的大头，几十 MB 文本要占住主线程
+ * 上百毫秒，所以先让出一帧把「解析中」画出来，否则按钮看着像没反应。
+ */
+async function onBookChange(e) {
+  const file = e.target.files && e.target.files[0]
+  e.target.value = ''
+  if (!file) {
+    return
+  }
+  if (file.size > IMPORT_MAX_BYTES) {
+    ElMessage.warning(`文件超过 ${importMaxMb}MB，请确认选的是纯文本`)
+    return
+  }
+  bookParsing.value = true
+  editor.hint = '解析中…'
+  try {
+    const text = decodeText(await file.arrayBuffer())
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const pieces = splitIntoPieces(text)
+    if (!pieces.length) {
+      ElMessage.warning('没解析出可发布的正文（文件可能是空的）')
+      return
+    }
+    book.value = { fileName: file.name, pieces, submitted: 0 }
+    if (!editor.title.trim()) {
+      // 书名退而求其次用文件名：标题列宽 60，超长的文件名在这里就剪好，不留给后端去截
+      editor.title = file.name.replace(/\.[^.]+$/, '').slice(0, 60)
+    }
+    ElMessage.success(`识别出 ${pieces.length} 篇 / ${bookWords.value} 字，点「保存」逐篇提交`)
+  } catch {
+    ElMessage.error('解析失败，请确认文件是 TXT 纯文本')
+  } finally {
+    bookParsing.value = false
+    editor.hint = ''
+  }
+}
 
 function resetEditor() {
   editor.id = null
@@ -1220,6 +1275,11 @@ onMounted(() => {
   font-size: 12px;
   background: var(--el-fill-color-light);
   color: #606266;
+}
+
+/* 导入进度条：贴在篇章清单上方，发布中才出现 */
+.pieces__progress {
+  padding: 6px 10px;
 }
 
 .pieces__list {
