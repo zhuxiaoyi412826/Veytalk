@@ -329,6 +329,7 @@ public class RuntimeConfigService {
             case WALLET_TRANSFER_MAX -> () -> imProperties.getWallet().getTransferMax();
             case WALLET_PACKET_MAX -> () -> imProperties.getWallet().getPacketMax();
             case WALLET_PACKET_EXPIRE_HOURS -> () -> imProperties.getWallet().getPacketExpireHours();
+            case WALLET_RECONCILE_ENABLED -> () -> imProperties.getWallet().isReconcileEnabled();
             case LINKMIC_ENABLED -> () -> imProperties.getLinkmic().isEnabled();
             case LINKMIC_MAX_SLOTS -> () -> imProperties.getLinkmic().getMaxSlots();
             case AI_GUARD_ENABLED -> () -> imProperties.getAiGuard().isEnabled();
@@ -405,6 +406,7 @@ public class RuntimeConfigService {
                     value -> imProperties.getWallet().setPacketMax(number(key, value).longValue());
             case WALLET_PACKET_EXPIRE_HOURS ->
                     value -> imProperties.getWallet().setPacketExpireHours(number(key, value).intValue());
+            case WALLET_RECONCILE_ENABLED -> value -> imProperties.getWallet().setReconcileEnabled((Boolean) value);
             case LINKMIC_ENABLED -> value -> imProperties.getLinkmic().setEnabled((Boolean) value);
             case LINKMIC_MAX_SLOTS ->
                     value -> imProperties.getLinkmic().setMaxSlots(number(key, value).intValue());

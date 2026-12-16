@@ -103,6 +103,14 @@ const routes = [
         meta: { title: '动态管理', perm: 'system:moment:manage' }
       },
       {
+        // 全板块作品评论治理（V1.0.22）：权限点 136。与动态评论分屏——那是 im_moment_comment、
+        // 这是 im_work_comment（挂在六板块作品上），两张表两套处置逻辑，并一屏会让值班人看不清在处理哪一份
+        path: 'work-comments',
+        name: 'work-comments',
+        component: () => import('@/views/WorkCommentsView.vue'),
+        meta: { title: '评论管理', perm: 'system:comment:manage' }
+      },
+      {
         path: 'dating-dict',
         name: 'dating-dict',
         component: () => import('@/views/DatingDictView.vue'),
@@ -287,6 +295,7 @@ router.beforeEach(async (to) => {
       'lives',
       'dating',
       'moments',
+      'work-comments',
       'dating-dict',
       'groups',
       'messages',

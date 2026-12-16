@@ -43,6 +43,11 @@ public class Article extends BaseEntity {
     /** 状态：已下架，管理员从已发布下架，记录保留可恢复 */
     public static final int STATUS_OFFLINE = 4;
 
+    /** 隐藏：公开（缺省，广场正常展示） */
+    public static final int HIDDEN_NO = 0;
+    /** 隐藏：仅本人可见（作者自助开关，广场分页/详情对非作者不可见） */
+    public static final int HIDDEN_YES = 1;
+
     @TableId(type = IdType.ASSIGN_ID)
     private Long id;
 
@@ -69,11 +74,17 @@ public class Article extends BaseEntity {
     /** 审核状态，见上方常量 */
     private Integer status;
 
+    /** 隐藏：0 公开 1 仅本人可见（作者自助开关；广场分页过滤，「我的」不过滤） */
+    private Integer hidden;
+
     /** 驳回事由，仅 status=3 有意义 */
     private String rejectReason;
 
     /** 浏览量（详情页每次打开 +1，非去重） */
     private Integer viewCount;
+
+    /** 点赞数（V1.0.21，im_work_like 同事务原子 ±1 反范式计数） */
+    private Integer likeCount;
 
     /** 审核通过/发布时间，未发布为 null */
     private LocalDateTime publishTime;

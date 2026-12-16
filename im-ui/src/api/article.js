@@ -71,3 +71,24 @@ export function submitArticle(id) {
 export function deleteArticle(id) {
   return http.delete(`/article/${id}`)
 }
+
+/**
+ * 隐藏/取消隐藏文章：仅作者本人；隐藏后广场与详情对非作者/非管理员不可见，本人「我的」仍可见
+ *（只对已发布文章有实际可见性意义）。
+ * @param {string|number} id
+ * @param {boolean} hidden true 隐藏 / false 取消隐藏
+ */
+export function updateArticleHidden(id, hidden) {
+  return http.put(`/article/${id}/hidden`, null, { params: { hidden } })
+}
+
+/**
+ * 修改文章所属分类：仅作者本人；把文章改挂到另一个启用分类下。
+ * category 须是 fetchArticleCategories() 里的启用项，停用/孤儿分类后端拒；
+ * 与编辑不同，改分类不触发重新送审（草稿/待审/已发布均可改），分类未变幂等。
+ * @param {string|number} id
+ * @param {string} category
+ */
+export function updateArticleCategory(id, category) {
+  return http.put(`/article/${id}/category`, null, { params: { category } })
+}

@@ -14,7 +14,7 @@
  */
 import { reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { EditPen, Picture, Document, Delete, Upload } from '@element-plus/icons-vue'
+import { EditPen, Picture, Document, Upload } from '@element-plus/icons-vue'
 import {
   fetchArticlePage,
   fetchMyArticles,
@@ -23,12 +23,18 @@ import {
   createArticle,
   updateArticle,
   submitArticle,
+  updateArticleHidden,
+  updateArticleCategory,
   deleteArticle
 } from '@/api/article'
 import { uploadFileSmart } from '@/api/file'
+import { fetchTarget, recordHistory, toggleFavorite } from '@/api/interaction'
 import { mediaUrl } from '@/utils/media'
 import UserAvatar from '@/components/UserAvatar.vue'
 import MarkdownView from '@/components/MarkdownView.vue'
+import WorkCollectList from '@/components/WorkCollectList.vue'
+import WorkCommentDialog from '@/components/WorkCommentDialog.vue'
+import WorkInteractBar from '@/components/WorkInteractBar.vue'
 
 /* ---------- 状态字典 ---------- */
 const STATUS_TEXT = { 0: '草稿', 1: '待审核', 2: '已发布', 3: '已驳回', 4: '已下架' }
@@ -39,6 +45,52 @@ const subTab = ref('square')
 const list = ref([])
 const loading = ref(false)
 const query = reactive({ current: 1, size: 12, total: 0 })
+
+/* 「我的」子页签（V1.0.21）：我的作品 / 收藏 / 历史记录，与其余板块同一形态 */
+const MINE_TABS = [
+  { key: 'works', label: '我的作品' },
+  { key: 'favorites', label: '收藏' },
+  { key: 'history', label: '历史记录' }
+]
+const mineTab = ref('works')
+const collectRef = ref(null)
+
+function switchMineTab(key) {
+  if (mineTab.value === key) return
+  mineTab.value = key
+}
+
+/* 评论弹层：board 固定 article，一层挂在全局 */
+const cmtVisible = ref(false)
+const cmtId = ref(null)
+const cmtTitle = ref('')
+
+function openComments(item) {
+  cmtId.value = item.id
+  cmtTitle.value = item.title
+  cmtVisible.value = true
+}
+
+/** 收藏/历史行点击：board 恒为 article，拉最新详情后进阅读层 */
+async function onCollectOpen(item) {
+  try {
+    await fetchTarget(item.board, item.targetId)
+    openRead({ id: item.targetId, title: item.title })
+  } catch {
+    ElMessage.info('该文章已删除或不可见')
+    collectRef.value?.reload()
+  }
+}
+
+async function onCollectRemove(item) {
+  try {
+    await toggleFavorite('article', item.targetId)
+    ElMessage.success('已取消收藏')
+    collectRef.value?.reload()
+  } catch {
+    // request.js 已弹过提示
+  }
+}
 
 /* ---------- 分类栏（与图片/音乐/小说同一形态） ----------
  * 分类名由后台字典（type=article）驱动，不硬编码；FALLBACK_CATS 仅作为接口未回前的兑底，
@@ -95,6 +147,7 @@ function switchSubTab(tab) {
     return
   }
   subTab.value = tab
+  mineTab.value = 'works'
   query.current = 1
   loadList()
 }
@@ -117,6 +170,7 @@ async function openRead(item) {
   readVisible.value = true
   readLoading.value = true
   reading.value = null
+  recordHistory({ board: 'article', targetId: item.id })
   try {
     reading.value = await fetchArticleDetail(item.id)
   } catch {
@@ -369,6 +423,76 @@ async function onRemove(item) {
   }
 }
 
+/* ---------- 隐藏/取消隐藏（仅已发布文章，「我的」列表） ---------- */
+async function onToggleHidden(item) {
+  const hide = item.hidden !== 1
+  const tip = hide
+    ? '隐藏后广场与详情对其他人不可见，你自己仍能在「我的」里看到并随时取消隐藏。'
+    : '取消隐藏后这篇文章重新在广场对所有人可见。'
+  try {
+    await ElMessageBox.confirm(tip, hide ? '隐藏文章' : '取消隐藏文章', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await updateArticleHidden(item.id, hide)
+    item.hidden = hide ? 1 : 0
+    ElMessage.success(hide ? '已隐藏' : '已取消隐藏')
+  } catch {
+    // 错误提示已由拦截器弹出
+  }
+}
+
+/* ---------- 改分类（作者自助，不重走编辑表单） ----------
+ * 与编辑不同：只改 category 一列，不拉正文回来、不触发重新送审（草稿/待审/已发布均可改）。
+ * 分类选项复用已加载的 categories（去掉「全部」这个非真分类），后端 requireEnabledName 会再校验一次。 */
+const catVisible = ref(false)
+const catSaving = ref(false)
+const catItem = ref(null)
+const catValue = ref('')
+
+function openCategory(item) {
+  catItem.value = item
+  catValue.value = item.category || '综合'
+  catVisible.value = true
+}
+
+async function submitCategory() {
+  const item = catItem.value
+  if (!item || catSaving.value) return
+  if (!catValue.value) {
+    ElMessage.warning('请选择分类')
+    return
+  }
+  // 幂等：没改就不发请求，直接关层
+  if (catValue.value === item.category) {
+    catVisible.value = false
+    return
+  }
+  catSaving.value = true
+  try {
+    await updateArticleCategory(item.id, catValue.value)
+    item.category = catValue.value
+    ElMessage.success('已修改分类')
+    catVisible.value = false
+  } catch {
+    // 错误提示已由拦截器弹出
+  } finally {
+    catSaving.value = false
+  }
+}
+
+/* ---------- 「我的」卡片设置菜单 ---------- */
+/** 命令分发：编辑/提交审核/改分类/隐藏/删除收进右上角一个下拉；
+ *  广场（公开流）不渲染该下拉，别人与自己的已发布文章都只展示内容本身。 */
+function onSettingCommand(cmd, item) {
+  if (cmd === 'edit') openEdit(item)
+  else if (cmd === 'submit') onSubmitDraft(item)
+  else if (cmd === 'category') openCategory(item)
+  else if (cmd === 'hidden') onToggleHidden(item)
+  else if (cmd === 'delete') onRemove(item)
+}
+
 /* ---------- 首次挂载 ---------- */
 loadCategories()
 loadList()
@@ -390,6 +514,17 @@ loadList()
       </div>
     </div>
 
+    <!-- 「我的」子页签：我的作品 / 收藏 / 历史记录（V1.0.21） -->
+    <div v-if="subTab === 'mine'" class="article-panel__subtabs">
+      <span
+        v-for="t in MINE_TABS"
+        :key="t.key"
+        class="article-panel__subtab"
+        :class="{ 'is-active': mineTab === t.key }"
+        @click="switchMineTab(t.key)"
+      >{{ t.label }}</span>
+    </div>
+
     <!-- 分类栏（仅广场）：与图片/音乐/小说同形态的胶囊按钮组 -->
     <div v-if="subTab === 'square'" class="article-panel__cats">
       <button
@@ -402,8 +537,8 @@ loadList()
       >{{ cat }}</button>
     </div>
 
-    <!-- 列表卡片 -->
-    <div v-loading="loading" class="article-grid">
+    <!-- 列表卡片：「我的」切到收藏/历史子页签时换成通用列表 -->
+    <div v-if="subTab !== 'mine' || mineTab === 'works'" v-loading="loading" class="article-grid">
       <div v-for="item in list" :key="item.id" class="article-card" @click="openRead(item)">
         <div class="article-card__cover">
           <img v-if="coverSrc(item)" :src="coverSrc(item)" alt="" />
@@ -419,6 +554,35 @@ loadList()
           >
             {{ STATUS_TEXT[item.status] }}
           </el-tag>
+          <el-tag
+            v-if="subTab === 'mine' && item.hidden === 1"
+            class="article-card__hidden"
+            type="warning"
+            size="small"
+            effect="dark"
+          >
+            已隐藏
+          </el-tag>
+          <!-- 设置入口只在「我的」：广场（公开流）不露任何管理操作，只展示文章本身 -->
+          <el-dropdown
+            v-if="subTab === 'mine'"
+            trigger="click"
+            class="article-card__set"
+            @command="(cmd) => onSettingCommand(cmd, item)"
+          >
+            <span class="article-card__set-btn" title="设置" @click.stop>
+              <el-icon><Setting /></el-icon>
+            </span>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item v-if="item.status === 0 || item.status === 3" command="edit">编辑</el-dropdown-item>
+                <el-dropdown-item v-if="item.status === 0 || item.status === 3" command="submit">提交审核</el-dropdown-item>
+                <el-dropdown-item command="category">改分类</el-dropdown-item>
+                <el-dropdown-item v-if="item.status === 2" command="hidden">{{ item.hidden === 1 ? '取消隐藏' : '隐藏' }}</el-dropdown-item>
+                <el-dropdown-item command="delete" divided>删除</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
         </div>
         <div class="article-card__body">
           <div class="article-card__title im-two-line">{{ item.title }}</div>
@@ -432,24 +596,9 @@ loadList()
           <div v-if="item.status === 3 && item.rejectReason" class="article-card__reject">
             驳回：{{ item.rejectReason }}
           </div>
-          <!-- 我的：可操作区 -->
-          <div v-if="subTab === 'mine'" class="article-card__ops" @click.stop>
-            <el-button
-              v-if="item.status === 0 || item.status === 3"
-              text
-              size="small"
-              type="primary"
-              :icon="EditPen"
-              @click="openEdit(item)"
-            >编辑</el-button>
-            <el-button
-              v-if="item.mine && (item.status === 0 || item.status === 3)"
-              text
-              size="small"
-              type="warning"
-              @click="onSubmitDraft(item)"
-            >提交审核</el-button>
-            <el-button text size="small" type="danger" :icon="Delete" @click="onRemove(item)">删除</el-button>
+          <!-- 互动只对已发布文章开放：草稿/待审/驳回/下架不露收藏入口 -->
+          <div v-if="item.status === 2" class="article-card__interact" @click.stop>
+            <WorkInteractBar board="article" :id="item.id" @comment="openComments(item)" />
           </div>
         </div>
       </div>
@@ -459,8 +608,16 @@ loadList()
         class="article-grid__empty"
       />
     </div>
+    <WorkCollectList
+      v-else
+      ref="collectRef"
+      :mode="mineTab"
+      board="article"
+      @open="onCollectOpen"
+      @remove="onCollectRemove"
+    />
 
-    <div v-if="query.total > query.size" class="article-panel__pager">
+    <div v-if="(subTab !== 'mine' || mineTab === 'works') && query.total > query.size" class="article-panel__pager">
       <el-pagination
         layout="prev, pager, next"
         :total="query.total"
@@ -481,11 +638,36 @@ loadList()
             <el-tag v-if="reading.category" size="small" effect="plain">{{ reading.category }}</el-tag>
             <span class="article-read__views">👁 {{ reading.viewCount || 0 }}</span>
             <el-tag :type="STATUS_TAG[reading.status]" size="small">{{ STATUS_TEXT[reading.status] }}</el-tag>
+            <WorkInteractBar
+              v-if="reading.status === 2"
+              board="article"
+              :id="reading.id"
+              class="article-read__interact"
+              @comment="openComments(reading)"
+            />
           </div>
           <img v-if="coverSrc(reading)" :src="coverSrc(reading)" class="article-read__cover" alt="" />
           <MarkdownView :content="reading.content" class="article-read__content" />
         </template>
       </div>
+    </el-dialog>
+
+    <!-- 文章评论弹层：全板块通用组件，board=article -->
+    <WorkCommentDialog v-model="cmtVisible" board="article" :target-id="cmtId" :title="cmtTitle" />
+
+    <!-- 改分类弹层：仅作者本人，把文章改挂到另一个启用分类下（不重新送审） -->
+    <el-dialog v-model="catVisible" title="修改所属分类" width="400px" :close-on-click-modal="false">
+      <div class="article-cat-dialog">
+        <div class="article-cat-dialog__title im-ellipsis">{{ catItem?.title }}</div>
+        <el-select v-model="catValue" placeholder="选择分类" class="article-cat-dialog__select">
+          <el-option v-for="cat in categories.filter((c) => c !== '全部')" :key="cat" :label="cat" :value="cat" />
+        </el-select>
+        <div class="article-cat-dialog__hint">当前：{{ catItem?.category || '综合' }}；改分类不会重新触发审核</div>
+      </div>
+      <template #footer>
+        <el-button :disabled="catSaving" @click="catVisible = false">取消</el-button>
+        <el-button type="primary" :loading="catSaving" @click="submitCategory">保存</el-button>
+      </template>
     </el-dialog>
 
     <!-- 撰写 / 编辑弹窗 -->
@@ -601,6 +783,47 @@ loadList()
   margin-bottom: 14px;
 }
 
+/* 「我的」子页签：下划线式，与其余板块同形态（颜色走 Element 变量以适配深色） */
+.article-panel__subtabs {
+  display: flex;
+  gap: 18px;
+  margin: -4px 0 12px;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+  padding-left: 2px;
+}
+
+.article-panel__subtab {
+  position: relative;
+  padding: 6px 2px 8px;
+  font-size: 13px;
+  color: var(--el-text-color-regular);
+  cursor: pointer;
+}
+
+.article-panel__subtab.is-active {
+  color: var(--el-color-primary);
+  font-weight: 600;
+}
+
+.article-panel__subtab.is-active::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--el-color-primary);
+}
+
+.article-card__interact {
+  margin-top: 8px;
+}
+
+.article-read__interact {
+  margin-left: auto;
+}
+
 .article-cat {
   border: 1px solid var(--el-border-color-lighter);
   background: var(--el-bg-color-overlay);
@@ -633,6 +856,27 @@ loadList()
 
 .article-edit__category {
   width: 240px;
+}
+
+/* 改分类弹层 */
+.article-cat-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.article-cat-dialog__title {
+  font-size: 14px;
+  color: var(--el-text-color-primary);
+}
+
+.article-cat-dialog__select {
+  width: 100%;
+}
+
+.article-cat-dialog__hint {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
 }
 
 .article-grid {
@@ -690,6 +934,37 @@ loadList()
   left: 8px;
 }
 
+/* 隐藏 tag 放右下角：右上角让位给设置按钮 */
+.article-card__hidden {
+  position: absolute;
+  bottom: 8px;
+  right: 8px;
+}
+
+/* 「我的」卡片右上角的设置按钮：广场不渲染，常显更直观 */
+.article-card__set {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+}
+
+.article-card__set-btn {
+  align-items: center;
+  background: rgba(0, 0, 0, 0.55);
+  border-radius: 50%;
+  color: #fff;
+  cursor: pointer;
+  display: flex;
+  height: 26px;
+  justify-content: center;
+  width: 26px;
+}
+
+.article-card__set-btn:hover {
+  background: rgba(0, 0, 0, 0.75);
+}
+
 .article-card__body {
   padding: 10px 12px 12px;
   display: flex;
@@ -733,14 +1008,6 @@ loadList()
   background: var(--el-color-danger-light-9);
   padding: 4px 8px;
   border-radius: 6px;
-}
-
-.article-card__ops {
-  display: flex;
-  gap: 4px;
-  flex-wrap: wrap;
-  border-top: 1px solid var(--el-border-color-lighter);
-  padding-top: 6px;
 }
 
 .article-panel__pager {

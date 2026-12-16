@@ -1,134 +1,175 @@
 <template>
   <el-container class="admin-layout">
-    <el-aside width="200px" class="side">
+    <el-aside width="160px" class="side">
       <div class="brand">
         <el-icon><Platform /></el-icon>
         <span>管理后台</span>
       </div>
-      <el-menu :default-active="activeName" router class="menu">
+      <el-menu :default-active="activeName" router class="menu" :default-openeds="defaultOpeneds">
         <el-menu-item v-if="auth.can('system:dashboard')" index="dashboard" :route="{ name: 'dashboard' }">
           <el-icon><DataLine /></el-icon>
           <span>数据看板</span>
         </el-menu-item>
-        <el-menu-item v-if="auth.can('system:user:manage')" index="users" :route="{ name: 'users' }">
-          <el-icon><User /></el-icon>
-          <span>用户管理</span>
-        </el-menu-item>
-        <el-menu-item v-if="auth.can('system:report:handle')" index="reports" :route="{ name: 'reports' }">
-          <el-icon><Warning /></el-icon>
-          <span>举报工单</span>
-        </el-menu-item>
-        <el-menu-item v-if="auth.can('system:role:manage')" index="roles" :route="{ name: 'roles' }">
-          <el-icon><Lock /></el-icon>
-          <span>角色管理</span>
-        </el-menu-item>
-        <!-- 六个内容板块在侧栏只占一条「直播」，具体切哪个板块走顶栏那一排分类入口。
-             这里只是导航容器：路由、meta.perm、守卫、后端鉴权全没动，所以旧地址仍然能收藏，
-             「只给了图片权限的人进不去小说」也照旧成立。目标路取第一个有权限的板块，
-             于是只持单一板块权限的人点这条菜单也能直接落到他能看的那一屏。 -->
-        <el-menu-item v-if="visibleBoards.length" :index="boardTarget" :route="{ name: boardTarget }">
-          <el-icon><VideoPlay /></el-icon>
-          <span>直播</span>
-        </el-menu-item>
-        <!-- 交友三屏（V1.0.7，权限点 132~134）：三条而不是合在一条「交友」菜单里——
-             照片驳回、删动态、改字典是三个风险量级不同的动作，种子按三个点分别授，
-             菜单得能把「谁能看到哪一屏」一眼读出来 -->
-        <el-menu-item v-if="auth.can('system:dating:manage')" index="dating" :route="{ name: 'dating' }">
-          <el-icon><Postcard /></el-icon>
-          <span>交友管理</span>
-        </el-menu-item>
-        <el-menu-item v-if="auth.can('system:moment:manage')" index="moments" :route="{ name: 'moments' }">
-          <el-icon><ChatLineSquare /></el-icon>
-          <span>动态管理</span>
-        </el-menu-item>
-        <el-menu-item v-if="auth.can('system:tag:manage')" index="dating-dict" :route="{ name: 'dating-dict' }">
-          <el-icon><PriceTag /></el-icon>
-          <span>交友字典</span>
-        </el-menu-item>
-        <el-menu-item v-if="auth.can('system:group:manage')" index="groups" :route="{ name: 'groups' }">
-          <el-icon><UserFilled /></el-icon>
-          <span>群组管理</span>
-        </el-menu-item>
-        <el-menu-item v-if="auth.can('system:message:manage')" index="messages" :route="{ name: 'messages' }">
-          <el-icon><ChatDotSquare /></el-icon>
-          <span>消息管理</span>
-        </el-menu-item>
-        <el-menu-item v-if="auth.can('system:wallet')" index="wallet" :route="{ name: 'wallet' }">
-          <el-icon><Wallet /></el-icon>
-          <span>资金管理</span>
-        </el-menu-item>
-        <el-menu-item v-if="auth.can('system:interview')" index="interviews" :route="{ name: 'interviews' }">
-          <el-icon><Reading /></el-icon>
-          <span>AI 面试记录</span>
-        </el-menu-item>
-        <el-menu-item v-if="auth.can('system:ai:guard')" index="ai-guard" :route="{ name: 'ai-guard' }">
-          <el-icon><Coin /></el-icon>
-          <span>AI 用量管控</span>
-        </el-menu-item>
-        <el-menu-item v-if="auth.can('system:monitor')" index="monitor" :route="{ name: 'monitor' }">
-          <el-icon><Odometer /></el-icon>
-          <span>监控告警</span>
-        </el-menu-item>
-        <el-menu-item v-if="auth.can('system:log')" index="logs" :route="{ name: 'logs' }">
-          <el-icon><Document /></el-icon>
-          <span>日志管理</span>
-        </el-menu-item>
-        <el-menu-item v-if="auth.can('system:log')" index="moderation-logs" :route="{ name: 'moderation-logs' }">
-          <el-icon><PictureFilled /></el-icon>
-          <span>审核记录</span>
-        </el-menu-item>
-        <el-menu-item v-if="auth.can('system:config')" index="config" :route="{ name: 'config' }">
-          <el-icon><Setting /></el-icon>
-          <span>系统配置</span>
-        </el-menu-item>
-        <el-menu-item v-if="auth.can('system:remote')" index="remote" :route="{ name: 'remote' }">
-          <el-icon><Connection /></el-icon>
-          <span>远程控制</span>
-        </el-menu-item>
-        <el-menu-item v-if="auth.can('system:announcement')" index="announcements" :route="{ name: 'announcements' }">
-          <el-icon><Bell /></el-icon>
-          <span>全服公告</span>
-        </el-menu-item>
-        <!-- 放在公告之后：两屏都是「对外说话」，但公告是可撤回的日常运营，
-             协议是改一个字就得让全数人重新确认一次的合同，误操作代价不一样，排在后面 -->
-        <el-menu-item v-if="auth.can('system:agreement:manage')" index="agreements" :route="{ name: 'agreements' }">
-          <el-icon><Document /></el-icon>
-          <span>法定文本</span>
-        </el-menu-item>
-        <!-- 排在最后：这一屏动的是「往公网递一个可执行文件」，启用的那一行就是官网的匿名下载口，
-             误操作代价全后台最高，放在菜单末尾让「给了谁什么」一眼能看出来 -->
-        <el-menu-item v-if="auth.can('system:release')" index="releases" :route="{ name: 'releases' }">
-          <el-icon><UploadFilled /></el-icon>
-          <span>版本管理</span>
-        </el-menu-item>
-        <el-menu-item v-if="auth.can('system:feedback')" index="feedbacks" :route="{ name: 'feedbacks' }">
-          <el-icon><ChatDotSquare /></el-icon>
-          <span>意见反馈</span>
-        </el-menu-item>
-        <!-- 移动端：凡只服务手机客户端的管理动作都收在这一条，进去后顶部页签切换。
-             三个页签各自判权限（见 MobileView），所以菜单只问「一个有没有」；
-             一个都没有时整条隐藏，而不是让他点进去看一个空壳 -->
-        <el-menu-item v-if="hasMobileAny" index="mobile" :route="{ name: 'mobile' }">
-          <el-icon><Iphone /></el-icon>
-          <span>移动端</span>
-        </el-menu-item>
-        <!-- 操作审计（V1.0.12 / 权限点 135）：只读 + 验链，没有任何删除入口；
-             种子只绑 admin，放在 SQL 版本之前——它管的是「管理员干了什么」，
-             而 SQL 版本是全后台唯一能直接改库结构的屏，永远保持最后 -->
-        <el-menu-item v-if="auth.can('system:audit')" index="audit" :route="{ name: 'audit' }">
-          <el-icon><View /></el-icon>
-          <span>操作审计</span>
-        </el-menu-item>
-        <!-- SQL 版本管理：全后台唯一按钮直接改库结构的一页，永远放菜单最后一项 -->
-        <el-menu-item v-if="auth.can('system:schema:manage')" index="schema" :route="{ name: 'schema' }">
-          <el-icon><Tickets /></el-icon>
-          <span>SQL 版本</span>
-        </el-menu-item>
+
+        <!-- 一级分组：用户与社群。分组本身不挂权限点，只在「里面一条都看不见」时整组隐藏，
+             于是「给了谁什么」仍然逐条可读，不会因折叠而藏起来 -->
+        <el-sub-menu v-if="canUserSocial" index="g-user">
+          <template #title>
+            <el-icon><Avatar /></el-icon>
+            <span>用户与社群</span>
+          </template>
+          <el-menu-item v-if="auth.can('system:user:manage')" index="users" :route="{ name: 'users' }">
+            <el-icon><User /></el-icon>
+            <span>用户管理</span>
+          </el-menu-item>
+          <el-menu-item v-if="auth.can('system:group:manage')" index="groups" :route="{ name: 'groups' }">
+            <el-icon><UserFilled /></el-icon>
+            <span>群组管理</span>
+          </el-menu-item>
+          <el-menu-item v-if="auth.can('system:message:manage')" index="messages" :route="{ name: 'messages' }">
+            <el-icon><ChatDotSquare /></el-icon>
+            <span>消息管理</span>
+          </el-menu-item>
+          <el-menu-item v-if="auth.can('system:report:handle')" index="reports" :route="{ name: 'reports' }">
+            <el-icon><Warning /></el-icon>
+            <span>举报工单</span>
+          </el-menu-item>
+        </el-sub-menu>
+
+        <!-- 一级分组：内容与直播（六个内容板块仍合成一条「直播」，顶栏横排切换） -->
+        <el-sub-menu v-if="canContent" index="g-content">
+          <template #title>
+            <el-icon><Film /></el-icon>
+            <span>内容与直播</span>
+          </template>
+          <!-- 六个内容板块在侧栏只占一条「直播」，具体切哪个板块走顶栏那一排分类入口。
+               这里只是导航容器：路由、meta.perm、守卫、后端鉴权全没动，所以旧地址仍然能收藏，
+               「只给了图片权限的人进不去小说」也照旧成立。目标路取第一个有权限的板块，
+               于是只持单一板块权限的人点这条菜单也能直接落到他能看的那一屏。 -->
+          <el-menu-item v-if="visibleBoards.length" :index="boardTarget" :route="{ name: boardTarget }">
+            <el-icon><VideoPlay /></el-icon>
+            <span>直播</span>
+          </el-menu-item>
+          <!-- 交友三屏（V1.0.7，权限点 132~134）：三条而不是合在一条「交友」菜单里——
+               照片驳回、删动态、改字典是三个风险量级不同的动作，种子按三个点分别授，
+               菜单得能把「谁能看到哪一屏」一眼读出来 -->
+          <el-menu-item v-if="auth.can('system:dating:manage')" index="dating" :route="{ name: 'dating' }">
+            <el-icon><Postcard /></el-icon>
+            <span>交友管理</span>
+          </el-menu-item>
+          <el-menu-item v-if="auth.can('system:moment:manage')" index="moments" :route="{ name: 'moments' }">
+            <el-icon><ChatLineSquare /></el-icon>
+            <span>动态管理</span>
+          </el-menu-item>
+          <el-menu-item v-if="auth.can('system:comment:manage')" index="work-comments" :route="{ name: 'work-comments' }">
+            <el-icon><ChatDotSquare /></el-icon>
+            <span>评论管理</span>
+          </el-menu-item>
+          <el-menu-item v-if="auth.can('system:tag:manage')" index="dating-dict" :route="{ name: 'dating-dict' }">
+            <el-icon><PriceTag /></el-icon>
+            <span>交友字典</span>
+          </el-menu-item>
+        </el-sub-menu>
+
+        <!-- 一级分组：资金与 AI -->
+        <el-sub-menu v-if="canMoneyAi" index="g-money">
+          <template #title>
+            <el-icon><Money /></el-icon>
+            <span>资金与 AI</span>
+          </template>
+          <el-menu-item v-if="auth.can('system:wallet')" index="wallet" :route="{ name: 'wallet' }">
+            <el-icon><Wallet /></el-icon>
+            <span>资金管理</span>
+          </el-menu-item>
+          <el-menu-item v-if="auth.can('system:interview')" index="interviews" :route="{ name: 'interviews' }">
+            <el-icon><Reading /></el-icon>
+            <span>AI 面试记录</span>
+          </el-menu-item>
+          <el-menu-item v-if="auth.can('system:ai:guard')" index="ai-guard" :route="{ name: 'ai-guard' }">
+            <el-icon><Coin /></el-icon>
+            <span>AI 用量管控</span>
+          </el-menu-item>
+        </el-sub-menu>
+
+        <!-- 一级分组：运营与发布 -->
+        <el-sub-menu v-if="canOps" index="g-ops">
+          <template #title>
+            <el-icon><Promotion /></el-icon>
+            <span>运营与发布</span>
+          </template>
+          <el-menu-item v-if="auth.can('system:announcement')" index="announcements" :route="{ name: 'announcements' }">
+            <el-icon><Bell /></el-icon>
+            <span>全服公告</span>
+          </el-menu-item>
+          <!-- 放在公告之后：两屏都是「对外说话」，但公告是可撤回的日常运营，
+               协议是改一个字就得让全数人重新确认一次的合同，误操作代价不一样，排在后面 -->
+          <el-menu-item v-if="auth.can('system:agreement:manage')" index="agreements" :route="{ name: 'agreements' }">
+            <el-icon><Document /></el-icon>
+            <span>法定文本</span>
+          </el-menu-item>
+          <el-menu-item v-if="auth.can('system:feedback')" index="feedbacks" :route="{ name: 'feedbacks' }">
+            <el-icon><ChatDotSquare /></el-icon>
+            <span>意见反馈</span>
+          </el-menu-item>
+          <!-- 移动端：凡只服务手机客户端的管理动作都收在这一条，进去后顶部页签切换。
+               三个页签各自判权限（见 MobileView），所以菜单只问「一个有没有」；
+               一个都没有时整条隐藏，而不是让他点进去看一个空壳 -->
+          <el-menu-item v-if="hasMobileAny" index="mobile" :route="{ name: 'mobile' }">
+            <el-icon><Iphone /></el-icon>
+            <span>移动端</span>
+          </el-menu-item>
+          <!-- 本组最后：这一屏动的是「往公网递一个可执行文件」，启用的那一行就是官网的匿名下载口，
+               误操作代价全后台最高，放在组内末尾让「给了谁什么」一眼能看出来 -->
+          <el-menu-item v-if="auth.can('system:release')" index="releases" :route="{ name: 'releases' }">
+            <el-icon><UploadFilled /></el-icon>
+            <span>版本管理</span>
+          </el-menu-item>
+        </el-sub-menu>
+
+        <!-- 一级分组：系统运维（SQL 版本永远是全菜单最后一项） -->
+        <el-sub-menu v-if="canSystem" index="g-system">
+          <template #title>
+            <el-icon><Tools /></el-icon>
+            <span>系统运维</span>
+          </template>
+          <el-menu-item v-if="auth.can('system:role:manage')" index="roles" :route="{ name: 'roles' }">
+            <el-icon><Lock /></el-icon>
+            <span>角色管理</span>
+          </el-menu-item>
+          <el-menu-item v-if="auth.can('system:config')" index="config" :route="{ name: 'config' }">
+            <el-icon><Setting /></el-icon>
+            <span>系统配置</span>
+          </el-menu-item>
+          <el-menu-item v-if="auth.can('system:monitor')" index="monitor" :route="{ name: 'monitor' }">
+            <el-icon><Odometer /></el-icon>
+            <span>监控告警</span>
+          </el-menu-item>
+          <el-menu-item v-if="auth.can('system:log')" index="logs" :route="{ name: 'logs' }">
+            <el-icon><Document /></el-icon>
+            <span>日志管理</span>
+          </el-menu-item>
+          <el-menu-item v-if="auth.can('system:log')" index="moderation-logs" :route="{ name: 'moderation-logs' }">
+            <el-icon><PictureFilled /></el-icon>
+            <span>审核记录</span>
+          </el-menu-item>
+          <el-menu-item v-if="auth.can('system:remote')" index="remote" :route="{ name: 'remote' }">
+            <el-icon><Connection /></el-icon>
+            <span>远程控制</span>
+          </el-menu-item>
+          <!-- 操作审计（V1.0.12 / 权限点 135）：只读 + 验链，没有任何删除入口；
+               种子只绑 admin，放在 SQL 版本之前——它管的是「管理员干了什么」，
+               而 SQL 版本是全后台唯一能直接改库结构的屏，永远保持最后 -->
+          <el-menu-item v-if="auth.can('system:audit')" index="audit" :route="{ name: 'audit' }">
+            <el-icon><View /></el-icon>
+            <span>操作审计</span>
+          </el-menu-item>
+          <!-- SQL 版本管理：全后台唯一按钮直接改库结构的一页，永远放菜单最后一项 -->
+          <el-menu-item v-if="auth.can('system:schema:manage')" index="schema" :route="{ name: 'schema' }">
+            <el-icon><Tickets /></el-icon>
+            <span>SQL 版本</span>
+          </el-menu-item>
+        </el-sub-menu>
       </el-menu>
-      <p class="muted side-note">
-        一期没有待办角标：新工单数只有登录后进看板才拿得到，为一个小红点在每个页面轮询
-        一个聚合接口不划算。
-      </p>
     </el-aside>
 
     <el-container>
@@ -253,6 +294,87 @@ const boardTab = computed({
 // 会出现「用户管理」和「直播」两条同时高亮
 const activeName = computed(() => (isBoardPage.value ? boardTarget.value : route.name))
 
+/* ---------- 侧栏一级分组的显隐与初始展开 ----------
+ * 分组不挂自己的权限点：它只是导航形状，能不能看仍逐条由子项的 auth.can 决定。
+ * 分组只在「里面一条都不可见」时整组隐藏，避免留一个点进去全空的壳。 */
+const canUserSocial = computed(
+  () =>
+    auth.can('system:user:manage') ||
+    auth.can('system:group:manage') ||
+    auth.can('system:message:manage') ||
+    auth.can('system:report:handle')
+)
+const canContent = computed(
+  () =>
+    visibleBoards.value.length > 0 ||
+    auth.can('system:dating:manage') ||
+    auth.can('system:moment:manage') ||
+    auth.can('system:comment:manage') ||
+    auth.can('system:tag:manage')
+)
+const canMoneyAi = computed(
+  () => auth.can('system:wallet') || auth.can('system:interview') || auth.can('system:ai:guard')
+)
+const canOps = computed(
+  () =>
+    auth.can('system:announcement') ||
+    auth.can('system:agreement:manage') ||
+    auth.can('system:feedback') ||
+    auth.can('system:release') ||
+    hasMobileAny.value
+)
+const canSystem = computed(
+  () =>
+    auth.can('system:role:manage') ||
+    auth.can('system:config') ||
+    auth.can('system:monitor') ||
+    auth.can('system:log') ||
+    auth.can('system:remote') ||
+    auth.can('system:audit') ||
+    auth.can('system:schema:manage')
+)
+
+/** 路由名 → 所在一级分组；数据看板不在任何分组里（顶层单条） */
+const ROUTE_GROUP = {
+  users: 'g-user',
+  groups: 'g-user',
+  messages: 'g-user',
+  reports: 'g-user',
+  lives: 'g-content',
+  videos: 'g-content',
+  articles: 'g-content',
+  images: 'g-content',
+  musics: 'g-content',
+  novels: 'g-content',
+  dating: 'g-content',
+  moments: 'g-content',
+  'work-comments': 'g-content',
+  'dating-dict': 'g-content',
+  wallet: 'g-money',
+  interviews: 'g-money',
+  'ai-guard': 'g-money',
+  announcements: 'g-ops',
+  agreements: 'g-ops',
+  feedbacks: 'g-ops',
+  mobile: 'g-ops',
+  releases: 'g-ops',
+  roles: 'g-system',
+  config: 'g-system',
+  monitor: 'g-system',
+  logs: 'g-system',
+  'moderation-logs': 'g-system',
+  remote: 'g-system',
+  audit: 'g-system',
+  schema: 'g-system'
+}
+
+// 只在挂载时算一次：直接刷进 /logs 这类地址时把它所在的分组展开、高亮能对上；
+// 之后不跟着路由变（不用 computed），否则用户手动展开的别的分组会在每次跳转后被收回去
+const defaultOpeneds = (() => {
+  const group = ROUTE_GROUP[route.name]
+  return group ? [group] : []
+})()
+
 async function onLogout() {
   try {
     await ElMessageBox.confirm('退出后需要重新输入账号密码，确定？', '退出登录', {
@@ -303,11 +425,20 @@ async function onLogout() {
   overflow-y: auto;
 }
 
-/* 侧栏注释固定在底部不跟着滚：flex:none 不参与伸缩，菜单滚到底也该一直看得见 */
-.side-note {
-  flex: none;
-  line-height: 1.6;
-  padding: 12px 16px 20px;
+/* 一级分组标题的伸缩箭头：统一靠到行尾同一列（margin-left:auto 在 flex 行里把箭头推到最右），
+   不再跟着标题文字长短忽左忽右；标题右侧内边距压到 12px，去掉箭头右边那段预留空白。
+   position:static 解除 Element Plus 默认的绝对定位（right:20px + margin-top:-6px），
+   开合时的 rotate(180deg) 仍由 transform 生效，不受影响。 */
+.menu :deep(.el-sub-menu__title) {
+  display: flex;
+  align-items: center;
+  padding-right: 12px !important;
+}
+
+.menu :deep(.el-sub-menu__icon-arrow) {
+  position: static;
+  margin-top: 0;
+  margin-left: auto;
 }
 
 .header {

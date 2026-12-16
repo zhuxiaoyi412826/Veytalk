@@ -47,8 +47,8 @@ public class AdminAiController {
     private final AdminAiService adminAiService;
 
     @Operation(summary = "概览数字",
-            description = "护栏运行态（开关/预算）+ 全历史与今日的调用次数、耗时、去重人数 + 封禁人数 + "
-                    + "烧钱榜前 10 人。日界由 MySQL 的 CURDATE() 定；耗时口径是模型调用实际毫秒数")
+            description = "护栏运行态（开关）+ 全历史与今日的调用次数、耗时、消耗 token 总数、去重人数 + "
+                    + "封禁人数。日界由 MySQL 的 CURDATE() 定；耗时口径是模型调用实际毫秒数")
     @GetMapping("/overview")
     public Result<AdminAiOverviewDTO> overview() {
         return Result.ok(adminAiService.overview());
@@ -56,15 +56,17 @@ public class AdminAiController {
 
     @Operation(summary = "按人聚合翻页",
             description = "谁烧了多少：累计耗时倒序。budgetMs/remainingMs 是按当前配置算的快照；"
-                    + "bannedOnly=true 只看被封禁的人；userId 精确筛某人（从用户管理拿 ID）")
+                    + "bannedOnly=true 只看被封禁的人；userId 精确筛某人；"
+                    + "userName 按账号/昵称模糊筛（先反查 ID 再 IN），与 userId 取交集")
     @GetMapping("/users")
     public Result<PageResult<AdminAiUserDTO>> pageUsers(AdminAiUserQueryDTO query) {
         return Result.ok(adminAiService.pageUsers(query));
     }
 
     @Operation(summary = "调用明细翻页",
-            description = "一笔模型调用一行，时间倒序；success=0 的行只留痕不扣预算，"
-                    + "errorMsg 是失败原因摘要。可按 userId/scene/success 过滤")
+            description = "一笔模型调用一行；success=0 的行只留痕不扣预算，"
+                    + "errorMsg 是失败原因摘要。可按 userId/scene/success 过滤；"
+                    + "sort 支持 time_desc（缺省）/time_asc/tokens_desc/tokens_asc")
     @GetMapping("/usage")
     public Result<PageResult<AdminAiUsageDTO>> pageUsage(AdminAiUsageQueryDTO query) {
         return Result.ok(adminAiService.pageUsage(query));
@@ -72,7 +74,8 @@ public class AdminAiController {
 
     @Operation(summary = "大模型 token 消耗统计",
             description = "V1.0.14：一次回总量 + 分场景 + 按人 token 倒序（前 10）。"
-                    + "startTime/endTime 按调用时间收敛（不传即全历史），scene/userId 可选精筛；"
+                    + "startTime/endTime 按调用时间收敛（不传即全历史），scene/userId 可选精筛，"
+                    + "userName 按用户名模糊筛（先反查 ID 再 IN）；"
                     + "厂商未回 usage 的行 token 计 0，不影响调用次数口径")
     @GetMapping("/tokens")
     public Result<AdminAiTokenStatsDTO> tokenStats(AdminAiTokenQueryDTO query) {

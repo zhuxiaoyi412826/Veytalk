@@ -38,7 +38,7 @@
     />
 
     <el-card shadow="never">
-      <el-table v-loading="loading" :data="overview.items || []" size="small">
+      <el-table v-loading="loading" :data="shownItems" size="small">
         <el-table-column label="版本" width="90" prop="version" />
         <el-table-column label="状态" width="150">
           <template #default="{ row }">
@@ -88,6 +88,12 @@
           </template>
         </el-table-column>
       </el-table>
+      <!-- 默认只露 10 行：待执行的已排最前，历史不用滑到底找；点展开看全量、再点收回 -->
+      <div v-if="sortedItems.length > FOLD_SIZE" class="fold-bar">
+        <el-button link type="primary" @click="itemsExpanded = !itemsExpanded">
+          {{ itemsExpanded ? '收起，只看前 10 个' : `展开全部 ${sortedItems.length} 个版本` }}
+        </el-button>
+      </div>
     </el-card>
 
     <el-card shadow="never" class="log-card">
@@ -97,7 +103,7 @@
       <el-empty v-if="!logs.length" description="还没有任何应用/回滚记录" :image-size="60" />
       <el-timeline v-else>
         <el-timeline-item
-          v-for="(l, i) in logs"
+          v-for="(l, i) in shownLogs"
           :key="i"
           :timestamp="l.createTime"
           :type="l.result === 'SUCCESS' ? (l.action === 'ROLLBACK' ? 'warning' : 'success') : 'danger'"
@@ -115,6 +121,11 @@
           <div v-if="l.message" class="log-msg">{{ l.message }}</div>
         </el-timeline-item>
       </el-timeline>
+      <div v-if="logs.length > FOLD_SIZE" class="fold-bar">
+        <el-button link type="primary" @click="logsExpanded = !logsExpanded">
+          {{ logsExpanded ? '收起，只看最近 10 条' : `展开全部 ${logs.length} 条流水` }}
+        </el-button>
+      </div>
     </el-card>
 
     <!-- 脚本原文弹窗：只读展示，内容来自后端按版本号扫目录解析的文件，不是拼路径直读 -->
@@ -130,7 +141,7 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Refresh } from '@element-plus/icons-vue'
 import {
@@ -146,6 +157,28 @@ const acting = ref(false)
 const overview = reactive({ dir: '', dirFound: false, tableReady: false, latestApplied: '', items: [] })
 const logs = ref([])
 const scriptDlg = reactive({ visible: false, loading: false, title: '', name: '', content: '' })
+
+/** 折叠阈值：版本台账与变更流水默认都只露 10 行，伸缩按钮展开看全量 */
+const FOLD_SIZE = 10
+const itemsExpanded = ref(false)
+const logsExpanded = ref(false)
+
+/** 版本排序：待执行（canApply）排最前且组内升序（应用必须按序），其余版本降序（新的在上，免下滑找） */
+const sortedItems = computed(() => {
+  const items = [...(overview.items || [])]
+  items.sort((a, b) => {
+    const wa = a.canApply ? 0 : 1
+    const wb = b.canApply ? 0 : 1
+    if (wa !== wb) {
+      return wa - wb
+    }
+    const cmp = String(a.version).localeCompare(String(b.version), undefined, { numeric: true })
+    return wa === 0 ? cmp : -cmp
+  })
+  return items
+})
+const shownItems = computed(() => (itemsExpanded.value ? sortedItems.value : sortedItems.value.slice(0, FOLD_SIZE)))
+const shownLogs = computed(() => (logsExpanded.value ? logs.value : logs.value.slice(0, FOLD_SIZE)))
 
 // 只有真实脚本文件才能点开看：历史基线的 scriptName 是描述文字，不带 .sql
 function isScriptFile(name) {
@@ -295,6 +328,11 @@ onMounted(reload)
 }
 .drift {
   margin-left: 6px;
+}
+.fold-bar {
+  display: flex;
+  justify-content: center;
+  margin-top: 8px;
 }
 .log-card {
   margin-top: 4px;

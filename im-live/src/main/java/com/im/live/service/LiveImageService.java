@@ -15,12 +15,12 @@ import com.im.live.dto.vo.WorkVO;
 public interface LiveImageService {
 
     /**
-     * 信息流分页：仅 {@code status=1}。
+     * 信息流分页：仅 {@code status=1}；公开流另过滤 {@code hidden=1}。
      *
      * @param category 二级分类精确过滤，空则不过滤
      * @param keyword  标题模糊搜索，空则不过滤
      * @param sort     {@code hot} 按打开次数倒序，其余按发布时间倒序
-     * @param mine     true 只看本人（未登录时返回空页而不是报错：前端「我的」频道本来就允许匿名逛）
+     * @param mine     true 只看本人（含已隐藏；未登录时返回空页而不是报错：前端「我的」频道本来就允许匿名逛）
      */
     Page<WorkVO> page(long current, long size, String category, String keyword, String sort, boolean mine);
 
@@ -32,6 +32,12 @@ public interface LiveImageService {
 
     /** 删除（仅本人，逻辑删除）；记录不存在幂等返回 */
     void delete(Long id);
+
+    /** 隐藏/取消隐藏（仅本人）：隐藏后公开流对非作者不可见，本人「我的」仍可见；状态未变幂等不写库 */
+    void updateHidden(Long id, boolean hidden);
+
+    /** 改分类（仅本人）：把图集改挂到另一个启用分类下；category 须为启用字典项，分类未变幂等不写库 */
+    void updateCategory(Long id, String category);
 
     /** 打开图集计数 +1（原子自增，非强一致） */
     void increasePlayCount(Long id);

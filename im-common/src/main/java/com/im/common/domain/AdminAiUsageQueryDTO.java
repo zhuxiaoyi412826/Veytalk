@@ -12,9 +12,9 @@ import java.time.LocalDateTime;
 /**
  * AI 调用明细的查询条件（im-admin 组装、im-ai 执行）。
  *
- * <p>排序固定在实现方：{@code (create_time, id)} 倒序，最新一笔在最前。
- * 不提供时间范围过滤：这一屏的量级（一人一天几十行）翻页足够用，
- * 加两个 DATETIME 条件反而诱导管理员拿它做报表——报表该看聚合那一屏。
+ * <p>排序走白名单参数 {@code sort}：time_desc（缺省，最新一笔在最前）/ time_asc /
+ * tokens_desc / tokens_asc，非法值由实现方退回缺省。时间区间可选过滤（V1.0.14），
+ * 后台「用户历史消耗」弹窗靠 userId+scene+sort 吃一人逐笔流水。
  */
 @Data
 @Builder(toBuilder = true)
@@ -39,6 +39,9 @@ public class AdminAiUsageQueryDTO implements Serializable {
 
     /** 时间区间上界（含，按 create_time），null 不限（V1.0.14） */
     private LocalDateTime endTime;
+
+    /** 排序口径：time_desc（缺省）/ time_asc / tokens_desc / tokens_asc，非法值退回缺省 */
+    private String sort;
 
     /** 页码，从 1 开始 */
     private long current;

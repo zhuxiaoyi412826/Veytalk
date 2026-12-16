@@ -77,6 +77,9 @@ public class LiveVideoVO implements Serializable {
     @Schema(description = "状态：1 正常 2 已下架")
     private Integer status;
 
+    @Schema(description = "隐藏：0 公开 1 仅本人可见（只有 mine=true 才可能为 1）")
+    private Integer hidden;
+
     @Schema(description = "发布时间")
     private LocalDateTime createTime;
 

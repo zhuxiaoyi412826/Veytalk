@@ -1,5 +1,6 @@
 package com.im.ai.spi;
 
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
@@ -49,8 +50,10 @@ public class AiGuardAdminSpiImpl implements AdminAiGuardSpi {
 
     /** 单页上限，与面试 / 直播后台同口径 */
     private static final long MAX_PAGE_SIZE = 100;
-    /** 烧钱榜取前几名 */
+    /** 大模型消耗「按人榜」取前几名 */
     private static final int TOP_USERS = 10;
+    /** 用户名模糊反查的 ID 集合上限，与审核记录页同口径 */
+    private static final int USER_NAME_MAX = 50;
     private static final String DELETED_NICKNAME = "已注销用户";
     private static final String DEFAULT_BAN_REASON = "违反使用规范，AI 功能被封禁";
 
@@ -73,7 +76,6 @@ public class AiGuardAdminSpiImpl implements AdminAiGuardSpi {
         ImProperties.AiGuard config = imProperties.getAiGuard();
         return AdminAiOverviewDTO.builder()
                 .guardEnabled(config.isEnabled())
-                .trialSeconds(config.getTrialSeconds())
                 .totalCalls(asLong(row.get("totalCalls")))
                 .todayCalls(asLong(row.get("todayCalls")))
                 .totalMs(asLong(row.get("totalMs")))
@@ -84,7 +86,6 @@ public class AiGuardAdminSpiImpl implements AdminAiGuardSpi {
                 .todayActiveUsers(asLong(row.get("todayActiveUsers")))
                 .bannedUsers(guardMapper.selectCount(Wrappers.<AiGuard>lambdaQuery()
                         .eq(AiGuard::getBanned, 1)))
-                .topUsers(topUsers())
                 .generatedAt(LocalDateTime.now())
                 .build();
     }
@@ -93,6 +94,14 @@ public class AiGuardAdminSpiImpl implements AdminAiGuardSpi {
     public PageResult<AdminAiUserDTO> pageUsers(AdminAiUserQueryDTO query) {
         long current = Math.max(1, query.getCurrent());
         long size = Math.min(Math.max(1, query.getSize()), MAX_PAGE_SIZE);
+
+        // 用户名模糊筛：先把名字反查成 ID 集合再拼 IN；给了名字却一个没搜到直接空页
+        String userName = trimTo(query.getUserName(), 40);
+        List<Long> nameUserIds = userName == null ? List.of()
+                : userQuerySpi.searchUserIds(userName, USER_NAME_MAX);
+        if (userName != null && nameUserIds.isEmpty()) {
+            return PageResult.empty(current, size);
+        }
 
         // bannedOnly 的候选集就是封禁表本身：全员也才一人一行，IN 列表不会失控
         List<Long> bannedIds = null;
@@ -104,7 +113,7 @@ public class AiGuardAdminSpiImpl implements AdminAiGuardSpi {
         }
         // 聚合翻页走手写 SQL：往实体映射会把没有对应字段的聚合别名静默丢成 0
         Page<Map<String, Object>> page = new Page<>(current, size);
-        IPage<Map<String, Object>> result = usageMapper.pageUserAgg(page, query.getUserId(), bannedIds,
+        IPage<Map<String, Object>> result = usageMapper.pageUserAgg(page, query.getUserId(), nameUserIds, bannedIds,
                 query.getStartTime(), query.getEndTime(), trimTo(query.getSortBy(), 16));
         List<Map<String, Object>> rows = result.getRecords();
         if (rows.isEmpty()) {
@@ -155,16 +164,27 @@ public class AiGuardAdminSpiImpl implements AdminAiGuardSpi {
         long size = Math.min(Math.max(1, query.getSize()), MAX_PAGE_SIZE);
         String scene = trimTo(query.getScene(), 40);
 
-        Page<AiUsage> page = usageMapper.selectPage(new Page<>(current, size),
-                Wrappers.<AiUsage>lambdaQuery()
-                        .eq(query.getUserId() != null, AiUsage::getUserId, query.getUserId())
-                        .eq(scene != null, AiUsage::getScene, scene)
-                        .eq(query.getSuccess() != null, AiUsage::getSuccess,
-                                query.getSuccess() != null && query.getSuccess() ? 1 : 0)
-                        .ge(query.getStartTime() != null, AiUsage::getCreateTime, query.getStartTime())
-                        .le(query.getEndTime() != null, AiUsage::getCreateTime, query.getEndTime())
-                        .orderByDesc(AiUsage::getCreateTime)
-                        .orderByDesc(AiUsage::getId));
+        // 排序白名单：时间或 token 的正/倒序，非法值退回缺省的时间倒序
+        String sort = trimTo(query.getSort(), 16);
+        boolean byTokens = "tokens_asc".equals(sort) || "tokens_desc".equals(sort);
+        boolean asc = "time_asc".equals(sort) || "tokens_asc".equals(sort);
+
+        LambdaQueryWrapper<AiUsage> wrapper = Wrappers.<AiUsage>lambdaQuery()
+                .eq(query.getUserId() != null, AiUsage::getUserId, query.getUserId())
+                .eq(scene != null, AiUsage::getScene, scene)
+                .eq(query.getSuccess() != null, AiUsage::getSuccess,
+                        query.getSuccess() != null && query.getSuccess() ? 1 : 0)
+                .ge(query.getStartTime() != null, AiUsage::getCreateTime, query.getStartTime())
+                .le(query.getEndTime() != null, AiUsage::getCreateTime, query.getEndTime());
+        if (byTokens) {
+            // token 档同值多（未回计 0），次键用 id 倒序兜稳定翻页
+            wrapper.orderBy(true, asc, AiUsage::getTotalTokens).orderByDesc(AiUsage::getId);
+        } else if (asc) {
+            wrapper.orderByAsc(AiUsage::getCreateTime).orderByAsc(AiUsage::getId);
+        } else {
+            wrapper.orderByDesc(AiUsage::getCreateTime).orderByDesc(AiUsage::getId);
+        }
+        Page<AiUsage> page = usageMapper.selectPage(new Page<>(current, size), wrapper);
         List<AiUsage> rows = page.getRecords();
         if (rows.isEmpty()) {
             return PageResult.empty(current, size);
@@ -184,9 +204,11 @@ public class AiGuardAdminSpiImpl implements AdminAiGuardSpi {
                     .userName(displayOf(briefs.get(row.getUserId())))
                     .scene(row.getScene())
                     .durationMs(row.getDurationMs())
-                    .promptTokens(row.getPromptTokens())
-                    .completionTokens(row.getCompletionTokens())
-                    .totalTokens(row.getTotalTokens())
+                    // token 三列裸 NULL（厂商未回 usage / V1.0.14 前的存量行）按「未回计 0」口径兜底，
+                    // 否则 token 正序时 NULL 排最前，整页渲成「—」看着像没数据
+                    .promptTokens(asLong(row.getPromptTokens()))
+                    .completionTokens(asLong(row.getCompletionTokens()))
+                    .totalTokens(asLong(row.getTotalTokens()))
                     .success(row.getSuccess())
                     .errorMsg(row.getErrorMsg())
                     .createTime(row.getCreateTime())
@@ -245,13 +267,24 @@ public class AiGuardAdminSpiImpl implements AdminAiGuardSpi {
         Long userId = query == null ? null : query.getUserId();
         LocalDateTime startTime = query == null ? null : query.getStartTime();
         LocalDateTime endTime = query == null ? null : query.getEndTime();
+        // 用户名模糊筛：与按人聚合同口径，给了名字却无命中回空聚合不退化成全表扫
+        String userName = query == null ? null : trimTo(query.getUserName(), 40);
+        List<Long> nameUserIds = userName == null ? List.of()
+                : userQuerySpi.searchUserIds(userName, USER_NAME_MAX);
+        if (userName != null && nameUserIds.isEmpty()) {
+            return AdminAiTokenStatsDTO.builder()
+                    .totalCalls(0L).totalPromptTokens(0L).totalCompletionTokens(0L)
+                    .totalTokens(0L).activeUsers(0L)
+                    .byScene(List.of()).byUser(List.of())
+                    .build();
+        }
         // 总量一行聚合（命中区间的调用数 + 三项 token + 去重人数）
         Map<String, Object> total = firstMap(usageMapper.selectMaps(tokenScope(Wrappers.<AiUsage>query()
                 .select("COUNT(*) AS totalCalls",
                         "COALESCE(SUM(prompt_tokens), 0) AS totalPromptTokens",
                         "COALESCE(SUM(completion_tokens), 0) AS totalCompletionTokens",
                         "COALESCE(SUM(total_tokens), 0) AS totalTokens",
-                        "COUNT(DISTINCT user_id) AS activeUsers"), scene, userId, startTime, endTime)));
+                        "COUNT(DISTINCT user_id) AS activeUsers"), scene, userId, nameUserIds, startTime, endTime)));
         // 分场景：GROUP BY scene，总 token 倒序（同一次扫描，不叠下推 LIMIT）
         List<Map<String, Object>> sceneRows = usageMapper.selectMaps(tokenScope(Wrappers.<AiUsage>query()
                 .select("scene",
@@ -259,7 +292,7 @@ public class AiGuardAdminSpiImpl implements AdminAiGuardSpi {
                         "COALESCE(SUM(prompt_tokens), 0) AS promptTokens",
                         "COALESCE(SUM(completion_tokens), 0) AS completionTokens",
                         "COALESCE(SUM(total_tokens), 0) AS totalTokens")
-                .groupBy("scene").orderByDesc("totalTokens"), scene, userId, startTime, endTime));
+                .groupBy("scene").orderByDesc("totalTokens"), scene, userId, nameUserIds, startTime, endTime));
         // 按人：只在未限定单个人时取榜（限定单人时榜无意义），总 token 倒序取前若干名
         List<Map<String, Object>> userRows = userId != null ? List.of()
                 : usageMapper.selectMaps(tokenScope(Wrappers.<AiUsage>query()
@@ -269,7 +302,7 @@ public class AiGuardAdminSpiImpl implements AdminAiGuardSpi {
                                 "COALESCE(SUM(completion_tokens), 0) AS completionTokens",
                                 "COALESCE(SUM(total_tokens), 0) AS totalTokens")
                         .groupBy("user_id").orderByDesc("totalTokens")
-                        .last("LIMIT " + TOP_USERS), scene, userId, startTime, endTime));
+                        .last("LIMIT " + TOP_USERS), scene, userId, nameUserIds, startTime, endTime));
 
         List<AdminAiTokenStatsDTO.SceneToken> byScene = new ArrayList<>(sceneRows.size());
         for (Map<String, Object> r : sceneRows) {
@@ -313,47 +346,16 @@ public class AiGuardAdminSpiImpl implements AdminAiGuardSpi {
 
     /* ==================== 内部装配 ==================== */
 
-    /** token 统计三块查询共用的过滤条件（时间区间/场景/用户均可空） */
+    /** token 统计三块查询共用的过滤条件（时间区间/场景/用户/用户名反查 ID 集均可空） */
     private static com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<AiUsage> tokenScope(
             com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<AiUsage> wrapper,
-            String scene, Long userId, LocalDateTime startTime, LocalDateTime endTime) {
+            String scene, Long userId, List<Long> userIds, LocalDateTime startTime, LocalDateTime endTime) {
         return wrapper
                 .eq(scene != null, "scene", scene)
                 .eq(userId != null, "user_id", userId)
+                .in(userIds != null && !userIds.isEmpty(), "user_id", userIds)
                 .ge(startTime != null, "create_time", startTime)
                 .le(endTime != null, "create_time", endTime);
-    }
-
-    /** 烧钱榜：GROUP BY user_id 按累计扣预算耗时倒序取前几名 */
-    private List<AdminAiOverviewDTO.TopUser> topUsers() {
-        List<Map<String, Object>> rows = usageMapper.selectMaps(Wrappers.<AiUsage>query()
-                .select("user_id",
-                        "COALESCE(SUM(CASE WHEN success = 1 THEN duration_ms ELSE 0 END), 0) AS total_ms",
-                        "COALESCE(SUM(total_tokens), 0) AS total_tokens",
-                        "COUNT(*) AS calls")
-                .groupBy("user_id")
-                .orderByDesc("total_ms")
-                .last("LIMIT " + TOP_USERS));
-        if (rows.isEmpty()) {
-            return List.of();
-        }
-        Set<Long> userIds = new HashSet<>();
-        for (Map<String, Object> row : rows) {
-            userIds.add(asLong(row.get("user_id")));
-        }
-        Map<Long, UserBriefDTO> briefs = userQuerySpi.listByIds(userIds);
-        List<AdminAiOverviewDTO.TopUser> result = new ArrayList<>(rows.size());
-        for (Map<String, Object> row : rows) {
-            long userId = asLong(row.get("user_id"));
-            result.add(AdminAiOverviewDTO.TopUser.builder()
-                    .userId(userId)
-                    .userName(displayOf(briefs.get(userId)))
-                    .totalMs(asLong(row.get("total_ms")))
-                    .totalTokens(asLong(row.get("total_tokens")))
-                    .calls(asLong(row.get("calls")))
-                    .build());
-        }
-        return result;
     }
 
     private List<Long> bannedUserIds() {

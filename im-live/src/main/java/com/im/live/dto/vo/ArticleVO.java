@@ -57,6 +57,9 @@ public class ArticleVO implements Serializable {
     @Schema(description = "状态：0 草稿 1 待审 2 已发布 3 驳回 4 已下架")
     private Integer status;
 
+    @Schema(description = "隐藏：0 公开 1 仅本人可见（广场不展示，「我的」仍可见）")
+    private Integer hidden;
+
     @Schema(description = "驳回事由，仅 status=3 有值")
     private String rejectReason;
 

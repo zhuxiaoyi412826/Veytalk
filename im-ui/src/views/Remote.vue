@@ -249,7 +249,9 @@ const codecNote = ref('') // 编码器名或回落原因
 const LINK_TEXT = { relay: '中继', tcp: '局域网直连', udp: 'UDP 直连' }
 let directOpening = false
 const screenOn = ref(false)
-const quality = ref(75)
+// 默认画质 85（旧值 75）：JPEG 档下直接决定清晰度，85 让文字/细线更锐利；
+// H.264 档不看这个值（清晰度由被控端 h264.bitrate + cq 决定），拉滑块对它无意义。
+const quality = ref(85)
 const fps = ref(20)
 const bytes = ref(0)
 const sessionLogs = ref([])

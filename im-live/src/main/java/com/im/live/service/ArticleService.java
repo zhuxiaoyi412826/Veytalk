@@ -14,20 +14,20 @@ import com.im.live.dto.vo.ArticleVO;
 public interface ArticleService {
 
     /**
-     * 广场分页：仅 {@code status=2} 的已发布文章，按创建时间倒序；批量补全作者昵称/头像，不含正文。
+     * 广场分页：仅 {@code status=2} 的已发布文章且未隐藏（{@code hidden=0}），按创建时间倒序；批量补全作者昵称/头像，不含正文。
      *
      * @param category 二级分类精确过滤，{@code null}/空/「全部」不限
      */
     Page<ArticleVO> pagePublic(long current, long size, String category);
 
     /**
-     * 我的文章：当前登录用户所写，含全部状态（草稿/待审/驳回/已发布/已下架），按创建时间倒序，不含正文。
+     * 我的文章：当前登录用户所写，含全部状态（草稿/待审/驳回/已发布/已下架）与已隐藏，按创建时间倒序，不含正文。
      */
     Page<ArticleVO> pageMine(long current, long size);
 
     /**
-     * 详情：含正文。已发布对任何人可见；未发布仅本人与管理员可见，否则 {@code FORBIDDEN}。
-     * 命中已发布文章时对 {@code view_count} 原子自增。
+     * 详情：含正文。已发布且未隐藏对任何人可见；作者已隐藏（非作者/非管理员）回 {@code NOT_FOUND}；未发布仅本人与管理员可见，否则 {@code FORBIDDEN}。
+     * 命中对外可见（已发布且未隐藏）文章时对 {@code view_count} 原子自增。
      */
     ArticleVO detail(Long id);
 
@@ -50,4 +50,16 @@ public interface ArticleService {
      * 删除（逻辑删除）：仅作者本人可删，否则 {@code FORBIDDEN}；记录不存在幂等返回。
      */
     void delete(Long id);
+
+    /**
+     * 隐藏/取消隐藏（仅作者本人）：隐藏后广场与详情对非作者/非管理员不可见，本人「我的」仍可见；
+     * 只对已发布文章有实际可见性意义（草稿/待审/驳回本就仅本人可见）；状态未变幂等不写库。
+     */
+    void updateHidden(Long id, boolean hidden);
+
+    /**
+     * 改分类（仅作者本人）：把文章改挂到另一个启用的文章分类下；category 须为启用字典项，分类未变幂等不写库。
+     * 与编辑不同：不改状态机（草稿/待审/已发布均可改分类，不会因改分类重新送审）。
+     */
+    void updateCategory(Long id, String category);
 }

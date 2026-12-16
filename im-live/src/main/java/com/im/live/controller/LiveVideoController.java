@@ -86,6 +86,15 @@ public class LiveVideoController {
         return Result.ok();
     }
 
+    @Operation(summary = "隐藏/取消隐藏视频",
+            description = "仅上传者本人：隐藏后公开信息流与详情对非作者不可见，本人「我的」频道仍可见；状态未变幂等")
+    @PutMapping("/{id}/hidden")
+    public Result<Void> updateHidden(@PathVariable("id") Long id,
+                                     @RequestParam("hidden") boolean hidden) {
+        videoService.updateHidden(id, hidden);
+        return Result.ok();
+    }
+
     @Operation(summary = "播放上报", description = "点开视频时 +1，播放计数非强一致")
     @PostMapping("/{id}/play")
     public Result<Void> play(@PathVariable("id") Long id) {

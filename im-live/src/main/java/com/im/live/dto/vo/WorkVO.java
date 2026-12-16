@@ -39,6 +39,9 @@ public class WorkVO implements Serializable {
     @Schema(description = "所属板块：image / music / novel")
     private String type;
 
+    @Schema(description = "所属书籍 ID（仅小说板块）：0/空 表示单篇；阅读页据此拉同书章节做上一章/下一章")
+    private Long bookId;
+
     @Schema(description = "作者用户 ID")
     private Long uploaderId;
 
@@ -99,8 +102,23 @@ public class WorkVO implements Serializable {
     @Schema(description = "计数：图片=打开次数、音乐=播放次数、小说=阅读次数")
     private Integer playCount;
 
-    @Schema(description = "状态：1 正常 2 已下架")
+    @Schema(description = "点赞数（V1.0.21 反范式列；novel 板块为章节/单篇点赞）")
+    private Integer likeCount;
+
+    @Schema(description = "作者有话说（V1.0.21，章末附言，与正文分开）：只有小说板块有值")
+    private String authorNote;
+
+    @Schema(description = "所属分卷名（V1.0.21）：只有小说章节行可能有值，空=无卷")
+    private String volume;
+
+    @Schema(description = "草稿定时发布时间（V1.0.21）：status=0 且非空表示到点自动发布；只有小说板块有值")
+    private LocalDateTime publishAt;
+
+    @Schema(description = "状态：1 正常 2 已下架（小说章节另有 0 草稿，仅作者经详情接口可见）")
     private Integer status;
+
+    @Schema(description = "隐藏：0 公开 1 仅本人可见（只有 mine=true 才可能为 1）")
+    private Integer hidden;
 
     @Schema(description = "发布时间")
     private LocalDateTime createTime;

@@ -57,6 +57,14 @@
       <el-col :lg="3" :md="6" :sm="8" :xs="12">
         <el-card class="mb" shadow="never">
           <div class="kpi">
+            <span class="kpi-value num">{{ formatNumber(overview?.totalTokens) }}</span>
+            <span class="muted">消耗 token 总数</span>
+          </div>
+        </el-card>
+      </el-col>
+      <el-col :lg="3" :md="6" :sm="8" :xs="12">
+        <el-card class="mb" shadow="never">
+          <div class="kpi">
             <span class="kpi-value num">{{ formatNumber(overview?.activeUsers) }}</span>
             <span class="muted">用过 AI 的人数</span>
           </div>
@@ -80,38 +88,7 @@
           </div>
         </el-card>
       </el-col>
-      <el-col :lg="3" :md="6" :sm="8" :xs="12">
-        <el-card class="mb" shadow="never">
-          <div class="kpi">
-            <span class="kpi-value num">{{ overview?.trialSeconds ?? '—' }}s</span>
-            <span class="muted">非 admin 预算</span>
-          </div>
-        </el-card>
-      </el-col>
     </el-row>
-
-    <!-- 烧钱榜 -->
-    <el-card v-if="overview?.topUsers?.length" class="mb" shadow="never">
-      <h4 class="sub-title">烧钱榜 前 {{ overview.topUsers.length }} 人</h4>
-      <el-table :data="overview.topUsers" size="small">
-        <el-table-column label="用户" min-width="130">
-          <template #default="{ row }">
-            <span class="ellipsis">{{ row.userName || DELETED_NAME }}</span>
-            <span class="muted"> #{{ row.userId }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column align="right" label="累计耗时" width="100">
-          <template #default="{ row }">
-            <span class="num">{{ msToSec(row.totalMs) }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column align="right" label="调用次数" width="90">
-          <template #default="{ row }">
-            <span class="num">{{ formatNumber(row.calls) }}</span>
-          </template>
-        </el-table-column>
-      </el-table>
-    </el-card>
 
     <!-- 大模型消耗（token 口径，V1.0.14） -->
     <h3 class="section-title">大模型消耗</h3>
@@ -133,11 +110,11 @@
         <el-option value="message_to_text" label="聊天转文字" />
       </el-select>
       <el-input
-        v-model="tokenQuery.userId"
-        :maxlength="20"
+        v-model="tokenQuery.userName"
+        :maxlength="32"
         clearable
         class="uid"
-        placeholder="用户 ID"
+        placeholder="用户名"
         @clear="loadTokens"
         @keyup.enter="loadTokens"
       />
@@ -212,7 +189,7 @@
           <el-table v-loading="tokenLoading" :data="tokenStats?.byUser || []" size="small">
             <el-table-column label="用户" min-width="120">
               <template #default="{ row }">
-                <span class="ellipsis">{{ row.userName || DELETED_NAME }}</span>
+                <span class="ellipsis link" title="查看该用户历史消耗" @click="openHistory(row)">{{ row.userName || DELETED_NAME }}</span>
                 <span class="muted"> #{{ row.userId }}</span>
               </template>
             </el-table-column>
@@ -238,11 +215,11 @@
     <h3 class="section-title">用户用量</h3>
     <div class="filters">
       <el-input
-        v-model="userQuery.userId"
-        :maxlength="20"
+        v-model="userQuery.userName"
+        :maxlength="32"
         clearable
         class="uid"
-        placeholder="用户 ID"
+        placeholder="用户名"
         @clear="reloadUsers"
         @keyup.enter="reloadUsers"
       />
@@ -270,7 +247,7 @@
         <el-table-column label="用户" min-width="130">
           <template #default="{ row }">
             <div class="stack">
-              <span class="ellipsis">{{ row.userName || DELETED_NAME }}</span>
+              <span class="ellipsis link" title="查看该用户历史消耗" @click="openHistory(row)">{{ row.userName || DELETED_NAME }}</span>
               <span class="muted">#{{ row.userId }}</span>
             </div>
           </template>
@@ -359,6 +336,12 @@
       <el-select v-model="usageQuery.success" clearable placeholder="全部结果" class="result" @change="reloadUsage">
         <el-option :value="true" label="成功" />
         <el-option :value="false" label="失败" />
+      </el-select>
+      <el-select v-model="usageQuery.sort" class="sort-wide" @change="reloadUsage">
+        <el-option value="time_desc" label="时间倒序（新在前）" />
+        <el-option value="time_asc" label="时间正序（旧在前）" />
+        <el-option value="tokens_desc" label="消耗 token 倒序" />
+        <el-option value="tokens_asc" label="消耗 token 正序" />
       </el-select>
       <el-date-picker
         v-model="usageRange"
@@ -460,6 +443,87 @@
         <el-button type="danger" :loading="banLoading" @click="confirmBan">确认封禁</el-button>
       </template>
     </el-dialog>
+
+    <!-- 用户历史消耗弹窗：一人逐笔流水，场景筛选 + 时间/token 正倒序 -->
+    <el-dialog
+      v-model="history.visible"
+      :title="`用户历史消耗 · ${history.user.userName || DELETED_NAME} #${history.user.userId}`"
+      width="75%"
+      top="6vh"
+    >
+      <div class="filters">
+        <el-select v-model="history.query.scene" clearable placeholder="全部场景" class="scene" @change="reloadHistory">
+          <el-option value="interview_chat" label="面试对话" />
+          <el-option value="interview_asr" label="面试语音转文字" />
+          <el-option value="interview_tts" label="文字合成朗读" />
+          <el-option value="message_to_text" label="聊天转文字" />
+        </el-select>
+        <el-select v-model="history.query.sort" class="sort-wide" @change="reloadHistory">
+          <el-option value="time_desc" label="时间倒序（新在前）" />
+          <el-option value="time_asc" label="时间正序（旧在前）" />
+          <el-option value="tokens_desc" label="消耗 token 倒序" />
+          <el-option value="tokens_asc" label="消耗 token 正序" />
+        </el-select>
+      </div>
+      <el-table v-loading="history.loading" :data="history.rows" size="small" max-height="56vh">
+        <el-table-column label="时间" width="160">
+          <template #default="{ row }">
+            <span class="num">{{ formatDateTime(row.createTime) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="场景" width="150">
+          <template #default="{ row }">
+            <span class="muted">{{ sceneText(row.scene) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column align="right" label="耗时" width="90">
+          <template #default="{ row }">
+            <span class="num">{{ msToSec(row.durationMs) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column align="right" label="输入 token" width="100">
+          <template #default="{ row }">
+            <span class="num muted">{{ formatNumber(row.promptTokens) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column align="right" label="输出 token" width="100">
+          <template #default="{ row }">
+            <span class="num muted">{{ formatNumber(row.completionTokens) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column align="right" label="总 token" width="100">
+          <template #default="{ row }">
+            <span class="num strong">{{ formatNumber(row.totalTokens) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="结果" width="70">
+          <template #default="{ row }">
+            <el-tag :type="row.success === 1 ? 'success' : 'danger'" effect="plain" size="small">
+              {{ row.success === 1 ? '成功' : '失败' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="失败原因" min-width="160" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span class="code muted">{{ row.errorMsg || EMPTY_TEXT }}</span>
+          </template>
+        </el-table-column>
+        <template #empty>
+          <el-empty description="该用户还没有调用记录" :image-size="60" />
+        </template>
+      </el-table>
+      <div class="pager">
+        <el-pagination
+          v-model:current-page="history.query.current"
+          v-model:page-size="history.query.size"
+          :page-sizes="[10, 20, 50]"
+          :total="history.total"
+          layout="total, sizes, prev, pager, next"
+          @size-change="reloadHistory"
+          @current-change="loadHistory"
+        />
+      </div>
+    </el-dialog>
   </div>
 </template>
 
@@ -485,8 +549,8 @@ import {
 /**
  * AI 用量管控（四期第六批）。
  *
- * 这一屏有三个视图：概览 KPI（全局数字）、按人聚合翻页（烧钱排行榜 + 封禁/解封入口）、
- * 调用明细翻页（一笔一行，可按用户/场景/结果筛）。
+ * 这一屏有三个视图：概览 KPI（全局数字）、按人聚合翻页（封禁/解封入口）、
+ * 调用明细翻页（一笔一行，可按用户/场景/结果筛）。按人消耗排行看下方「大模型消耗」的按人榜。
  *
  * 封禁只停付费模型调用，不动账号登录——与 /admin/user/{id}/disable 是两种处置。
  * 封禁与解封即时生效（护栏每次模型调用现查库），无需重启或清缓存。
@@ -513,7 +577,7 @@ async function loadOverview() {
 const userRows = ref([])
 const userTotal = ref(0)
 const userLoading = ref(false)
-const userQuery = reactive({ userId: '', bannedOnly: false, sortBy: undefined, current: 1, size: 20 })
+const userQuery = reactive({ userName: '', bannedOnly: false, sortBy: undefined, current: 1, size: 20 })
 const userRange = ref(null)
 
 async function loadUsers() {
@@ -521,7 +585,7 @@ async function loadUsers() {
   try {
     const [uStart, uEnd] = userRange.value || []
     const page = await fetchAiUserPage({
-      userId: digitsOrUndefined(userQuery.userId),
+      userName: trimmedOrUndefined(userQuery.userName),
       bannedOnly: userQuery.bannedOnly || undefined,
       startTime: uStart || undefined,
       endTime: uEnd || undefined,
@@ -547,7 +611,7 @@ function reloadUsers() {
 const usageRows = ref([])
 const usageTotal = ref(0)
 const usageLoading = ref(false)
-const usageQuery = reactive({ userId: '', scene: undefined, success: undefined, current: 1, size: 20 })
+const usageQuery = reactive({ userId: '', scene: undefined, success: undefined, sort: 'time_desc', current: 1, size: 20 })
 const usageRange = ref(null)
 
 async function loadUsage() {
@@ -558,6 +622,7 @@ async function loadUsage() {
       userId: digitsOrUndefined(usageQuery.userId),
       scene: usageQuery.scene || undefined,
       success: usageQuery.success,
+      sort: usageQuery.sort,
       startTime: gStart || undefined,
       endTime: gEnd || undefined,
       current: usageQuery.current,
@@ -586,7 +651,7 @@ function filterUsageBy(userId) {
 const tokenStats = ref(null)
 const tokenLoading = ref(false)
 const tokenRange = ref(null)
-const tokenQuery = reactive({ scene: undefined, userId: '' })
+const tokenQuery = reactive({ scene: undefined, userName: '' })
 
 async function loadTokens() {
   tokenLoading.value = true
@@ -596,12 +661,55 @@ async function loadTokens() {
       startTime: start || undefined,
       endTime: end || undefined,
       scene: tokenQuery.scene || undefined,
-      userId: digitsOrUndefined(tokenQuery.userId)
+      userName: trimmedOrUndefined(tokenQuery.userName)
     })
   } catch {
     // 保留上一次
   } finally {
     tokenLoading.value = false
+  }
+}
+
+/* ===== 用户历史消耗弹窗（点「按人消耗」「用户用量」的用户名打开） ===== */
+const history = reactive({
+  visible: false,
+  user: { userId: null, userName: '' },
+  loading: false,
+  rows: [],
+  total: 0,
+  query: { scene: undefined, sort: 'time_desc', current: 1, size: 20 }
+})
+
+function openHistory(row) {
+  history.user = { userId: row.userId, userName: row.userName || '' }
+  history.query.scene = undefined
+  history.query.sort = 'time_desc'
+  history.query.current = 1
+  history.visible = true
+  loadHistory()
+}
+
+function reloadHistory() {
+  history.query.current = 1
+  loadHistory()
+}
+
+async function loadHistory() {
+  history.loading = true
+  try {
+    const page = await fetchAiUsagePage({
+      userId: history.user.userId,
+      scene: history.query.scene || undefined,
+      sort: history.query.sort,
+      current: history.query.current,
+      size: history.query.size
+    })
+    history.rows = page.records || []
+    history.total = Number(page.total) || 0
+  } catch {
+    // 保留上一次
+  } finally {
+    history.loading = false
   }
 }
 
@@ -677,6 +785,11 @@ function digitsOrUndefined(value) {
   return /^\d+$/.test(text) ? text : undefined
 }
 
+function trimmedOrUndefined(value) {
+  const text = String(value ?? '').trim()
+  return text ? text : undefined
+}
+
 onMounted(() => {
   loadOverview()
   loadTokens()
@@ -747,6 +860,19 @@ onMounted(() => {
 
 .scene {
   width: 150px;
+}
+
+.sort-wide {
+  width: 190px;
+}
+
+.link {
+  color: var(--el-color-primary);
+  cursor: pointer;
+}
+
+.link:hover {
+  text-decoration: underline;
 }
 
 .result {

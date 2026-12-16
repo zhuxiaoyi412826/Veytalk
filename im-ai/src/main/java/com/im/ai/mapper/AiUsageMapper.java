@@ -12,7 +12,7 @@ import java.util.Map;
 /**
  * AI 用量流水 Mapper（AI 护栏 · 四期第六批）。
  *
- * <p>无 GROUP BY 的聚合（概览单行、烧钱榜）走 {@code selectMaps} + QueryWrapper 在调用方拼；
+ * <p>无 GROUP BY 的聚合（概览单行、token 总量/分场景）走 {@code selectMaps} + QueryWrapper 在调用方拼；
  * 但<b>按人聚合的翻页</b>必须手写 SQL：MP 把 {@code selectPage} 的结果集往实体映射时，
  * 没有对应字段的聚合别名会被静默丢掉（全变 0），而 {@code List<Map>} 返回型不参与
  * 自动 count 推导，正好避开 GROUP BY 的 count 假问题。
@@ -32,6 +32,9 @@ public interface AiUsageMapper extends BaseMapper<AiUsage> {
             FROM im_ai_usage
             <where>
               <if test="userId != null">AND user_id = #{userId}</if>
+              <if test="nameIds != null and nameIds.size() > 0">AND user_id IN
+                <foreach collection="nameIds" item="nid" open="(" separator="," close=")">#{nid}</foreach>
+              </if>
               <if test="bannedIds != null">AND user_id IN
                 <foreach collection="bannedIds" item="id" open="(" separator="," close=")">#{id}</foreach>
               </if>
@@ -47,6 +50,7 @@ public interface AiUsageMapper extends BaseMapper<AiUsage> {
             """)
     IPage<Map<String, Object>> pageUserAgg(IPage<Map<String, Object>> page,
                                            @Param("userId") Long userId,
+                                           @Param("nameIds") List<Long> nameIds,
                                            @Param("bannedIds") List<Long> bannedIds,
                                            @Param("startTime") java.time.LocalDateTime startTime,
                                            @Param("endTime") java.time.LocalDateTime endTime,
@@ -58,11 +62,14 @@ public interface AiUsageMapper extends BaseMapper<AiUsage> {
             SELECT COUNT(DISTINCT user_id) FROM im_ai_usage
             <where>
               <if test="userId != null">AND user_id = #{userId}</if>
+              <if test="nameIds != null and nameIds.size() > 0">AND user_id IN
+                <foreach collection="nameIds" item="nid" open="(" separator="," close=")">#{nid}</foreach>
+              </if>
               <if test="bannedIds != null">AND user_id IN
                 <foreach collection="bannedIds" item="id" open="(" separator="," close=")">#{id}</foreach>
               </if>
             </where>
             </script>
             """)
-    Long countDistinctUsers(@Param("userId") Long userId, @Param("bannedIds") List<Long> bannedIds);
+    Long countDistinctUsers(@Param("userId") Long userId, @Param("nameIds") List<Long> nameIds, @Param("bannedIds") List<Long> bannedIds);
 }

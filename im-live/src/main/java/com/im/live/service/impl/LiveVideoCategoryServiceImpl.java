@@ -64,6 +64,22 @@ public class LiveVideoCategoryServiceImpl implements LiveVideoCategoryService {
     }
 
     @Override
+    public String requireEnabledName(String type, String category) {
+        String board = requireBoard(type);
+        if (TextUtil.isBlank(category)) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "请选择分类");
+        }
+        String value = category.trim();
+        if (value.length() > NAME_MAX) {
+            value = value.substring(0, NAME_MAX);
+        }
+        if (!enabledNames(board).contains(value)) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "分类不存在或已停用：" + value);
+        }
+        return value;
+    }
+
+    @Override
     public List<LiveVideoCategory> listAll(String type) {
         String board = requireBoard(type);
         return categoryMapper.selectList(new LambdaQueryWrapper<LiveVideoCategory>()

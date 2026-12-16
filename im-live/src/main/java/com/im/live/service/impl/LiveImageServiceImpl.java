@@ -15,6 +15,7 @@ import com.im.live.dto.vo.WorkVO;
 import com.im.live.entity.LiveImage;
 import com.im.live.mapper.LiveImageMapper;
 import com.im.live.service.LiveImageService;
+import com.im.live.service.LiveVideoCategoryService;
 import com.im.live.service.WorkAccessUrls;
 import com.im.live.service.WorkRules;
 import lombok.RequiredArgsConstructor;
@@ -54,6 +55,7 @@ public class LiveImageServiceImpl implements LiveImageService {
     private final LiveImageMapper imageMapper;
     private final UserQuerySpi userQuerySpi;
     private final WorkAccessUrls accessUrls;
+    private final LiveVideoCategoryService categoryService;
 
     @Override
     public Page<WorkVO> page(long current, long size, String category, String keyword, String sort, boolean mine) {
@@ -77,6 +79,9 @@ public class LiveImageServiceImpl implements LiveImageService {
                 return empty;
             }
             wrapper.eq(LiveImage::getUploaderId, me);
+        } else {
+            // 公开信息流不展示作者自助隐藏的图集；隐藏的本人仍能在「我的」看到
+            wrapper.eq(LiveImage::getHidden, LiveImage.HIDDEN_NO);
         }
         // 排序：hot 按打开次数倒序（同量再按时间兜底），其余（精选/我的/分类）一律按发布时间倒序
         if ("hot".equalsIgnoreCase(sort)) {
@@ -120,6 +125,7 @@ public class LiveImageServiceImpl implements LiveImageService {
         image.setContentType(request.getContentType());
         image.setPlayCount(0);
         image.setStatus(LiveImage.STATUS_NORMAL);
+        image.setHidden(LiveImage.HIDDEN_NO);
         imageMapper.insert(image);
         log.info("发布图集: imageId={}, uploaderId={}, count={}", image.getId(), userId, image.getImageCount());
         return toVO(image, userQuerySpi.getById(userId), userId);
@@ -162,6 +168,22 @@ public class LiveImageServiceImpl implements LiveImageService {
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void updateHidden(Long id, boolean hidden) {
+        LiveImage image = requireOwned(id);
+        int value = hidden ? LiveImage.HIDDEN_YES : LiveImage.HIDDEN_NO;
+        // 幂等：状态没变不重复写库，与视频板块同口径
+        if (Integer.valueOf(value).equals(image.getHidden())) {
+            return;
+        }
+        LiveImage patch = new LiveImage();
+        patch.setId(image.getId());
+        patch.setHidden(value);
+        imageMapper.updateById(patch);
+        log.info("{}图集: imageId={}, uploaderId={}", hidden ? "隐藏" : "取消隐藏", id, image.getUploaderId());
+    }
+
+    @Override
     public void increasePlayCount(Long id) {
         // setSql 原子自增，不经「读-改-写」内存值，避免并发点开丢计数；这是展示统计，非强一致
         imageMapper.update(null, new LambdaUpdateWrapper<LiveImage>()
@@ -177,6 +199,22 @@ public class LiveImageServiceImpl implements LiveImageService {
         image.setImageCount(ids.size());
         image.setCoverFileId(first);
         image.setCoverUrl(accessUrls.of(first));
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void updateCategory(Long id, String category) {
+        LiveImage image = requireOwned(id);
+        String value = categoryService.requireEnabledName(BOARD, category);
+        // 幂等：分类没变不重复写库——弹层里原样点保存不该产出一条无意义的更新
+        if (value.equals(image.getCategory())) {
+            return;
+        }
+        LiveImage patch = new LiveImage();
+        patch.setId(image.getId());
+        patch.setCategory(value);
+        imageMapper.updateById(patch);
+        log.info("修改图片分类: imageId={}, uploaderId={}, {} -> {}", id, image.getUploaderId(), image.getCategory(), value);
     }
 
     /** 按 ID 取行并校验本人；记录不存在给 NOT_FOUND，非本人给 FORBIDDEN */
@@ -221,6 +259,7 @@ public class LiveImageServiceImpl implements LiveImageService {
         vo.setContentType(image.getContentType());
         vo.setPlayCount(image.getPlayCount());
         vo.setStatus(image.getStatus());
+        vo.setHidden(image.getHidden());
         vo.setCreateTime(image.getCreateTime());
         vo.setUpdateTime(image.getUpdateTime());
         vo.setMine(image.ownedBy(me));

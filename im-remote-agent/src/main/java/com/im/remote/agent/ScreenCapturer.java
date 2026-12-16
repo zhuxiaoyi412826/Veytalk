@@ -61,11 +61,13 @@ public class ScreenCapturer {
     private static final int FLAT_MAX_COLORS = 24;
     /**
      * 全帧/脏块统一的传输分辨率长边上限：超过则等比缩小。
-     * 纯 JDK 的 JPEG 编码是这里最贵的一步，1080p 整屏一帧要几十毫秒；压到 1280 以内
-     * 编码更快、体积更小（同一画面 1280 比 1600 少约 36% 像素），控制在 canvas 按此
-     * 尺寸建立再由 CSS 铺满，手机屏幕上清晰度足够操控。
+     * 取 1920 是为了让 1080p 屏幕原样传出、不再降采样——远程控制画面发糊的主因就是
+     * 早先把它压到 1280（文字/细线在缩放后明显发虚），与视频通话投屏走 WebRTC 原生
+     * 分辨率的观感差距正来自这里。1080p 整屏一帧 JPEG 编码确实比 1280 慢些、体积大些，
+     * 但单帧仍稳稳落在 {@code maxFrameBytes}（1MB）内，超限时 sendKeyFrame 会自动降质量兜底；
+     * 4K 及以上屏幕仍会被等比缩到长边 1920，避免带宽与编码开销失控。
      */
-    private static final int MAX_TRANSMIT_SIDE = 1280;
+    private static final int MAX_TRANSMIT_SIDE = 1920;
     /** 推流模式：纯脏块 / 纯整帧 / 自适应（三档由控制端 full 参数指定） */
     public static final int MODE_TILE = 0;
     public static final int MODE_FULL = 1;
@@ -83,7 +85,7 @@ public class ScreenCapturer {
     private volatile boolean h264Restart;
 
     private volatile int fps = 10;
-    private volatile float quality = 0.75f;
+    private volatile float quality = 0.85f;
     private volatile int monitorIndex = 0;
     /**
      * 当前推流模式，取值见 {@link #MODE_TILE}/{@link #MODE_FULL}/{@link #MODE_ADAPTIVE}。
@@ -386,8 +388,9 @@ public class ScreenCapturer {
         int nh = Math.max(1, (int) Math.round(h * ratio));
         BufferedImage out = new BufferedImage(nw, nh, BufferedImage.TYPE_INT_RGB);
         java.awt.Graphics2D g = out.createGraphics();
+        // 双三次而非双线性：只有 4K+ 屏幕会走到缩放这一步，文字边缘用它更不容易发虚
         g.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION,
-                java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                java.awt.RenderingHints.VALUE_INTERPOLATION_BICUBIC);
         g.drawImage(src, 0, 0, nw, nh, null);
         g.dispose();
         return out;

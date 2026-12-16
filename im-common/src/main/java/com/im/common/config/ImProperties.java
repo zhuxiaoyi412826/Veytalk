@@ -613,6 +613,15 @@ public class ImProperties {
          * 存量在飞红包的到期时间跟着变；它是运维旋钮而不是业务约定，不要拿它做对账依据。
          */
         private int packetExpireHours = 24;
+
+        /**
+         * 钱包内部自洽对账（流水↔余额）定时任务总开关（V1.0.23）。
+         *
+         * <p>默认关：对账是只读扫描 + 写差异表，本身不碰余额，但全表 GROUP BY 在钱包量大时有
+         * 成本，且这是一项「运维动作」而非业务约定，交给后台按需开（{@code wallet.reconcile-enabled}）。
+         * 关掉后定时任务空转返回，后台「立即对账」手动按钮不受本开关限制。
+         */
+        private boolean reconcileEnabled = false;
     }
 
     /**

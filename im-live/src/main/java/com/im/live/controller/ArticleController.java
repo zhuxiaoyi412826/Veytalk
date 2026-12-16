@@ -52,7 +52,7 @@ public class ArticleController {
         return Result.ok(categoryService.enabledNames(WorkBoardType.ARTICLE.getCode()));
     }
 
-    @Operation(summary = "文章广场分页", description = "仅已发布（status=2），按创建时间倒序；category 二级分类精确过滤（空/「全部」不限）；列表不含正文；分页上限 100")
+    @Operation(summary = "文章广场分页", description = "仅已发布（status=2）且未隐藏（hidden=0），按创建时间倒序；category 二级分类精确过滤（空/「全部」不限）；列表不含正文；分页上限 100")
     @GetMapping("/page")
     public Result<Page<ArticleVO>> page(@RequestParam(defaultValue = "1") long current,
                                         @RequestParam(defaultValue = "12") long size,
@@ -60,14 +60,14 @@ public class ArticleController {
         return Result.ok(articleService.pagePublic(current, Math.min(size, 100), category));
     }
 
-    @Operation(summary = "我的文章", description = "当前用户所写，含草稿/待审/驳回/已发布/已下架全部状态；列表不含正文")
+    @Operation(summary = "我的文章", description = "当前用户所写，含草稿/待审/驳回/已发布/已下架全部状态与已隐藏；列表不含正文")
     @GetMapping("/mine")
     public Result<Page<ArticleVO>> mine(@RequestParam(defaultValue = "1") long current,
                                         @RequestParam(defaultValue = "12") long size) {
         return Result.ok(articleService.pageMine(current, Math.min(size, 100)));
     }
 
-    @Operation(summary = "文章详情", description = "含正文；已发布对任何人可见，未发布仅本人与管理员可见。已发布时浏览量 +1")
+    @Operation(summary = "文章详情", description = "含正文；已发布且未隐藏对任何人可见，作者已隐藏（非作者/非管理员）回 NOT_FOUND，未发布仅本人与管理员可见。对外可见时浏览量 +1")
     @GetMapping("/{id}")
     public Result<ArticleVO> detail(@PathVariable("id") Long id) {
         return Result.ok(articleService.detail(id));
@@ -98,6 +98,24 @@ public class ArticleController {
     @DeleteMapping("/{id}")
     public Result<Void> delete(@PathVariable("id") Long id) {
         articleService.delete(id);
+        return Result.ok();
+    }
+
+    @Operation(summary = "隐藏/取消隐藏文章",
+            description = "仅作者本人：隐藏后广场与详情对非作者/非管理员不可见，本人「我的」仍可见（只对已发布文章有实际意义）；状态未变幂等")
+    @PutMapping("/{id}/hidden")
+    public Result<Void> updateHidden(@PathVariable("id") Long id,
+                                     @RequestParam("hidden") boolean hidden) {
+        articleService.updateHidden(id, hidden);
+        return Result.ok();
+    }
+
+    @Operation(summary = "修改文章分类",
+            description = "仅作者本人：把文章改挂到另一个启用的文章分类下；category 须是 /categories 里的启用项，停用/孤儿分类被拒；不触发重新送审，分类未变幂等")
+    @PutMapping("/{id}/category")
+    public Result<Void> updateCategory(@PathVariable("id") Long id,
+                                       @RequestParam("category") String category) {
+        articleService.updateCategory(id, category);
         return Result.ok();
     }
 }

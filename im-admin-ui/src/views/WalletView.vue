@@ -817,6 +817,139 @@
           </template>
         </el-card>
       </el-tab-pane>
+
+      <el-tab-pane label="对账" name="recon">
+        <div class="filters">
+          <span class="muted">核对①流水合计与②钱包余额是否对得上（余额自洽 / 快照链 / 累计充值 / 负余额四条不变量）</span>
+          <el-button :loading="recon.running" type="primary" @click="runReconcile">立即对账</el-button>
+        </div>
+
+        <el-alert
+          class="hint"
+          :closable="false"
+          type="info"
+          title="对账只发现差异、绝不自动改钱；定时任务每天凌晨跑一轮，受「系统配置 → 钱包对账开关」控制"
+          description="「立即对账」不受开关限制、随时可点。发现的差异进下面的差错队列，由人工处置：确认 / 忽略 / 生成调整流水。其中「生成调整流水」对余额不符只补一条不改余额的账本流水使 Σ流水追平当前余额，对累计充值不符只拉平计数——原账本行一个字不动。"
+        />
+
+        <el-card shadow="never" class="mb">
+          <template #header><span class="strong">对账历史</span></template>
+          <el-table v-loading="recon.runsLoading" :data="recon.runs" size="small">
+            <el-table-column label="批次号" min-width="180" prop="batchNo" />
+            <el-table-column label="触发" width="80">
+              <template #default="{ row }">
+                <el-tag :type="row.triggerType === 'manual' ? 'warning' : 'info'" effect="plain" size="small">
+                  {{ row.triggerType === 'manual' ? '手动' : '定时' }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="90">
+              <template #default="{ row }">
+                <el-tag :type="reconRunStatusType(row.status)" effect="plain" size="small">{{ reconRunStatusLabel(row.status) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="扫描人数" width="100" prop="checkedUsers" />
+            <el-table-column label="差异用户" width="100" prop="diffUsers" />
+            <el-table-column label="差异条数" width="100">
+              <template #default="{ row }">
+                <span :class="row.diffCount > 0 ? 'out strong' : ''">{{ row.diffCount }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="耗时" width="90">
+              <template #default="{ row }">{{ row.costMs }} ms</template>
+            </el-table-column>
+            <el-table-column label="时间" min-width="160">
+              <template #default="{ row }">{{ formatListTime(row.createTime) }}</template>
+            </el-table-column>
+            <el-table-column label="失败原因" min-width="160" show-overflow-tooltip>
+              <template #default="{ row }"><span class="out">{{ row.errorMsg || EMPTY_TEXT }}</span></template>
+            </el-table-column>
+            <template #empty><el-empty description="还没有对账记录，点右上「立即对账」跑一轮" :image-size="80" /></template>
+          </el-table>
+          <div class="pager">
+            <el-pagination
+              v-model:current-page="recon.runQuery.current"
+              v-model:page-size="recon.runQuery.size"
+              :page-sizes="[10, 20, 50]"
+              :total="recon.runTotal"
+              layout="total, sizes, prev, pager, next"
+              @size-change="reloadRuns"
+              @current-change="loadRuns"
+            />
+          </div>
+        </el-card>
+
+        <el-card shadow="never">
+          <template #header><span class="strong">差错队列</span></template>
+          <div class="filters">
+            <el-select v-model="recon.diffQuery.status" class="status" clearable placeholder="全部状态" @change="reloadDiffs">
+              <el-option label="待处理" value="pending" />
+              <el-option label="已核实" value="confirmed" />
+              <el-option label="已修" value="fixed" />
+              <el-option label="已忽略" value="ignored" />
+            </el-select>
+            <el-select v-model="recon.diffQuery.diffType" class="status" clearable placeholder="全部类型" @change="reloadDiffs">
+              <el-option v-for="t in RECON_DIFF_TYPES" :key="t.value" :label="t.label" :value="t.value" />
+            </el-select>
+            <el-input v-model="recon.diffQuery.userId" class="uid" clearable placeholder="按用户 ID" @change="reloadDiffs" />
+            <el-button @click="reloadDiffs">查询</el-button>
+          </div>
+          <el-table v-loading="recon.diffsLoading" :data="recon.diffs" size="small">
+            <el-table-column label="类型" width="130">
+              <template #default="{ row }">
+                <el-tag :type="reconDiffTagType(row.diffType)" effect="plain" size="small">{{ row.diffTypeLabel || row.diffType }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="用户" min-width="150">
+              <template #default="{ row }">
+                <el-button text type="primary" @click="openWallet(row.userId)">{{ row.userName || DELETED_NAME }} #{{ row.userId }}</el-button>
+              </template>
+            </el-table-column>
+            <el-table-column label="应有值" width="110">
+              <template #default="{ row }">{{ formatNumber(row.expectedValue) }}</template>
+            </el-table-column>
+            <el-table-column label="实际值" width="110">
+              <template #default="{ row }">{{ formatNumber(row.actualValue) }}</template>
+            </el-table-column>
+            <el-table-column label="差值" width="110">
+              <template #default="{ row }"><span :class="row.delta > 0 ? 'in' : 'out'">{{ row.delta > 0 ? '+' : '' }}{{ formatNumber(row.delta) }}</span></template>
+            </el-table-column>
+            <el-table-column label="判据 / 结论" min-width="220" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.remark || EMPTY_TEXT }}</template>
+            </el-table-column>
+            <el-table-column label="状态" width="90">
+              <template #default="{ row }">
+                <el-tag :type="reconDiffStatusType(row.status)" effect="plain" size="small">{{ reconDiffStatusLabel(row.status) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="发现时间" min-width="160">
+              <template #default="{ row }">{{ formatListTime(row.createTime) }}</template>
+            </el-table-column>
+            <el-table-column fixed="right" label="处置" width="190">
+              <template #default="{ row }">
+                <template v-if="row.status === 'pending' || row.status === 'confirmed'">
+                  <el-button v-if="reconCanFix(row.diffType) && row.status !== 'fixed'" text type="danger" @click="handleDiff(row, 'fix')">修</el-button>
+                  <el-button v-if="row.status === 'pending'" text type="primary" @click="handleDiff(row, 'confirm')">核实</el-button>
+                  <el-button text @click="handleDiff(row, 'ignore')">忽略</el-button>
+                </template>
+                <span v-else class="muted">{{ row.status === 'fixed' ? '已修' : '已忽略' }}</span>
+              </template>
+            </el-table-column>
+            <template #empty><el-empty description="没有匹配的差异" :image-size="80" /></template>
+          </el-table>
+          <div class="pager">
+            <el-pagination
+              v-model:current-page="recon.diffQuery.current"
+              v-model:page-size="recon.diffQuery.size"
+              :page-sizes="[10, 20, 50]"
+              :total="recon.diffTotal"
+              layout="total, sizes, prev, pager, next"
+              @size-change="reloadDiffs"
+              @current-change="loadDiffs"
+            />
+          </div>
+        </el-card>
+      </el-tab-pane>
     </el-tabs>
 
     <!-- 单人钱包档案：详情接口回同一个 AdminWalletDTO，顺带最近 10 条流水 -->
@@ -1046,6 +1179,10 @@ import {
   fetchRechargePackages,
   saveRechargePackage,
   setRechargePackageStatus,
+  runWalletReconcile,
+  fetchReconRuns,
+  fetchReconDiffs,
+  handleReconDiff,
   setGiftStatus
 } from '@/api/admin'
 import { EMPTY_TEXT, displayValue, formatDateTime, formatListTime, formatNumber } from '@/utils/format'
@@ -1079,6 +1216,14 @@ const TX_TYPES = [
   { value: 'ai_video', label: 'AI 视频' }
 ]
 
+/** 对账差异类型：与后端 WalletReconDiff.TYPE_* 一致，人话标签供筛选下拉用 */
+const RECON_DIFF_TYPES = [
+  { value: 'BALANCE_MISMATCH', label: '余额与流水不符' },
+  { value: 'SNAPSHOT_BREAK', label: '余额快照断链' },
+  { value: 'RECHARGE_MISMATCH', label: '累计充值不符' },
+  { value: 'NEGATIVE_BALANCE', label: '负余额' }
+]
+
 const tab = ref('wallet')
 const overview = ref(null)
 const overviewLoading = ref(false)
@@ -1110,6 +1255,20 @@ const exporting = ref(false)
 const batch = reactive({ userIdsText: '', delta: '', reason: '', submitting: false, result: null })
 const freeze = reactive({ visible: false, submitting: false, userId: null, row: null, on: true, reason: '' })
 const flag = reactive({ visible: false, submitting: false, txId: null, row: null, status: 1, reason: '' })
+
+/* 钱包对账（V1.0.23）：历史与差错队列各自分页，首次点开「对账」页签才取数 */
+const recon = reactive({
+  running: false,
+  loaded: false,
+  runs: [],
+  runTotal: 0,
+  runsLoading: false,
+  runQuery: { current: 1, size: 20 },
+  diffs: [],
+  diffTotal: 0,
+  diffsLoading: false,
+  diffQuery: { status: undefined, diffType: undefined, userId: '', current: 1, size: 20 }
+})
 
 /** el-date-picker 的范围端点：开始那天取 00:00:00、结束那天取 23:59:59，不然「今天」会漏掉一整天 */
 const defaultTime = [new Date(2000, 0, 1, 0, 0, 0), new Date(2000, 0, 1, 23, 59, 59)]
@@ -1249,6 +1408,108 @@ function onTabChange(name) {
     loadAiPage()
   } else if (name === 'package' && !pkgLoaded.value) {
     loadPackages()
+  } else if (name === 'recon' && !recon.loaded) {
+    recon.loaded = true
+    loadRuns()
+    loadDiffs()
+  }
+}
+
+/* ==================== 钱包对账（V1.0.23） ==================== */
+
+function reconRunStatusLabel(status) {
+  return { running: '进行中', done: '已完成', failed: '失败' }[status] || status
+}
+function reconRunStatusType(status) {
+  return { running: 'warning', done: 'success', failed: 'danger' }[status] || 'info'
+}
+function reconDiffStatusLabel(status) {
+  return { pending: '待处理', confirmed: '已核实', fixed: '已修', ignored: '已忽略' }[status] || status
+}
+function reconDiffStatusType(status) {
+  return { pending: 'danger', confirmed: 'warning', fixed: 'success', ignored: 'info' }[status] || 'info'
+}
+function reconDiffTagType(diffType) {
+  return { BALANCE_MISMATCH: 'danger', SNAPSHOT_BREAK: 'warning', RECHARGE_MISMATCH: 'primary', NEGATIVE_BALANCE: 'danger' }[diffType] || 'info'
+}
+/** 只有余额不符与累计充值不符支持生成调整流水（与后端 applyFix 口径一致） */
+function reconCanFix(diffType) {
+  return diffType === 'BALANCE_MISMATCH' || diffType === 'RECHARGE_MISMATCH'
+}
+
+async function loadRuns() {
+  recon.runsLoading = true
+  try {
+    const page = await fetchReconRuns({ current: recon.runQuery.current, size: recon.runQuery.size })
+    recon.runs = page.records || []
+    recon.runTotal = Number(page.total) || 0
+  } catch {
+    // 提示已由 request.js 弹过；保留上一次结果
+  } finally {
+    recon.runsLoading = false
+  }
+}
+
+function reloadRuns() {
+  recon.runQuery.current = 1
+  loadRuns()
+}
+
+async function loadDiffs() {
+  recon.diffsLoading = true
+  try {
+    const page = await fetchReconDiffs({
+      status: recon.diffQuery.status || undefined,
+      diffType: recon.diffQuery.diffType || undefined,
+      userId: digitsOrUndefined(recon.diffQuery.userId),
+      current: recon.diffQuery.current,
+      size: recon.diffQuery.size
+    })
+    recon.diffs = page.records || []
+    recon.diffTotal = Number(page.total) || 0
+  } catch {
+    // 同上
+  } finally {
+    recon.diffsLoading = false
+  }
+}
+
+function reloadDiffs() {
+  recon.diffQuery.current = 1
+  loadDiffs()
+}
+
+async function runReconcile() {
+  recon.running = true
+  try {
+    const run = await runWalletReconcile()
+    ElMessage.success(`对账完成：扫描 ${run.checkedUsers} 人，发现 ${run.diffCount} 条差异`)
+    reloadRuns()
+    reloadDiffs()
+  } catch {
+    // 抢不到锁（13030）等失败已由接口层弹提示
+  } finally {
+    recon.running = false
+  }
+}
+
+async function handleDiff(row, action) {
+  const label = { confirm: '标记为已核实', ignore: '忽略', fix: '生成调整流水' }[action] || action
+  const tip = action === 'fix'
+    ? `将对用户 #${row.userId} 的「${row.diffTypeLabel || row.diffType}」生成调整流水（不改余额、只补账本或拉平计数），确认？`
+    : `确认${label}这条差异？`
+  try {
+    await ElMessageBox.confirm(tip, '处置确认', { type: action === 'fix' ? 'warning' : 'info' })
+  } catch {
+    return
+  }
+  try {
+    await handleReconDiff(row.id, action)
+    ElMessage.success('已处置')
+    loadDiffs()
+    loadRuns()
+  } catch {
+    // 提示已由 request.js 弹过
   }
 }
 

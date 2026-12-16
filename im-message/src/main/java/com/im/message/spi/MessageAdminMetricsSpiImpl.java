@@ -16,13 +16,15 @@ import java.util.List;
 /**
  * 消息模块贡献给后台看板的数字。
  *
- * <p><b>只报增量，不报总量</b>：{@code im_message} 是全库最大的一张表，
- * {@code SELECT COUNT(*)} 在 InnoDB 上是把二级索引整页扫一遍，行数上千万时一次查询就是几秒起步，
- * 而看板是每次刷新都要算的——后台那 60 秒缓存拦不住「每小时被打开十次」的持续压力。
- * 所以两条指标都带 {@code send_time} 范围，走 {@code idx_send_time}，代价与时间窗口成正比、与表总量无关。
+ * <p>三条指标里「今日」「近 7 天」两条带 {@code send_time} 范围，走 {@code idx_send_time}，
+ * 代价与时间窗口成正比、与表总量无关。
  *
- * <p>什么时候需要总量（比如「平台累计消息数」）：正解是建一张按日汇总表让离线任务累加，
- * 而不是在这里补一条全表 COUNT。这条取舍就是留给后来的待办。
+ * <p><b>「消息总数」是全表 COUNT，代价要写明白</b>：{@code im_message} 是全库最大的一张表，
+ * {@code SELECT COUNT(*)} 在 InnoDB 上是把二级索引整页扫一遍，行数上千万时一次查询就是几秒起步。
+ * 之所以仍然加上，是后台看板需要「平台累计消息量」这个头牌数字；它靠上层那 60 秒聚合缓存
+ * （{@code im.admin.dashboard-cache-seconds}）兜住刷新压力，只有人手点「强制刷新」才真跑一遍。
+ * 一旦消息表上了百万级，正解是改读一张按日汇总表让离线任务累加总量，而不是每次刷新都硬扫——
+ * 这条取舍就是留给后来的待办。
  *
  * <p>类名带模块前缀是必需的，原因见 {@code AdminMetricsSpi} 接口注释。
  */
@@ -49,7 +51,10 @@ public class MessageAdminMetricsSpiImpl implements AdminMetricsSpi {
     public List<AdminMetricDTO> metrics() {
         LocalDateTime todayStart = LocalDate.now().atStartOfDay();
         LocalDateTime weekStart = todayStart.minusDays(TREND_DAYS - 1L);
-        List<AdminMetricDTO> metrics = new ArrayList<>(2);
+        List<AdminMetricDTO> metrics = new ArrayList<>(3);
+        metrics.add(metric("totalMessages", "消息总数",
+                messageMapper.selectCount(Wrappers.<Message>lambdaQuery()),
+                "全表累计消息数，走后台 60 秒聚合缓存；数据量上百万后应改读按日汇总表而非全表 COUNT"));
         metrics.add(metric("todayMessages", "今日新增消息",
                 messageMapper.selectCount(Wrappers.<Message>lambdaQuery()
                         .ge(Message::getSendTime, todayStart)),

@@ -357,6 +357,26 @@ public class CallSignalingService {
         }
     }
 
+    /**
+     * 看板用：此刻处于 ACTIVE（已接通）的 1v1 通话数。
+     *
+     * <p>与 {@link #sweepExpired()} 同口径扫 {@code im:call:state:*}（并发量级个位数），
+     * 只数已接通的，振铃中的不计入「通话中」——那是还没建立的一路，不算正在通话。
+     */
+    public long activeCount() {
+        if (!imProperties.getCall().isEnabled()) {
+            return 0L;
+        }
+        long n = 0L;
+        for (String key : redisUtil.keys(STATE_PREFIX + "*")) {
+            CallState state = redisUtil.getObject(key, CallState.class);
+            if (state != null && STATE_ACTIVE.equals(state.getState())) {
+                n++;
+            }
+        }
+        return n;
+    }
+
     private void notifyTimeout(CallState state) {
         // 振铃超时：通知主叫「无应答」，通知被叫其余设备「停止振铃」
         signalFailed(state.getCallerUserId(), state.getCallerDeviceId(), state.getCallId(), "timeout");

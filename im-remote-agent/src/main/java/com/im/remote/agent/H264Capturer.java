@@ -284,7 +284,7 @@ public final class H264Capturer {
         // 尺寸写死为已算好的偶数：4:2:0 要求宽高皆为偶数，交给 ffmpeg 的 -2 自动取整
         // 会让我这边 meta 里的 w/h 和真实码流差 2 像素，画布对不上就是持续错位
         cmd.add("-vf");
-        cmd.add("scale=" + outWidth + ":" + outHeight + ":flags=bicubic");
+        cmd.add("scale=" + outWidth + ":" + outHeight + ":flags=lanczos");
         cmd.add("-g");
         cmd.add(String.valueOf(Math.max(1, Math.min(fps, 30)) * 2));
         // 无 B 帧 = 无重排延迟，控制端拿到一帧就能立刻画一帧
@@ -301,6 +301,9 @@ public final class H264Capturer {
     /**
      * 各编码器的参数串。硬件档用「质量上限 + 码率封顶」的组合：屏幕内容（大量静止 +
      * 偶发文字变化）按固定码率编要么糊要么浪费，恒定质量更贴合实际带宽。
+     *
+     * <p>cq/global_quality 取 22（旧值 28）：传输分辨率提到 1080p 后，28 在文字边缘会
+     * 出现可见的块状噪点，22 才能接近视频通话投屏的锐利度；码率封顶由 h264.bitrate（默认 8Mbps）决定。
      */
     private List<String> encoderArgs(int fps) {
         int bitrate = Math.max(200_000, config.h264Bitrate());
@@ -314,7 +317,7 @@ public final class H264Capturer {
                 args.add("-rc");
                 args.add("vbr");
                 args.add("-cq");
-                args.add("28");
+                args.add("22");
                 args.add("-b:v");
                 args.add("0");
                 args.add("-maxrate");
@@ -326,7 +329,7 @@ public final class H264Capturer {
                 args.add("-c:v");
                 args.add("h264_qsv");
                 args.add("-global_quality");
-                args.add("28");
+                args.add("22");
                 args.add("-maxrate");
                 args.add(String.valueOf(bitrate));
             }
@@ -334,7 +337,7 @@ public final class H264Capturer {
                 args.add("-c:v");
                 args.add("h264_amf");
                 args.add("-quality");
-                args.add("balanced");
+                args.add("quality");
                 args.add("-maxrate");
                 args.add(String.valueOf(bitrate));
             }

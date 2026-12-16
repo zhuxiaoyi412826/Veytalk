@@ -6,6 +6,9 @@ import com.im.common.domain.AdminAiWalletUsageDTO;
 import com.im.common.domain.AdminBatchAdjustResultDTO;
 import com.im.common.domain.AdminGiftDTO;
 import com.im.common.domain.AdminRechargePackageDTO;
+import com.im.common.domain.AdminReconDiffDTO;
+import com.im.common.domain.AdminReconDiffQueryDTO;
+import com.im.common.domain.AdminReconRunDTO;
 import com.im.common.domain.AdminWalletDTO;
 import com.im.common.domain.AdminWalletOverviewDTO;
 import com.im.common.domain.AdminWalletQueryDTO;
@@ -188,4 +191,42 @@ public interface AdminWalletSpi {
      * 历史充值流水（refId=packageId）不受影响。{@code packageId} 不存在时返回 {@code null}。
      */
     AdminRechargePackageDTO setPackageStatus(Long packageId, boolean onShelf);
+
+    /* ==================== 钱包内部自洽对账（V1.0.23，复用 system:wallet，不新增权限点） ==================== */
+
+    /**
+     * 手动跑一轮「流水↔余额」内部自洽对账（不受 {@code wallet.reconcile-enabled} 开关限制，
+     * 便于后台随时核对）。全程只读钱包与流水、只往对账两张表写，<b>绝不改 balance</b>。
+     *
+     * <p>并发保护：同一时刻只允许一轮在跑（实现方抢 Redis 锁 {@code im:wallet:recon:lock}），
+     * 抢不到抛 {@code WALLET_RECONCILE_RUNNING}，避免两轮同时写差异表。
+     *
+     * @param adminId 操作人用户 ID，落进批次 {@code operator_id}
+     * @return 本轮批次汇总（含查了多少人、发现多少差异）
+     */
+    AdminReconRunDTO reconcileNow(Long adminId);
+
+    /** 对账批次历史翻页，按 {@code id DESC}（最新一轮在前）。 */
+    PageResult<AdminReconRunDTO> pageReconRuns(long current, long size);
+
+    /** 差错队列翻页，按 {@code id DESC}（最新发现的在前），过滤项见 {@link AdminReconDiffQueryDTO}。 */
+    PageResult<AdminReconDiffDTO> pageReconDiffs(AdminReconDiffQueryDTO query);
+
+    /**
+     * 处置一条差异（后台人工，不改钱的三条路）。
+     *
+     * <p>{@code action} 取值：{@code confirm}（标记已核实）/{@code ignore}（判为噪声）/
+     * {@code fix}（生成调整流水）。
+     *
+     * <p>{@code fix} 是这里唯一碰余额的动作，但走的仍是 {@link #adjust} 那段「条件 UPDATE +
+     * 同事务补一条 {@code type=adjust} 流水」的既有代码——把余额拉平到流水推算的应有值，
+     * 回填 {@code fix_tx_id}、状态置 {@code fixed}。<b>原账本行一个字不动</b>，处置动作本身也是一笔可追溯的流水。
+     *
+     * @param diffId  差异 ID
+     * @param action  confirm / ignore / fix
+     * @param remark  人工结论，非空则覆写 {@code remark}；空则保留自动判据说明
+     * @param adminId 操作人，写进流水备注与差异 {@code operator_id}
+     * @return 处置后的差异行
+     */
+    AdminReconDiffDTO handleReconDiff(Long diffId, String action, String remark, Long adminId);
 }

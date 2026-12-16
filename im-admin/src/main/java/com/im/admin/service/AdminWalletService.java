@@ -9,6 +9,9 @@ import com.im.common.domain.AdminGiftDTO;
 import com.im.common.domain.AdminGiftRecordDTO;
 import com.im.common.domain.AdminGiftRecordQueryDTO;
 import com.im.common.domain.AdminRechargePackageDTO;
+import com.im.common.domain.AdminReconDiffDTO;
+import com.im.common.domain.AdminReconDiffQueryDTO;
+import com.im.common.domain.AdminReconRunDTO;
 import com.im.common.domain.AdminWalletDTO;
 import com.im.common.domain.AdminWalletOverviewDTO;
 import com.im.common.domain.AdminWalletQueryDTO;
@@ -192,6 +195,44 @@ public class AdminWalletService {
         }
         log.info("[后台钱包管理] 套餐{}: packageId={}", onShelf ? "上架" : "下架", packageId);
         return pkg;
+    }
+
+    /* ==================== 钱包内部自洽对账（V1.0.23） ==================== */
+
+    /**
+     * 手动跑一轮对账：不受 {@code wallet.reconcile-enabled} 开关限制，便于后台随时核对。
+     *
+     * <p>全程只读钱包与流水、只往对账两张表写，绝不改 balance；抢不到互斥锁（已有一轮在跑）
+     * 时实现方抛 {@code WALLET_RECONCILE_RUNNING}。
+     */
+    public AdminReconRunDTO reconcileNow(Long adminId) {
+        AdminReconRunDTO run = requireWalletSpi().reconcileNow(adminId);
+        log.info("[后台对账] 手动触发: admin={}, batch={}, 扫描={}, 差异={}",
+                adminId, run.getBatchNo(), run.getCheckedUsers(), run.getDiffCount());
+        return run;
+    }
+
+    /** 对账批次历史翻页 */
+    public PageResult<AdminReconRunDTO> pageReconRuns(long current, long size) {
+        return requireWalletSpi().pageReconRuns(current, size);
+    }
+
+    /** 差错队列翻页 */
+    public PageResult<AdminReconDiffDTO> pageReconDiffs(AdminReconDiffQueryDTO query) {
+        return requireWalletSpi().pageReconDiffs(query);
+    }
+
+    /**
+     * 处置一条差异：{@code confirm} 已核实 / {@code ignore} 忽略 / {@code fix} 生成调整流水。
+     *
+     * <p>{@code fix} 是唯一碰账本的动作，且走的是「补一条不改余额的调整流水」或「拉平累计充值计数」，
+     * 详见 {@code WalletReconcileService#handleDiff}。操作人由本层从 {@code SecurityUtil} 取后传下去。
+     */
+    public AdminReconDiffDTO handleReconDiff(Long diffId, String action, String remark, Long adminId) {
+        BusinessException.throwIf(diffId == null, ResultCode.BAD_REQUEST, "差异 ID 必填");
+        AdminReconDiffDTO diff = requireWalletSpi().handleReconDiff(diffId, action, remark, adminId);
+        log.info("[后台对账] 处置差异: diffId={}, action={}, admin={}", diffId, action, adminId);
+        return diff;
     }
 
     private AdminWalletSpi requireWalletSpi() {

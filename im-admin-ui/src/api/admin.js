@@ -324,6 +324,25 @@ export function deleteWork(type, id) {
   return http.delete(`/admin/work/${type}/${id}`)
 }
 
+/* ---------- 小说「书籍维度」（仅 novel 板块，端点 /api/admin/novel/book/**，权限复用 system:novel:manage） ----------
+ * 书是小说独有的一层：书城按书展示，一本书下挂多章。后台这里做书籍列表 / 查看某书章节 /
+ * 编辑书籍（改名/改分类/上下架）。刻意不做书籍级删除：下架走 PUT status=2，真要删内容仍走上面章节级 deleteWork。 */
+
+/** 书籍列表：含已下架（status=2）；keyword 按书名模糊、纯数字时额外认书 ID / 作者 ID；不含正文 */
+export function fetchNovelBooks(params) {
+  return http.get('/admin/novel/book/page', { params })
+}
+
+/** 某本书的章节：按导入顺序（雪花 ID 升序），含已下架章节，不含正文 */
+export function fetchNovelBookChapters(bookId) {
+  return http.get(`/admin/novel/book/${bookId}/chapters`)
+}
+
+/** 编辑书籍：只改传了值的字段（null 不改）——书名 / 分类 / 上下架（status 1 上架 2 下架） */
+export function updateNovelBook(id, body) {
+  return http.put(`/admin/novel/book/${id}`, body)
+}
+
 /* ---------- 作品分类字典（四板块共用一张表，按 type 取本板块那一段） ---------- */
 
 /** 分类列表：含停用项，按 sort 升序；type 也认 video，所以视频那一屏不必改调用 */
@@ -784,6 +803,31 @@ export function setRechargePackageStatus(packageId, onShelf) {
   return http.post(`/admin/wallet/package/${packageId}/status`, null, { params: { onShelf } })
 }
 
+/* ==================== 钱包内部自洽对账（V1.0.23，沿用权限点 system:wallet） ==================== */
+
+/**
+ * 立即对账：手动跑一轮「流水↔余额」内部自洽对账，只发现差异不改余额。
+ * 已有一轮在跑时后端回 13030（接口层弹提示）。
+ */
+export function runWalletReconcile() {
+  return http.post('/admin/wallet/reconcile/run')
+}
+
+/** 对账批次历史翻页，params { current, size } */
+export function fetchReconRuns(params) {
+  return http.get('/admin/wallet/reconcile/runs', { params })
+}
+
+/** 差错队列翻页，params { status?, diffType?, runId?, userId?, current, size } */
+export function fetchReconDiffs(params) {
+  return http.get('/admin/wallet/reconcile/diffs', { params })
+}
+
+/** 处置一条差异：action=confirm/ignore/fix，remark 可空 */
+export function handleReconDiff(diffId, action, remark) {
+  return http.post(`/admin/wallet/reconcile/diff/${diffId}/handle`, null, { params: { action, remark } })
+}
+
 /* ==================== AI 面试记录（四期第五批，权限点 system:interview） ==================== */
 
 /** 场次台账：进行中的恒排最前；列表行不带问答与事件正文，细节在单场档案里 */
@@ -806,17 +850,17 @@ export function fetchInterviewOverview() {
 
 /* ==================== AI 用量管控（四期第六批，权限点 system:ai:guard） ==================== */
 
-/** 护栏运行态（开关/预算）+ 全历史与今日的次数/耗时/人数 + 烧钱榜前 10 人 */
+/** 护栏运行态（开关）+ 全历史与今日的次数/耗时/token 总数/人数 + 封禁人数 */
 export function fetchAiOverview() {
   return http.get('/admin/ai/overview')
 }
 
-/** 按人聚合翻页：累计耗时倒序；params: userId / bannedOnly / current / size */
+/** 按人聚合翻页：累计耗时倒序；params: userName（模糊）/ userId / bannedOnly / current / size */
 export function fetchAiUserPage(params) {
   return http.get('/admin/ai/users', { params })
 }
 
-/** 调用明细翻页：params: userId / scene / success / current / size */
+/** 调用明细翻页：params: userId / scene / success / sort（time_desc 缺省 | time_asc | tokens_desc | tokens_asc）/ current / size */
 export function fetchAiUsagePage(params) {
   return http.get('/admin/ai/usage', { params })
 }
@@ -833,7 +877,7 @@ export function unbanAiUser(userId) {
 
 /**
  * 大模型 token 消耗统计（V1.0.14）：一次回总量 + 分场景 + 按人倒序（前 10）。
- * params: startTime / endTime（yyyy-MM-ddTHH:mm:ss，不传即全历史）、scene / userId 可选。
+ * params: startTime / endTime（yyyy-MM-ddTHH:mm:ss，不传即全历史）、scene / userId / userName（模糊）可选。
  */
 export function fetchAiTokens(params) {
   return http.get('/admin/ai/tokens', { params })
@@ -1292,4 +1336,32 @@ export function fetchAdminAuditDetail(id) {
 /** 哈希链验真：返回 AuditVerifyVO（ok / total / checked / brokenSeq / brokenType / message） */
 export function verifyAdminAuditChain() {
   return http.post('/admin/audit/verify')
+}
+
+/* ==================== 全板块作品评论管理（V1.0.22，权限点 136 system:comment:manage） ==================
+ *
+ * 跨 video/image/music/article/novel/novel_book 六板块同表（im_work_comment）的治理队列。
+ * 前缀是 /admin/comment，独立于 /admin/work——后者有 /{type}/page，评论并进去会与 type=comment 歧义。
+ * 评论 ID 是全局雪花、跨板块唯一，故 block/unblock/delete 只收 id，不再带 board。
+ * 跑完 V1.0.22 必须清 im:auth:perm:*，否则已登录的 admin 这一屏是 1003。
+ */
+
+/** 评论翻页：入参 board / targetId / userId / status / keyword / current / size；不传 board 即全站待处理 */
+export function fetchWorkCommentPage(params) {
+  return http.get('/admin/comment/page', { params })
+}
+
+/** 屏蔽评论：置 status=2，<b>对一级评论连带屏蔽其下全部回复</b>；reason 只进服务端审计日志 */
+export function blockWorkComment(id, reason) {
+  return http.post(`/admin/comment/${id}/block`, null, { params: { reason } })
+}
+
+/** 取消屏蔽：置回 status=1，连带恢复被一并屏蔽的回复；幂等 */
+export function unblockWorkComment(id) {
+  return http.post(`/admin/comment/${id}/unblock`)
+}
+
+/** 删除评论：逻辑删，<b>删一级评论连带删其下全部回复</b>；不可恢复 */
+export function deleteWorkComment(id) {
+  return http.delete(`/admin/comment/${id}`)
 }

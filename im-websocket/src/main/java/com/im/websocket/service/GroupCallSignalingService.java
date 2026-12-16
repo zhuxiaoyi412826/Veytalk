@@ -490,6 +490,32 @@ public class GroupCallSignalingService {
     /* ==================== 定时清扫：邀请无应答、通话超长、空房 ==================== */
 
     /**
+     * 看板用：此刻处于 ACTIVE（至少一人已接通）的群通话路数。
+     *
+     * <p>与 {@link #sweepExpired()} 同口径扫 {@code im:gcall:state:*}（并发量级个位数），
+     * 只数含 ACTIVE 成员的，纯 PENDING（刚发起还没人接）不计入「进行中」。
+     */
+    public long activeCount() {
+        ImProperties.Call call = imProperties.getCall();
+        if (!call.isEnabled() || !call.isGroupEnabled()) {
+            return 0L;
+        }
+        long n = 0L;
+        for (String key : redisUtil.keys(STATE_PREFIX + "*")) {
+            GroupCallState state = redisUtil.getObject(key, GroupCallState.class);
+            if (state == null || state.getMembers() == null) {
+                continue;
+            }
+            boolean live = state.getMembers().stream()
+                    .anyMatch(m -> STATUS_ACTIVE.equals(m.getStatus()));
+            if (live) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    /**
      * 每 5 秒扫一遍进行中的群通话。必须有这一趟：超时是「没有任何信令进来」时才发生的事件，
      * 帧驱动永远等不到触发点；TTL 能让 Redis 自己过期，但过期同时要给在线其余人推一帧，
      * 否则界面上会一直留着「等待接听」或一个已经没人看的通话条。

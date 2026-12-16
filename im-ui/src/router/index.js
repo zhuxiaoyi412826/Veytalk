@@ -130,6 +130,19 @@ const routes = [
     component: () => import('@/views/GroupJoin.vue'),
     meta: { title: '申请入群' }
   },
+  // 小说书籍化：章节页与阅读页都是独立整屏（不进主布局），沉浸式读书记体验，可收藏/后退深链
+  {
+    path: '/novel/book/:bookId',
+    name: 'novel-book',
+    component: () => import('@/views/NovelBook.vue'),
+    meta: { title: '书籍章节' }
+  },
+  {
+    path: '/novel/read/:chapterId',
+    name: 'novel-read',
+    component: () => import('@/views/NovelRead.vue'),
+    meta: { title: '小说阅读' }
+  },
   // 未匹配到的地址一律回主界面：手输错地址比看到一个空白 404 页更有用
   { path: '/:pathMatch(.*)*', redirect: { name: 'chat' } }
 ]

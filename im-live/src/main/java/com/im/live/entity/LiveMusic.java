@@ -37,6 +37,11 @@ public class LiveMusic extends BaseEntity {
     /** 状态：已下架（不展示） */
     public static final int STATUS_OFF = 2;
 
+    /** 隐藏：公开（缺省，所有人可见） */
+    public static final int HIDDEN_NO = 0;
+    /** 隐藏：仅本人可见（作者自助开关，公开分页/详情对非作者不可见） */
+    public static final int HIDDEN_YES = 1;
+
     @TableId(type = IdType.ASSIGN_ID)
     private Long id;
 
@@ -73,7 +78,13 @@ public class LiveMusic extends BaseEntity {
     /** 播放次数（每次点开 +1，非去重） */
     private Integer playCount;
 
+    /** 点赞数（V1.0.21，im_work_like 同事务原子 ±1 反范式计数） */
+    private Integer likeCount;
+
     private Integer status;
+
+    /** 隐藏：0 公开 1 仅本人可见（作者自助开关，与后台下架 status=2 正交） */
+    private Integer hidden;
 
     /** 是否本人上传（决定前端能否编辑/删除） */
     public boolean ownedBy(Long userId) {

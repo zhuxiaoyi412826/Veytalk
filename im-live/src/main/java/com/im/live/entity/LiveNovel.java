@@ -34,10 +34,17 @@ public class LiveNovel extends BaseEntity {
     @Serial
     private static final long serialVersionUID = 1L;
 
+    /** 状态：草稿（V1.0.21，仅章节行用：不公开、作者自己可见可编辑，手动或到 publishAt 转正常） */
+    public static final int STATUS_DRAFT = 0;
     /** 状态：正常（在信息流展示） */
     public static final int STATUS_NORMAL = 1;
     /** 状态：已下架（不展示） */
     public static final int STATUS_OFF = 2;
+
+    /** 隐藏：公开（缺省，所有人可见） */
+    public static final int HIDDEN_NO = 0;
+    /** 隐藏：仅本人可见（作者自助开关；书隐藏时服务层级联同步章节行） */
+    public static final int HIDDEN_YES = 1;
 
     /**
      * 正文字符上限：约等于一部中篇小说的量。超限直接拒绝并提示分篇，
@@ -51,7 +58,23 @@ public class LiveNovel extends BaseEntity {
     /** 作者用户 ID */
     private Long uploaderId;
 
+    /**
+     * 所属书籍 ID（{@code im_live_novel_book.id}）；{@code 0} 表示单篇（手写单章或未被归组的存量），
+     * 在书城作为「单章书」展示。一本书的多章靠本列归组，章内顺序看 {@link #sort}。
+     */
+    private Long bookId;
+
+    /**
+     * 书内显示顺序（V1.0.20）：存量按 id 序回填成 10/20/30…（步长留空隙，中间插入取两邻
+     * 中点不动其余行，空隙耗尽由服务层在事务内重排该书）。列表一律 {@code ORDER BY sort, id}：
+     * {@code 0} 只是未回填/缺省的兜底值，sort 相同时回退雪花 {@link #id} 升序即创建先后。
+     */
+    private Integer sort;
+
     private String title;
+
+    /** 所属分卷名（V1.0.21 volume 列，章内两级分组：章节网格按首次出现序插卷标题行）；NULL/空=无卷 */
+    private String volume;
 
     /** 分类（小说板块二级分类标签，如 玄幻/悬疑推理…），缺省 综合 */
     private String category;
@@ -61,6 +84,12 @@ public class LiveNovel extends BaseEntity {
 
     /** Markdown 正文（列表接口不返回，只在详情取） */
     private String content;
+
+    /** 作者有话说（V1.0.21 author_note 列）：章末附言，与正文分开存储、分开编辑 */
+    private String authorNote;
+
+    /** 草稿定时发布时间（V1.0.21 publish_at 列）：status=0 且到点由定时任务转正式发布；NULL=不设定时 */
+    private java.time.LocalDateTime publishAt;
 
     /** 字数，服务端按正文去空白后的字符数现算 */
     private Integer wordCount;
@@ -77,7 +106,13 @@ public class LiveNovel extends BaseEntity {
     /** 阅读次数（每次打开详情 +1，非去重） */
     private Integer playCount;
 
+    /** 点赞数（V1.0.21，im_work_like 同事务原子 ±1 反范式计数；单篇与章节共用） */
+    private Integer likeCount;
+
     private Integer status;
+
+    /** 隐藏：0 公开 1 仅本人可见（作者自助开关；书隐藏时服务层级联同步章节行） */
+    private Integer hidden;
 
     /** 是否本人上传（决定前端能否编辑/删除） */
     public boolean ownedBy(Long userId) {

@@ -14,28 +14,45 @@
  * 上方起一个播放条，同时只有一个源在取内容，行为也与视频板块一致。
  */
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Delete, Document, EditPen, Picture, Search } from '@element-plus/icons-vue'
+import { Document, Picture, Search } from '@element-plus/icons-vue'
 import {
+  appendNovelChapters,
+  createNovelBook,
   createWork,
   deleteWork,
+  fetchNovelBookPage,
   fetchWorkCategories,
   fetchWorkDetail,
   fetchWorkPage,
+  offlineNovelBook,
   reportWorkPlay,
-  updateWork
+  updateNovelBookCategory,
+  updateNovelBookHidden,
+  updateWork,
+  updateWorkCategory,
+  updateWorkHidden
 } from '@/api/work'
 import { uploadFileSmart } from '@/api/file'
+import { fetchTarget, recordHistory, toggleFavorite } from '@/api/interaction'
 import { mediaUrl, readAudioDuration } from '@/utils/media'
 import {
   IMPORT_CONFIRM_COUNT,
   IMPORT_MAX_BYTES,
-  composeTitle,
   decodeText,
   splitIntoPieces
 } from '@/utils/novelImport'
 import { guardImage } from '@/utils/nsfw'
+import { getBookmark } from '@/utils/novelReader'
 import UserAvatar from '@/components/UserAvatar.vue'
+import WorkCollectList from '@/components/WorkCollectList.vue'
+import WorkCommentDialog from '@/components/WorkCommentDialog.vue'
+import WorkInteractBar from '@/components/WorkInteractBar.vue'
+import { useAuthStore } from '@/stores/auth'
+
+const router = useRouter()
+const auth = useAuthStore()
 
 const props = defineProps({
   /** 板块标识，同时决定接口前缀与卡片形态 */
@@ -48,6 +65,8 @@ const ALBUM_MIN = 1
 const ALBUM_MAX = 9
 /** 小说正文上限，与后端 LiveNovel.CONTENT_MAX 对齐；超了服务端也会拒，这里给个更友好的提示 */
 const CONTENT_MAX = 200000
+/** 整本导入分批追加的批量阈值（累计正文字符数）：单请求正文过大易触发网关/nginx 体积限制，约 1.5M 字符切一批 */
+const BATCH_CHARS = 1500000
 
 const type = computed(() => props.type)
 const label = computed(() => LABEL[type.value] || '作品')
@@ -62,6 +81,22 @@ const CHANNELS = [
   { key: 'mine', label: '我的' }
 ]
 const channel = ref('featured')
+/* 「我的」频道下的三个子页签（V1.0.21）：我的作品 / 收藏 / 历史记录。
+ * 收藏/历史列表按板块过滤（小说含书与单篇两种 board），复用全板块通用的 WorkCollectList。 */
+const MINE_TABS = [
+  { key: 'works', label: '我的作品' },
+  { key: 'favorites', label: '收藏' },
+  { key: 'history', label: '历史记录' }
+]
+const mineTab = ref('works')
+/** 收藏/历史列表的 board 过滤：小说页同时看书籍与单篇 */
+const listBoard = computed(() => (isNovel.value ? 'novel,novel_book' : type.value))
+const collectRef = ref(null)
+
+function switchMineTab(key) {
+  if (mineTab.value === key) return
+  mineTab.value = key
+}
 /** 分类兜底值：接口异常时分类栏不至于空掉（拉到非空则整体替换），与视频板块同一策略 */
 const FALLBACK_CATS = {
   image: ['综合', '风景', '人像', '美食', '动物', '建筑', '插画', '生活记录'],
@@ -96,8 +131,14 @@ async function loadWorks() {
     if (filter.category && filter.category !== '全部') params.category = filter.category
     const kw = filter.keyword.trim()
     if (kw) params.keyword = kw
-    const page = await fetchWorkPage(type.value, params)
-    works.value = page?.records || []
+    // 小说板块按「书」翻页（书 ∪ 单篇伪装成的单章书），其余板块仍按作品条翻页
+    const page = isNovel.value ? await fetchNovelBookPage(params) : await fetchWorkPage(type.value, params)
+    let records = page?.records || []
+    if (isNovel.value) {
+      // 书卡片没有统一的 id 列：真书用 bookId、单篇用 novelId，这里归一出一个 id 供 :key 与后续操作复用
+      records = records.map((b) => ({ ...b, id: b.bookId ?? b.novelId }))
+    }
+    works.value = records
     query.total = page?.total || 0
   } catch {
     // request.js 已弹过提示
@@ -109,6 +150,7 @@ async function loadWorks() {
 function switchChannel(key) {
   if (channel.value === key) return
   channel.value = key
+  mineTab.value = 'works'
   query.current = 1
   loadWorks()
 }
@@ -149,6 +191,8 @@ function fmtSize(bytes) {
 function badgeText(w) {
   if (isImage.value) return `${w.imageCount || 1} 图`
   if (isMusic.value) return fmtDuration(w.duration)
+  // 小说书卡片：多章书显示章数、单篇显示字数，一眼分辨“一本”还是“一篇”
+  if (isNovel.value && (w.chapterCount || 0) > 1) return `${w.chapterCount} 章`
   return `${w.wordCount || 0} 字`
 }
 
@@ -187,6 +231,7 @@ function openAlbum(w) {
   albumIndex.value = 0
   albumVisible.value = true
   reportWorkPlay(type.value, w.id)
+  recordHistory({ board: 'image', targetId: w.id })
   w.playCount = (w.playCount || 0) + 1
 }
 
@@ -214,6 +259,7 @@ function openPlayer(w) {
   playingMusic.value = w
   if (changed) {
     reportWorkPlay(type.value, w.id)
+    recordHistory({ board: 'music', targetId: w.id })
     w.playCount = (w.playCount || 0) + 1
   }
 }
@@ -250,76 +296,206 @@ watch(audioSrc, (src) => {
   }
 })
 
-/* ---------- 小说：阅读弹层 ---------- */
-const readVisible = ref(false)
-const readLoading = ref(false)
-const reading = ref(null)
-
-/** 阅读器字号档：A-/A/A+ 调整，落 localStorage 下次打开还是这个大小（无痕模式存储会抛，try/catch 降级为不记忆） */
-const FONT_STEPS = [16, 18, 20, 22, 24]
-const FONT_DEFAULT = 18
-const FONT_KEY = 'im-novel-font'
-function readFont() {
-  try {
-    return Number(localStorage.getItem(FONT_KEY)) || FONT_DEFAULT
-  } catch {
-    return FONT_DEFAULT
-  }
-}
-function writeFont(size) {
-  try {
-    localStorage.setItem(FONT_KEY, String(size))
-  } catch {
-    // 无痕模式写不进就不记忆，字号本次会话内仍生效
-  }
-}
-const novelFont = ref(readFont())
-function stepFont(delta) {
-  const i = FONT_STEPS.indexOf(novelFont.value)
-  const next = FONT_STEPS[Math.min(FONT_STEPS.length - 1, Math.max(0, (i === -1 ? 1 : i) + delta))]
-  novelFont.value = next
-  writeFont(next)
-}
-function resetFont() {
-  novelFont.value = FONT_DEFAULT
-  writeFont(FONT_DEFAULT)
-}
-
-/** 纯文本段落：按行切、去空行；旧版导入首行拼的 `## 篇名` Markdown 标题行在这里剩掉（兼容存量数据） */
-const novelParagraphs = computed(() => {
-  const content = reading.value && reading.value.content
-  if (!content) {
-    return []
-  }
-  return content
-    .split('\n')
-    .map((l) => l.trim())
-    .filter((l) => l && !/^#{1,6}\s/.test(l))
-})
-
 /**
- * 点开才取正文：列表响应刻意不含 LONGTEXT，正文与阅读数都由这一次详情请求带回来，
- * 所以这里不能再补 reportWorkPlay，否则计数翻倍。
+ * 卡片点击分发：图片开图集、音乐起播放条；
+ * 小说不再就地开弹层——单篇直进阅读页、整书进章节页，都是独立全屏路由（浏览器可收藏/后退）。
  */
-async function openRead(w) {
-  readVisible.value = true
-  readLoading.value = true
-  reading.value = null
-  try {
-    reading.value = await fetchWorkDetail(type.value, w.id)
-    w.playCount = (w.playCount || 0) + 1
-  } catch {
-    readVisible.value = false
-  } finally {
-    readLoading.value = false
-  }
-}
-
-/** 卡片点击分发：图片开图集、音乐起播放条、小说开阅读弹层 */
 function onCardClick(w) {
   if (isImage.value) openAlbum(w)
   else if (isMusic.value) openPlayer(w)
-  else openRead(w)
+  else if (w.novelId) router.push({ name: 'novel-read', params: { chapterId: w.novelId } })
+  else router.push({ name: 'novel-book', params: { bookId: w.bookId } })
+}
+
+/* ---------- 互动（V1.0.21）：卡片 board、评论弹层、收藏/历史点击回看 ---------- */
+/** 卡片对应的互动 board：小说书卡片是真书（novel_book）或单篇（novel），其余板块即 type */
+function cardBoard(w) {
+  if (!isNovel.value) return type.value
+  return w.novelId ? 'novel' : 'novel_book'
+}
+
+const cmtVisible = ref(false)
+const cmtBoard = ref('')
+const cmtId = ref(null)
+const cmtTitle = ref('')
+
+function openComments(board, id, title) {
+  cmtBoard.value = board
+  cmtId.value = id
+  cmtTitle.value = `评论 · ${title || ''}`
+  cmtVisible.value = true
+}
+
+/**
+ * 收藏/历史行点击：先现查目标的打开字段（快照不含 imageUrls/fileUrl），再就地开弹层；
+ * 小说两级由 WorkCollectList 自己走路由，article/video 归属其它组件管，提示后不强行跨板弹。
+ * 目标已删（NOT_FOUND）时提示并刷新列表，死行不再留着误导用户。
+ */
+async function onCollectOpen(item) {
+  try {
+    const t = await fetchTarget(item.board, item.targetId)
+    if (item.board === 'image' && isImage.value) {
+      albumWork.value = { id: t.id, title: t.title, coverUrl: t.coverUrl, imageUrls: t.imageUrls || [], playCount: 0 }
+      albumIndex.value = 0
+      albumVisible.value = true
+      recordHistory({ board: 'image', targetId: t.id })
+    } else if (item.board === 'music' && isMusic.value) {
+      openPlayer({ id: t.id, title: t.title, coverUrl: t.coverUrl, fileUrl: t.fileUrl, duration: t.duration, playCount: 0 })
+    } else {
+      ElMessage.info('该内容属于其它板块，请切到对应板块页再打开')
+    }
+  } catch {
+    collectRef.value?.reload()
+  }
+}
+
+/** 收藏列表行上的 ✕：取消收藏后就地刷新列表 */
+async function onCollectRemove(item) {
+  try {
+    await toggleFavorite(item.board, item.targetId)
+    ElMessage.success('已取消收藏')
+    collectRef.value?.reload()
+  } catch {
+    // request.js 已弹过提示
+  }
+}
+
+/**
+ * 书卡续读提示：本机书签记过这本书「读到第几章」就在卡上标出来。
+ * 点卡仍进章节页（页内有续读条），这里只是让用户不用记自己上次读到哪本。
+ * 读 localStorage 不发额外请求；无痕模式读不到就不显示。
+ */
+function resumeHint(w) {
+  if (!isNovel.value || !w.bookId) return ''
+  const bm = getBookmark(auth.userId, w.bookId)
+  return bm ? `读到第 ${bm.index} 章` : ''
+}
+
+/**
+ * 卡片上的编辑/删除只对「可管理的条目」露出：
+ * 小说的整本书不支持在此编辑/删除（书的管理走后台，删除仍走章节级），
+ * 只有单篇（novelId 非空，此时 id 即章节 id）才允许作者就地编辑/删除。
+ */
+function canManage(w) {
+  if (!w.mine) return false
+  if (isNovel.value) return !!w.novelId
+  return true
+}
+
+/**
+ * 自助下架只对小说「整本书」开放（真书：有 bookId 且非单篇）：
+ * 下架后连本人也看不到且不能自助恢复，单篇/图片/音乐不提供这个重量级操作（删除即可）。
+ */
+function canOffline(w) {
+  return isNovel.value && !!w.mine && !!w.bookId && !w.novelId
+}
+
+/** 「我的」卡片右上角设置菜单的命令分发：编辑/改分类/隐藏/下架/删除收进一个下拉，
+ *  公开流（精选/热门）不渲染这个下拉，于是无论本人还是别人的作品都只展示内容本身。 */
+function onSettingCommand(cmd, w) {
+  if (cmd === 'edit') openEdit(w)
+  else if (cmd === 'category') openCategory(w)
+  else if (cmd === 'hidden') onToggleHidden(w)
+  else if (cmd === 'offline') onOfflineBook(w)
+  else if (cmd === 'delete') onRemove(w)
+}
+
+/**
+ * 隐藏/取消隐藏：书走书端点（级联章节），单篇/图片/音乐走各自作品端点。
+ * 成功后就地改 w.hidden，不重拉整页（避免翻页位置丢失）。
+ */
+async function onToggleHidden(w) {
+  const hide = w.hidden !== 1
+  const tip = hide
+    ? '隐藏后其他人看不到，你自己仍能在「我的」里看到并随时取消隐藏。'
+    : '取消隐藏后作品重新对所有人可见。'
+  try {
+    await ElMessageBox.confirm(tip, hide ? `隐藏${label.value}` : `取消隐藏${label.value}`, { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    if (isNovel.value && w.bookId && !w.novelId) {
+      await updateNovelBookHidden(w.bookId, hide)
+    } else if (isNovel.value && w.novelId) {
+      await updateWorkHidden('novel', w.novelId, hide)
+    } else {
+      await updateWorkHidden(type.value, w.id, hide)
+    }
+    w.hidden = hide ? 1 : 0
+    ElMessage.success(hide ? '已隐藏' : '已取消隐藏')
+  } catch {
+    // request.js 已弹过提示
+  }
+}
+
+/** 自助下架整本书：不可自助恢复，下架后从列表移除 */
+async function onOfflineBook(w) {
+  try {
+    await ElMessageBox.confirm(
+      '下架整本书后，连你自己在前台也看不到了，且不能自助恢复（如需重新上架请联系管理员）。确定下架吗？',
+      '下架书籍',
+      { type: 'warning', confirmButtonText: '确定下架' }
+    )
+  } catch {
+    return
+  }
+  try {
+    await offlineNovelBook(w.bookId)
+    works.value = works.value.filter((x) => x.id !== w.id)
+    query.total = Math.max(0, query.total - 1)
+    ElMessage.success('已下架')
+  } catch {
+    // request.js 已弹过提示
+  }
+}
+
+/* ---------- 改分类（作者自助，覆盖图片/音乐/小说单篇/整本书） ----------
+ * 与「编辑」分开走一条轻量路径：只改 category 一列，不用把整份表单（含正文/图集）拉回来再 PUT。
+ * 整本书尤其需要它——书不支持就地编辑（canManage 对书返回 false），改分类是作者唯一能自助调整书归属的入口。
+ * 分类选项复用本板块已加载的 categories（后端 requireEnabledName 会再校验一次，停用/孤儿分类被拒）。 */
+const catVisible = ref(false)
+const catSaving = ref(false)
+const catWork = ref(null)
+const catValue = ref('')
+
+/** 改分类入口对本人所有作品开放（含小说整本书）：书不支持就地编辑，改分类是作者唯一能自助调整书归属的入口之一。 */
+
+function openCategory(w) {
+  catWork.value = w
+  catValue.value = w.category || '综合'
+  catVisible.value = true
+}
+
+async function submitCategory() {
+  const w = catWork.value
+  if (!w || catSaving.value) return
+  if (!catValue.value) {
+    ElMessage.warning('请选择分类')
+    return
+  }
+  // 幂等：没改就不发请求，直接关层
+  if (catValue.value === w.category) {
+    catVisible.value = false
+    return
+  }
+  catSaving.value = true
+  try {
+    if (isNovel.value && w.bookId && !w.novelId) {
+      await updateNovelBookCategory(w.bookId, catValue.value)
+    } else if (isNovel.value && w.novelId) {
+      await updateWorkCategory('novel', w.novelId, catValue.value)
+    } else {
+      await updateWorkCategory(type.value, w.id, catValue.value)
+    }
+    w.category = catValue.value
+    ElMessage.success('已修改分类')
+    catVisible.value = false
+  } catch {
+    // request.js 已弹过提示
+  } finally {
+    catSaving.value = false
+  }
 }
 
 /* ---------- 发布 / 编辑 ---------- */
@@ -638,7 +814,7 @@ async function onBookChange(e) {
       // 书名退而求其次用文件名：标题列宽 60，超长的文件名在这里就剪好，不留给后端去截
       form.title = file.name.replace(/\.[^.]+$/, '').slice(0, 60)
     }
-    ElMessage.success(`识别出 ${pieces.length} 篇 / ${bookWords.value} 字，点「发布」逐篇提交`)
+    ElMessage.success(`识别出 ${pieces.length} 章 / ${bookWords.value} 字，点「发布」导入为一本书`)
   } catch {
     ElMessage.error('解析失败，请确认文件是 TXT 纯文本')
   } finally {
@@ -658,25 +834,25 @@ function pickBook() {
 }
 
 /**
- * 整本发布：逐篇串行 createWork。
+ * 整本导入：建书一次 → 按累计正文长度分批追加章节，绕开逐章 createWork 的 10/60s 限流。
  *
- * <p>串行不是保守，是顺序本身：信息流按 createTime 排，并发发出去章节就会乱序，与图集
- * 「第 N 张」是同一条理由。任何一篇失败就停在那里不动，进度已记在 book.submitted，
- * 用户再点一次发布是从断点续发——一次网络抖动不该换成「从第一章重传三百遍」。
+ * <p>断点续传：bookId 一旦建好就记在 book.bookId、已追加章数记在 book.submitted；
+ * 中途网络抖动失败后再点一次发布，会跳过建书、从断点那章继续追加，不重建一本书、不重传前面的章。
+ * 章节顺序即 pieces 顺序（后端按雪花 id 升序回放），所以必须串行分批、不能并发。
  */
 async function publishBook() {
   const pieces = book.value.pieces
   const start = book.value.submitted || 0
   if (start >= pieces.length) {
-    ElMessage.info('这次导入的篇章已经发完了，请清除导入或重新选文件')
+    ElMessage.info('这次导入的章节已经传完了，请清除导入或重新选文件')
     return
   }
   if (start === 0 && pieces.length > IMPORT_CONFIRM_COUNT) {
     try {
       await ElMessageBox.confirm(
-        `将按章发布 ${pieces.length} 篇《${form.title.trim()}》，中途请勿关闭页面。继续？`,
-        '整本发布',
-        { confirmButtonText: '发布', cancelButtonText: '再想想', type: 'warning' }
+        `将导入《${form.title.trim()}》共 ${pieces.length} 章，中途请勿关闭页面。继续？`,
+        '整本导入',
+        { confirmButtonText: '导入', cancelButtonText: '再想想', type: 'warning' }
       )
     } catch {
       return
@@ -684,34 +860,53 @@ async function publishBook() {
   }
   saving.value = true
   try {
-    // 封面只挂第一篇：每章顶同一张图会把信息流刷成一面墙，而第一篇就代表这本书
-    let coverFileId = null
-    if (start === 0 && coverItem.value?.file) {
-      saveHint.value = '上传封面中…'
-      const vo = await uploadImage(coverItem.value.file, 'novel_cover', 'novel_cover')
-      coverFileId = vo.fileId
-    }
-    for (let i = start; i < pieces.length; i++) {
-      const piece = pieces[i]
-      saveHint.value = `发布中 ${i + 1}/${pieces.length}：${piece.title}`
-      await createWork(type.value, {
-        title: composeTitle(form.title.trim(), piece.title),
+    let bookId = book.value.bookId || null
+    if (!bookId) {
+      // 封面只挂书壳一次：书封面就代表整本书，不必每章顶同一张图
+      let coverFileId = null
+      if (coverItem.value?.file) {
+        saveHint.value = '上传封面中…'
+        const vo = await uploadImage(coverItem.value.file, 'novel_cover', 'novel_cover')
+        coverFileId = vo.fileId
+      }
+      saveHint.value = '创建书籍…'
+      bookId = await createNovelBook({
+        title: form.title.trim(),
         category: form.category || '综合',
-        content: piece.content,
-        // 摘要只给首篇手写的；其余篇章留空，由服务端从各自正文截取
-        summary: i === 0 ? form.summary.trim() || undefined : undefined,
-        coverFileId: i === 0 ? coverFileId : null
+        summary: form.summary.trim() || undefined,
+        coverFileId
       })
-      book.value.submitted = i + 1
+      book.value.bookId = bookId
     }
-    ElMessage.success(`《${form.title.trim()}》已按章发布 ${pieces.length - start} 篇`)
+    // 分批：按累计正文字符数切，并硬顶住后端单请求 500 章的上限（留余量取 400）
+    let appended = start
+    let batch = []
+    let batchChars = 0
+    const flush = async () => {
+      if (!batch.length) return
+      saveHint.value = `上传章节 ${appended + 1}-${appended + batch.length}/${pieces.length}`
+      await appendNovelChapters(bookId, batch)
+      appended += batch.length
+      book.value.submitted = appended
+      batch = []
+      batchChars = 0
+    }
+    for (let k = start; k < pieces.length; k++) {
+      const piece = pieces[k]
+      // 章标题直接用拆出来的篇名，不再前缀书名（书名已由书卡片与章节网格的标题栏承载）
+      batch.push({ title: piece.title, content: piece.content })
+      batchChars += piece.content.length
+      if (batch.length >= 400 || batchChars >= BATCH_CHARS) await flush()
+    }
+    await flush()
+    ElMessage.success(`《${form.title.trim()}》已导入 ${pieces.length - start} 章`)
     editVisible.value = false
     query.current = 1
     await loadWorks()
   } catch (err) {
     const done = book.value.submitted || 0
     ElMessage.error(
-      `第 ${done + 1} 篇发布失败：${(err && err.message) || '请求中断'}；已发布 ${done} 篇，再点一次「发布」从断点续发`
+      `导入中断于第 ${done + 1} 章：${(err && err.message) || '请求失败'}；已导入 ${done} 章，再点一次「导入」从断点续传`
     )
   } finally {
     saving.value = false
@@ -821,6 +1016,17 @@ onBeforeUnmount(releaseUrls)
         >{{ cat }}</span>
       </div>
 
+      <!-- 「我的」子页签：我的作品 / 收藏 / 历史记录（V1.0.21 全板块通用互动） -->
+      <div v-if="channel === 'mine'" class="work-feed__subtabs">
+        <span
+          v-for="t in MINE_TABS"
+          :key="t.key"
+          class="work-feed__subtab"
+          :class="{ 'is-active': mineTab === t.key }"
+          @click="switchMineTab(t.key)"
+        >{{ t.label }}</span>
+      </div>
+
       <!-- 音乐全屏播放层：与视频板块同一形态——模糊封面满屏背景 + 居中前景，X 退出 + 上一曲/下一曲 -->
       <Teleport to="body">
         <div v-if="isMusic && playingMusic" class="music-stage">
@@ -839,8 +1045,8 @@ onBeforeUnmount(releaseUrls)
         </div>
       </Teleport>
 
-      <!-- 内容网格 -->
-      <div v-loading="loading" class="work-feed__grid">
+      <!-- 内容网格：「我的」切到收藏/历史子页签时换成通用列表（跨板块快照行） -->
+      <div v-if="channel !== 'mine' || mineTab === 'works'" v-loading="loading" class="work-feed__grid">
         <div v-for="w in works" :key="w.id" class="work-card" @click="onCardClick(w)">
           <div class="work-card__cover">
             <img v-if="coverSrc(w)" :src="coverSrc(w)" alt="" />
@@ -852,26 +1058,59 @@ onBeforeUnmount(releaseUrls)
             <span class="work-card__play">👁 {{ w.playCount || 0 }}</span>
             <span class="work-card__badge">{{ badgeText(w) }}</span>
             <span v-if="isMusic && playingMusic && playingMusic.id === w.id" class="work-card__playing">播放中</span>
-            <span v-if="w.mine" class="work-card__del" @click.stop="onRemove(w)">删除</span>
+            <span v-if="w.hidden === 1" class="work-card__hidden">已隐藏</span>
+            <!-- 设置入口只在「我的」频道出现：公开流（精选/热门）不露任何管理操作，只展示作品本身 -->
+            <el-dropdown
+              v-if="channel === 'mine'"
+              trigger="click"
+              class="work-card__set"
+              @command="(cmd) => onSettingCommand(cmd, w)"
+            >
+              <span class="work-card__set-btn" title="设置" @click.stop>
+                <el-icon><Setting /></el-icon>
+              </span>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item v-if="canManage(w)" command="edit">编辑</el-dropdown-item>
+                  <el-dropdown-item command="category">改分类</el-dropdown-item>
+                  <el-dropdown-item command="hidden">{{ w.hidden === 1 ? '取消隐藏' : '隐藏' }}</el-dropdown-item>
+                  <el-dropdown-item v-if="canOffline(w)" command="offline">下架</el-dropdown-item>
+                  <el-dropdown-item v-if="canManage(w)" command="delete" divided>删除</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
           </div>
           <div class="work-card__info">
             <div class="work-card__title">{{ w.title }}</div>
+            <div v-if="resumeHint(w)" class="work-card__resume">🔖 {{ resumeHint(w) }}</div>
             <div v-if="isNovel" class="work-card__summary">{{ w.summary || '暂无摘要' }}</div>
             <div class="work-card__uploader">
               <UserAvatar :src="w.uploaderAvatar" :name="w.uploaderName" :size="20" />
               <span class="im-ellipsis work-card__name">{{ w.uploaderName }}</span>
               <span v-if="w.category" class="work-card__cat">{{ w.category }}</span>
             </div>
-            <div v-if="w.mine" class="work-card__ops" @click.stop>
-              <el-button text size="small" type="primary" :icon="EditPen" @click="openEdit(w)">编辑</el-button>
-              <el-button text size="small" type="danger" :icon="Delete" @click="onRemove(w)">删除</el-button>
+            <div class="work-card__interact" @click.stop>
+              <WorkInteractBar
+                :board="cardBoard(w)"
+                :id="w.id"
+                :like-label="isNovel && !w.novelId ? '推荐' : '点赞'"
+                @comment="openComments(cardBoard(w), w.id, w.title)"
+              />
             </div>
           </div>
         </div>
         <el-empty v-if="!loading && !works.length" :description="`该频道下还没有${label}`" class="work-feed__empty" />
       </div>
+      <WorkCollectList
+        v-else
+        ref="collectRef"
+        :mode="mineTab"
+        :board="listBoard"
+        @open="onCollectOpen"
+        @remove="onCollectRemove"
+      />
 
-      <div v-if="query.total > query.size" class="work-feed__pager">
+      <div v-if="(channel !== 'mine' || mineTab === 'works') && query.total > query.size" class="work-feed__pager">
         <el-pagination
           layout="prev, pager, next"
           :total="query.total"
@@ -912,32 +1151,23 @@ onBeforeUnmount(releaseUrls)
       </div>
     </el-dialog>
 
-    <!-- 小说阅读弹层：小说站阅读器式排版（章名头 + 元信息 + 首行缩进纯文本段落 + 字号调节），不走 Markdown 渲染 -->
-    <el-dialog v-model="readVisible" title="小说阅读" width="860px" top="4vh" class="novel-read__dialog">
-      <div v-loading="readLoading" class="novel-read">
-        <template v-if="reading">
-          <div class="novel-read__head">
-            <h2 class="novel-read__title">{{ reading.title }}</h2>
-            <div class="novel-read__meta">
-              <span v-if="reading.category">📖 {{ reading.category }}</span>
-              <span>✍ {{ reading.uploaderName }}</span>
-              <span>≡ {{ reading.wordCount || 0 }} 字</span>
-              <span v-if="reading.createTime">🕒 {{ String(reading.createTime).slice(0, 10) }}</span>
-              <span>👁 {{ reading.playCount || 0 }}</span>
-            </div>
-            <div class="novel-read__font" title="调整字号">
-              <button type="button" @click="stepFont(-1)">A-</button>
-              <button type="button" @click="resetFont">A</button>
-              <button type="button" @click="stepFont(1)">A+</button>
-            </div>
-          </div>
-          <div class="novel-read__body" :style="{ fontSize: `${novelFont}px` }">
-            <p v-for="(p, i) in novelParagraphs" :key="i" class="novel-read__p">{{ p }}</p>
-            <el-empty v-if="!novelParagraphs.length" description="没有正文内容" :image-size="60" />
-          </div>
-        </template>
+    <!-- 改分类弹层：仅作者本人，把作品改挂到本板块另一个启用分类下 -->
+    <el-dialog v-model="catVisible" title="修改所属分类" width="400px" :close-on-click-modal="false">
+      <div class="work-cat">
+        <div class="work-cat__title im-ellipsis">{{ catWork?.title }}</div>
+        <el-select v-model="catValue" placeholder="选择分类" class="work-cat__select">
+          <el-option v-for="cat in categories" :key="cat" :label="cat" :value="cat" />
+        </el-select>
+        <div class="work-cat__hint">当前：{{ catWork?.category || '综合' }}；只能选本板块已启用的分类</div>
       </div>
+      <template #footer>
+        <el-button :disabled="catSaving" @click="catVisible = false">取消</el-button>
+        <el-button type="primary" :loading="catSaving" @click="submitCategory">保存</el-button>
+      </template>
     </el-dialog>
+
+    <!-- 评论弹层：全板块通用（board + targetId 定位），嵌套场景已由组件内 append-to-body 兜住 -->
+    <WorkCommentDialog v-model="cmtVisible" :board="cmtBoard" :target-id="cmtId" :title="cmtTitle" />
 
     <!-- 发布 / 编辑弹窗：按板块分支 -->
     <el-dialog
@@ -1022,10 +1252,10 @@ onBeforeUnmount(releaseUrls)
             <span class="work-edit__name">
               {{
                 book
-                  ? `${book.fileName} · ${book.pieces.length} 篇 / ${bookWords} 字`
+                  ? `${book.fileName} · ${book.pieces.length} 章 / ${bookWords} 字`
                   : editingId
                     ? '编辑单篇不提供导入整本'
-                    : `按「第X章」自动拆成多篇逐篇发布（纯文本，≤ ${importMaxMb}MB）`
+                    : `按「第X章」自动拆章，导入为一本书（纯文本，≤ ${importMaxMb}MB）`
               }}
             </span>
             <el-button v-if="book" text type="danger" :disabled="saving" @click="clearBook">清除导入</el-button>
@@ -1046,9 +1276,9 @@ onBeforeUnmount(releaseUrls)
 
           <div v-if="book" class="work-edit__pieces">
             <div class="work-edit__pieces-bar">
-              <span>将按章发布 {{ book.pieces.length }} 篇，顺序即章节顺序；篇名进标题、正文纯文本</span>
+              <span>将导入为《{{ form.title.trim() || '未命名' }}》的 {{ book.pieces.length }} 章，顺序即章节顺序；篇名进章标题、正文纯文本</span>
               <span v-if="book.submitted" class="work-edit__pieces-done">
-                已发布 {{ book.submitted }} 篇，再点发布从第 {{ book.submitted + 1 }} 篇继续
+                已导入 {{ book.submitted }} 章，再点发布从第 {{ book.submitted + 1 }} 章继续
               </span>
             </div>
             <!-- 导入进度条：逐篇发布是串行长过程，光看文字提示不知道走到哪，这里给个百分比 -->
@@ -1077,7 +1307,7 @@ onBeforeUnmount(releaseUrls)
         <span v-if="saveHint" class="work-edit__hint">{{ saveHint }}</span>
         <el-button :disabled="saving" @click="editVisible = false">取消</el-button>
         <el-button type="primary" :loading="saving" @click="submitWork">
-          {{ editingId ? '保存' : book ? `发布 ${book.pieces.length - (book.submitted || 0)} 篇` : '发布' }}
+          {{ editingId ? '保存' : book ? `导入 ${book.pieces.length - (book.submitted || 0)} 章` : '发布' }}
         </el-button>
       </template>
     </el-dialog>
@@ -1162,6 +1392,38 @@ onBeforeUnmount(releaseUrls)
 .work-feed__cat.is-active {
   background: #fe2c55;
   color: #fff;
+}
+
+.work-feed__subtabs {
+  display: flex;
+  gap: 18px;
+  margin: -6px 0 12px;
+  border-bottom: 1px solid #e5e6eb;
+  padding-left: 2px;
+}
+
+.work-feed__subtab {
+  position: relative;
+  padding: 6px 2px 8px;
+  font-size: 13px;
+  color: #4e5969;
+  cursor: pointer;
+}
+
+.work-feed__subtab.is-active {
+  color: #fe2c55;
+  font-weight: 600;
+}
+
+.work-feed__subtab.is-active::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px;
+  background: #fe2c55;
 }
 
 .work-feed__grid {
@@ -1376,21 +1638,39 @@ onBeforeUnmount(releaseUrls)
   font-size: 12px;
 }
 
-.work-card__del {
+.work-card__hidden {
+  position: absolute;
+  left: 6px;
+  top: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.62);
+  color: #ffd591;
+  font-size: 12px;
+}
+
+/* 「我的」卡片右上角的设置按钮：公开流不渲染，故无需 hover 淡入，常显更直观 */
+.work-card__set {
   position: absolute;
   right: 6px;
   top: 6px;
-  padding: 2px 8px;
-  border-radius: 4px;
-  background: rgba(0, 0, 0, 0.6);
-  color: #fff;
-  font-size: 12px;
-  opacity: 0;
-  transition: opacity 0.2s;
+  z-index: 2;
 }
 
-.work-card:hover .work-card__del {
-  opacity: 1;
+.work-card__set-btn {
+  align-items: center;
+  background: rgba(0, 0, 0, 0.55);
+  border-radius: 50%;
+  color: #fff;
+  cursor: pointer;
+  display: flex;
+  height: 26px;
+  justify-content: center;
+  width: 26px;
+}
+
+.work-card__set-btn:hover {
+  background: rgba(0, 0, 0, 0.75);
 }
 
 .work-card__info {
@@ -1424,6 +1704,12 @@ onBeforeUnmount(releaseUrls)
   overflow: hidden;
 }
 
+.work-card__resume {
+  color: #fe2c55;
+  font-size: 12px;
+  margin-bottom: 4px;
+}
+
 .work-card__uploader {
   display: flex;
   align-items: center;
@@ -1445,10 +1731,8 @@ onBeforeUnmount(releaseUrls)
   color: #4e5969;
 }
 
-.work-card__ops {
-  display: flex;
-  gap: 4px;
-  margin-top: 2px;
+.work-card__interact {
+  margin-top: 6px;
 }
 
 /* 图集弹层 */
@@ -1547,71 +1831,25 @@ onBeforeUnmount(releaseUrls)
   color: #303133;
 }
 
-/* 阅读弹层：小说阅读器式（居中栏、首行缩进、行高 1.9、字号可调） */
-.novel-read {
-  min-height: 160px;
+/* 改分类弹层 */
+.work-cat {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
-.novel-read__head {
-  position: relative;
-  text-align: center;
-  padding: 4px 56px 14px;
-  border-bottom: 1px solid var(--im-border, #e4e7ed);
-  margin-bottom: 18px;
-}
-
-.novel-read__title {
-  font-size: 22px;
-  margin: 0 0 10px;
+.work-cat__title {
+  font-size: 14px;
   color: #18191c;
 }
 
-.novel-read__meta {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 14px;
+.work-cat__select {
+  width: 100%;
+}
+
+.work-cat__hint {
   font-size: 12px;
   color: #909399;
-}
-
-.novel-read__font {
-  position: absolute;
-  top: 0;
-  right: 0;
-  display: flex;
-  gap: 6px;
-}
-
-.novel-read__font button {
-  min-width: 30px;
-  height: 26px;
-  border: 1px solid var(--im-border, #e4e7ed);
-  border-radius: 4px;
-  background: var(--el-fill-color-light, #f5f7fa);
-  color: #4e5969;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.novel-read__font button:hover {
-  color: var(--el-color-primary, #409eff);
-  border-color: var(--el-color-primary, #409eff);
-}
-
-.novel-read__body {
-  max-height: 68vh;
-  overflow-y: auto;
-  padding: 0 8px;
-  line-height: 1.9;
-  color: #26282c;
-}
-
-.novel-read__p {
-  margin: 0 0 0.6em;
-  text-indent: 2em;
-  text-align: justify;
 }
 
 /* 发布弹窗 */
@@ -1813,4 +2051,5 @@ onBeforeUnmount(releaseUrls)
   font-size: 12px;
   padding: 6px 12px;
 }
+
 </style>

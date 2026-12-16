@@ -2,12 +2,15 @@ package com.im.admin.service;
 
 import com.im.common.api.PageResult;
 import com.im.common.api.ResultCode;
+import com.im.common.domain.AdminNovelBookDTO;
+import com.im.common.domain.AdminNovelBookUpdateDTO;
 import com.im.common.domain.AdminWorkCategoryDTO;
 import com.im.common.domain.AdminWorkCreateDTO;
 import com.im.common.domain.AdminWorkDTO;
 import com.im.common.domain.AdminWorkQueryDTO;
 import com.im.common.domain.AdminWorkUpdateDTO;
 import com.im.common.exception.BusinessException;
+import com.im.common.spi.AdminNovelBookSpi;
 import com.im.common.spi.AdminWorkCategorySpi;
 import com.im.common.spi.AdminWorkSpi;
 import lombok.RequiredArgsConstructor;
@@ -37,6 +40,7 @@ public class AdminWorkService {
 
     private final ObjectProvider<AdminWorkSpi> workSpiProvider;
     private final ObjectProvider<AdminWorkCategorySpi> categorySpiProvider;
+    private final ObjectProvider<AdminNovelBookSpi> bookSpiProvider;
 
     /* ==================== 作品 ==================== */
 
@@ -62,6 +66,20 @@ public class AdminWorkService {
 
     public void delete(String type, Long id, Long operatorId) {
         requireWorkSpi().delete(type, id, operatorId);
+    }
+
+    /* ==================== 小说书籍（书籍维度，不带 type） ==================== */
+
+    public PageResult<AdminNovelBookDTO> pageBooks(AdminWorkQueryDTO query) {
+        return requireBookSpi().pageBooks(query);
+    }
+
+    public List<AdminWorkDTO> listBookChapters(Long bookId) {
+        return requireBookSpi().listChapters(bookId);
+    }
+
+    public AdminNovelBookDTO updateBook(Long id, AdminNovelBookUpdateDTO dto, Long operatorId) {
+        return requireBookSpi().updateBook(id, dto, operatorId);
     }
 
     /* ==================== 分类字典 ==================== */
@@ -95,6 +113,14 @@ public class AdminWorkService {
         AdminWorkCategorySpi spi = categorySpiProvider.getIfAvailable();
         if (spi == null) {
             throw new BusinessException(ResultCode.BUSINESS_ERROR, "直播模块未装配，后台无法管理板块分类");
+        }
+        return spi;
+    }
+
+    private AdminNovelBookSpi requireBookSpi() {
+        AdminNovelBookSpi spi = bookSpiProvider.getIfAvailable();
+        if (spi == null) {
+            throw new BusinessException(ResultCode.BUSINESS_ERROR, "直播模块未装配，后台无法管理小说书籍");
         }
         return spi;
     }

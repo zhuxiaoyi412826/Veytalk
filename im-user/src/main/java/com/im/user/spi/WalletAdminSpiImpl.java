@@ -12,6 +12,9 @@ import com.im.common.domain.AdminAiWalletUsageDTO;
 import com.im.common.domain.AdminBatchAdjustResultDTO;
 import com.im.common.domain.AdminGiftDTO;
 import com.im.common.domain.AdminRechargePackageDTO;
+import com.im.common.domain.AdminReconDiffDTO;
+import com.im.common.domain.AdminReconDiffQueryDTO;
+import com.im.common.domain.AdminReconRunDTO;
 import com.im.common.domain.AdminWalletDTO;
 import com.im.common.domain.AdminWalletOverviewDTO;
 import com.im.common.domain.AdminWalletQueryDTO;
@@ -34,6 +37,7 @@ import com.im.user.mapper.UserWalletMapper;
 import com.im.user.mapper.WalletTransactionMapper;
 import com.im.user.mapper.WalletTxFlagMapper;
 import com.im.user.service.WalletService;
+import com.im.user.service.WalletReconcileService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -93,6 +97,7 @@ public class WalletAdminSpiImpl implements AdminWalletSpi {
     private final WalletService walletService;
     private final AiPackageMapper aiPackageMapper;
     private final ImProperties imProperties;
+    private final WalletReconcileService walletReconcileService;
 
     @Override
     public AdminWalletOverviewDTO overview() {
@@ -567,6 +572,28 @@ public class WalletAdminSpiImpl implements AdminWalletSpi {
             log.info("[套餐{}] id={}, name={}", onShelf ? "上架" : "下架", packageId, pkg.getName());
         }
         return toPackageView(aiPackageMapper.selectById(packageId));
+    }
+
+    /* ==================== 钱包内部自洽对账（V1.0.23，逻辑在 WalletReconcileService，这里只做透传） ==================== */
+
+    @Override
+    public AdminReconRunDTO reconcileNow(Long adminId) {
+        return walletReconcileService.reconcile(com.im.user.entity.WalletReconRun.TRIGGER_MANUAL, adminId);
+    }
+
+    @Override
+    public PageResult<AdminReconRunDTO> pageReconRuns(long current, long size) {
+        return walletReconcileService.pageRuns(current, size);
+    }
+
+    @Override
+    public PageResult<AdminReconDiffDTO> pageReconDiffs(AdminReconDiffQueryDTO query) {
+        return walletReconcileService.pageDiffs(query);
+    }
+
+    @Override
+    public AdminReconDiffDTO handleReconDiff(Long diffId, String action, String remark, Long adminId) {
+        return walletReconcileService.handleDiff(diffId, action, remark, adminId);
     }
 
     private AdminRechargePackageDTO toPackageView(AiPackage pkg) {

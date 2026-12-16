@@ -238,9 +238,14 @@ public class AgentConfig {
         save();
     }
 
-    /** H.264 目标码率（bps），屏幕推流默认 2.5Mbps 已够 1280 宽的办公画面 */
+    /**
+     * H.264 目标码率（bps）。默认 8Mbps：传输分辨率已从 1280 提到长边 1920（1080p 原生），
+     * 旧的 2.5Mbps 在 1080p 下会把文字压出块状噪点，8Mbps 才能对齐视频通话投屏的清晰度。
+     * 该值只作硬件编码器的 maxrate 封顶，静态画面实际用不到这么多；8Mbps@20fps 单帧约 400KB，
+     * 仍落在服务端 maxFrameBytes（1MB）内。带宽紧张时可在 config.properties 里显式调低。
+     */
     public int h264Bitrate() {
-        return intOf("h264.bitrate", 2_500_000);
+        return intOf("h264.bitrate", 8_000_000);
     }
 
     private int intOf(String key, int def) {

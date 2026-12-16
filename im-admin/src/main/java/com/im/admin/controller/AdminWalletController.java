@@ -14,6 +14,9 @@ import com.im.common.domain.AdminGiftDTO;
 import com.im.common.domain.AdminGiftRecordDTO;
 import com.im.common.domain.AdminGiftRecordQueryDTO;
 import com.im.common.domain.AdminRechargePackageDTO;
+import com.im.common.domain.AdminReconDiffDTO;
+import com.im.common.domain.AdminReconDiffQueryDTO;
+import com.im.common.domain.AdminReconRunDTO;
 import com.im.common.domain.AdminWalletDTO;
 import com.im.common.domain.AdminWalletOverviewDTO;
 import com.im.common.domain.AdminWalletQueryDTO;
@@ -322,5 +325,49 @@ public class AdminWalletController {
             @Parameter(description = "true 上架、false 下架") @RequestParam("onShelf") boolean onShelf) {
         AdminRechargePackageDTO pkg = adminWalletService.setPackageStatus(packageId, onShelf);
         return Result.ok(pkg, onShelf ? "套餐已上架" : "套餐已下架");
+    }
+
+    /* ==================== 钱包内部自洽对账（V1.0.23，复用 system:wallet，不新增权限点） ==================== */
+
+    @Operation(summary = "立即对账",
+            description = "V1.0.23：手动跑一轮「流水↔余额」内部自洽对账（余额自洽/快照链/累计充值/负余额四条不变量）。"
+                    + "不受 wallet.reconcile-enabled 开关限制；全程只读钱包与流水、只往对账表写 pending 差异，绝不改余额。"
+                    + "已有一轮在跑（定时任务/别的实例）时抢不到互斥锁，回 13030")
+    @AdminOperation(module = "wallet", action = "立即对账", critical = false)
+    @PostMapping("/reconcile/run")
+    public Result<AdminReconRunDTO> reconcileRun() {
+        return Result.ok(adminWalletService.reconcileNow(SecurityUtil.getUserId()), "对账已完成");
+    }
+
+    @Operation(summary = "对账批次历史",
+            description = "V1.0.23：按 id 倒序（最新一轮在前），每行含触发方式、状态、扫描人数、差异数、耗时")
+    @GetMapping("/reconcile/runs")
+    public Result<PageResult<AdminReconRunDTO>> reconcileRuns(
+            @RequestParam(value = "current", defaultValue = "1") long current,
+            @RequestParam(value = "size", defaultValue = "20") long size) {
+        return Result.ok(adminWalletService.pageReconRuns(current, size));
+    }
+
+    @Operation(summary = "对账差错队列",
+            description = "V1.0.23：按 id 倒序（最新发现的在前），可按处置状态/差异类型/批次/用户过滤。"
+                    + "每行带昵称、批次号、应有值/实际值/差值与人话类型标签")
+    @GetMapping("/reconcile/diffs")
+    public Result<PageResult<AdminReconDiffDTO>> reconcileDiffs(AdminReconDiffQueryDTO query) {
+        return Result.ok(adminWalletService.pageReconDiffs(query));
+    }
+
+    @Operation(summary = "处置对账差异",
+            description = "V1.0.23：action=confirm 标记已核实 / ignore 判为噪声 / fix 生成调整流水。"
+                    + "fix 只对「余额不符」（补一条不改余额的 type=adjust 流水使账本追平余额）与"
+                    + "「累计充值不符」（把 total_recharged 拉平到流水口径）开放；快照断链与负余额只能 confirm/ignore（回 13032）。"
+                    + "原账本行一个字不动，处置动作本身也是一笔可追溯的流水")
+    @AdminOperation(module = "wallet", action = "对账差异处置", critical = true, targetExpr = "#diffId")
+    @PostMapping("/reconcile/diff/{diffId}/handle")
+    public Result<AdminReconDiffDTO> reconcileHandle(
+            @Parameter(description = "差异 ID") @PathVariable("diffId") Long diffId,
+            @Parameter(description = "confirm / ignore / fix") @RequestParam("action") String action,
+            @Parameter(description = "人工结论，可空（空则保留自动判据说明）")
+            @RequestParam(value = "remark", required = false) String remark) {
+        return Result.ok(adminWalletService.handleReconDiff(diffId, action, remark, SecurityUtil.getUserId()), "已处置");
     }
 }

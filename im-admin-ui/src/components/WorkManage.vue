@@ -10,7 +10,8 @@
     />
 
     <el-tabs v-model="activeTab" class="work-manage__tabs">
-      <el-tab-pane :label="`${label}列表`" name="list">
+      <!-- 小说板块不设章节列表 tab（用户反馈列表冗余）：逐章管理收进「书籍」页签的章节网格；图片/音乐不变 -->
+      <el-tab-pane v-if="type !== 'novel'" :label="`${label}列表`" name="list">
         <div class="toolbar">
           <h2 class="page-title">{{ title }}</h2>
           <span class="grow" />
@@ -132,6 +133,121 @@
               layout="total, sizes, prev, pager, next"
               @size-change="reload"
               @current-change="load"
+            />
+          </div>
+        </el-card>
+      </el-tab-pane>
+
+      <!-- 书籍页签：仅小说板块。书城按书展示，这里管书（列表/查看章节/改名改分类上下架）；逐章下架/上架在下面章节网格里 -->
+      <el-tab-pane v-if="type === 'novel'" label="书籍" name="books">
+        <div class="toolbar">
+          <span class="muted">
+            一本书 = 书城一张卡片，下挂多章。下架一本书会让它在书城隐身（各章保留）；
+            改名/改分类只改书壳；下架某一章则用户端即刻不可见、可随时恢复。
+          </span>
+          <span class="grow" />
+          <el-input
+            v-model="bookQuery.keyword"
+            :maxlength="30"
+            clearable
+            class="keyword"
+            placeholder="书名关键词；纯数字也认书 ID / 作者 ID"
+            @clear="reloadBooks"
+            @keyup.enter="reloadBooks"
+          >
+            <template #prefix>
+              <el-icon><Search /></el-icon>
+            </template>
+          </el-input>
+          <el-select v-model="bookQuery.status" class="status" clearable placeholder="全部状态" @change="reloadBooks">
+            <el-option :value="1" label="正常" />
+            <el-option :value="2" label="已下架" />
+          </el-select>
+          <el-button :loading="booksLoading" @click="reloadBooks">
+            <el-icon><Refresh /></el-icon>
+            <span>查询</span>
+          </el-button>
+        </div>
+
+        <el-card shadow="never">
+          <el-table v-loading="booksLoading" :data="books">
+            <el-table-column label="书名" min-width="260">
+              <template #default="{ row }">
+                <div class="work-cell">
+                  <!-- 点封面放大看：el-image 自带预览层，preview-teleported 挂 body 免被表格层级裁切 -->
+                  <el-image
+                    v-if="bookThumbs[row.id]"
+                    class="cover cover-preview"
+                    :src="bookThumbs[row.id]"
+                    :preview-src-list="[bookThumbs[row.id]]"
+                    preview-teleported
+                    fit="cover"
+                  />
+                  <div v-else class="cover cover-empty"><el-icon><Document /></el-icon></div>
+                  <div class="work-text">
+                    <span class="ellipsis">{{ row.title || '（无书名）' }}</span>
+                    <span class="muted">#{{ row.id }} · {{ row.category || EMPTY_TEXT }}</span>
+                  </div>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="作者" min-width="150">
+              <template #default="{ row }">
+                <div class="work-text">
+                  <span class="ellipsis">{{ row.uploaderName || '已注销用户' }}</span>
+                  <span class="muted">#{{ row.uploaderId }}</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="章节数" width="90">
+              <template #default="{ row }">
+                <span class="num">{{ formatNumber(row.chapterCount) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="字数" width="100">
+              <template #default="{ row }">
+                <span class="num">{{ formatNumber(row.wordCount) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="90">
+              <template #default="{ row }">
+                <el-tag :type="row.status === 1 ? 'success' : 'warning'" effect="plain" size="small">
+                  {{ row.status === 1 ? '正常' : '已下架' }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="封面" width="90">
+              <template #default="{ row }">
+                <el-tag :type="row.coverStatus === 2 ? 'danger' : 'success'" effect="plain" size="small">
+                  {{ row.coverStatus === 2 ? '不合规' : '合规' }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="创建时间" width="120">
+              <template #default="{ row }">
+                <span class="num">{{ formatListTime(row.createTime) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column fixed="right" label="操作" width="160">
+              <template #default="{ row }">
+                <el-button text type="primary" @click="openBookChapters(row)">章节</el-button>
+                <el-button text type="primary" @click="openBookEdit(row)">编辑</el-button>
+              </template>
+            </el-table-column>
+            <template #empty>
+              <el-empty description="没有匹配的书籍" :image-size="80" />
+            </template>
+          </el-table>
+
+          <div class="pager">
+            <el-pagination
+              v-model:current-page="bookQuery.current"
+              v-model:page-size="bookQuery.size"
+              :page-sizes="[10, 20, 50, 100]"
+              :total="booksTotal"
+              layout="total, sizes, prev, pager, next"
+              @size-change="reloadBooks"
+              @current-change="loadBooks"
             />
           </div>
         </el-card>
@@ -357,11 +473,99 @@
         </template>
       </div>
     </el-dialog>
+
+    <!-- 书籍编辑弹窗：改名 / 改分类 / 上下架，一起提交（不动封面/摘要，不做书籍级删除） -->
+    <el-dialog v-model="bookEditor.visible" title="编辑书籍" width="460px">
+      <el-form label-width="72px">
+        <el-form-item label="书名">
+          <el-input v-model="bookEditor.title" :maxlength="60" show-word-limit placeholder="书名（必填）" />
+        </el-form-item>
+        <el-form-item label="分类">
+          <el-select v-model="bookEditor.category" filterable allow-create default-first-option clearable placeholder="留空即不改分类">
+            <el-option v-for="c in categories" :key="c.id" :value="c.name" :label="c.name" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="状态">
+          <el-radio-group v-model="bookEditor.status">
+            <el-radio :value="1">上架</el-radio>
+            <el-radio :value="2">下架</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="封面合规">
+          <el-radio-group v-model="bookEditor.coverStatus">
+            <el-radio :value="1">合规</el-radio>
+            <el-radio :value="2">不合规</el-radio>
+          </el-radio-group>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="bookEditor.visible = false">取消</el-button>
+        <el-button type="primary" :loading="bookEditor.saving" @click="submitBook">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 某本书的章节网格：与用户端章节页同式（序号+标题格），每章多一个下架/上架按钮 -->
+    <el-dialog
+      v-model="bookChapters.visible"
+      :title="`《${bookChapters.book?.title || ''}》的章节`"
+      width="760px"
+      top="6vh"
+      destroy-on-close
+    >
+      <div v-loading="bookChapters.loading" class="book-chapters">
+        <div class="book-chapters__grid">
+          <div
+            v-for="(row, i) in bookChapters.list"
+            :key="row.id"
+            class="book-chapters__cell"
+            :class="{ 'is-off': row.status !== 1 }"
+            :title="`${row.title || '（无标题）'}（点击查看正文）`"
+            @click="openChapterContent(row)"
+          >
+            <span class="book-chapters__no">{{ i + 1 }}</span>
+            <span class="book-chapters__title ellipsis">{{ row.title || '（无标题）' }}</span>
+            <el-button v-if="row.status === 1" text type="danger" size="small" @click.stop="confirmChapterOffline(row)">
+              下架
+            </el-button>
+            <el-button v-else text type="success" size="small" @click.stop="confirmChapterOnline(row)">上架</el-button>
+          </div>
+        </div>
+        <el-empty v-if="!bookChapters.loading && !bookChapters.list.length" description="这本书还没有章节" :image-size="70" />
+      </div>
+    </el-dialog>
+
+    <!-- 某一章的正文弹窗：点章节网格里的格子打开，纯文本 pre-wrap 通读整章（叠在章节网格弹窗之上） -->
+    <el-dialog
+      v-model="chapterContent.visible"
+      :title="chapterContent.chapter?.title || '章节正文'"
+      width="760px"
+      top="6vh"
+      destroy-on-close
+      append-to-body
+      class="chapter-content__dialog"
+    >
+      <div v-loading="chapterContent.loading" class="chapter-content">
+        <template v-if="chapterContent.chapter">
+          <div class="chapter-content__meta">
+            <el-tag :type="chapterContent.chapter.status === 1 ? 'success' : 'warning'" effect="plain" size="small">
+              {{ chapterContent.chapter.status === 1 ? '正常' : '已下架' }}
+            </el-tag>
+            <span v-if="chapterContent.chapter.uploaderName">✍ {{ chapterContent.chapter.uploaderName }}</span>
+            <span v-if="chapterContent.chapter.category">📖 {{ chapterContent.chapter.category }}</span>
+            <span v-if="chapterContent.chapter.wordCount">● {{ formatNumber(chapterContent.chapter.wordCount) }} 字</span>
+            <span v-if="chapterContent.chapter.playCount">👁 {{ formatNumber(chapterContent.chapter.playCount) }}</span>
+            <span v-if="chapterContent.chapter.createTime">{{ chapterContent.chapter.createTime }}</span>
+          </div>
+          <div class="chapter-content__text">{{ chapterContent.chapter.content || '（本章无正文）' }}</div>
+        </template>
+        <el-empty v-else-if="!chapterContent.loading" description="章节不存在或无权查看" :image-size="80" />
+      </div>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   IMPORT_CONFIRM_COUNT,
@@ -375,11 +579,14 @@ import {
   createWorkCategory,
   deleteWork,
   deleteWorkCategory,
+  fetchNovelBookChapters,
+  fetchNovelBooks,
   fetchWorkCategories,
   fetchWorkDetail,
   fetchWorkPage,
   offlineWork,
   onlineWork,
+  updateNovelBook,
   updateWork,
   updateWorkCategory,
   uploadWorkFile
@@ -421,7 +628,7 @@ const ALBUM_MAX = 9
 const label = computed(() => LABELS[props.type] || '作品')
 const countWord = computed(() => COUNT_WORDS[props.type] || '计数')
 
-const activeTab = ref('list')
+const activeTab = ref(props.type === 'novel' ? 'books' : 'list')
 const rows = ref([])
 const total = ref(0)
 const loading = ref(false)
@@ -1088,8 +1295,180 @@ async function confirmDeleteCategory(row) {
   }
 }
 
+/* ==================== 小说书籍维度（仅 novel 板块的「书籍」页签） ====================
+ * 小说板块不再设章节列表 tab（用户反馈冗余）：逐章下架/上架收进本页签的章节网格，
+ * 仍走章节级 offline/online 端点（/admin/work/novel/{id}/offline|online）；书籍走 /admin/novel/book/**。
+ * 刻意不做书籍级删除：下架一本书走 updateNovelBook(status=2)。 */
+const books = ref([])
+const booksTotal = ref(0)
+const booksLoading = ref(false)
+const booksLoaded = ref(false)
+const bookQuery = reactive({ keyword: '', status: undefined, current: 1, size: 20 })
+const bookThumbs = reactive({})
+
+async function loadBooks() {
+  booksLoading.value = true
+  try {
+    const page = await fetchNovelBooks({
+      keyword: bookQuery.keyword || undefined,
+      status: bookQuery.status,
+      current: bookQuery.current,
+      size: bookQuery.size
+    })
+    books.value = page.records || []
+    booksTotal.value = Number(page.total) || 0
+    booksLoaded.value = true
+    loadBookThumbs()
+  } catch {
+    // 提示已由 request.js 弹过；保留上一次结果
+  } finally {
+    booksLoading.value = false
+  }
+}
+
+function reloadBooks() {
+  bookQuery.current = 1
+  loadBooks()
+}
+
+function loadBookThumbs() {
+  books.value.forEach((row) => {
+    if (row.coverUrl && !bookThumbs[row.id]) {
+      fetchMedia(row.coverUrl).then((src) => {
+        bookThumbs[row.id] = src
+      })
+    }
+  })
+}
+
+/** 书籍编辑弹窗：书名 / 分类 / 上下架 / 封面合规一起提交（补丁语义，category 留空即不改） */
+const bookEditor = reactive({ visible: false, saving: false, id: null, title: '', category: '', status: 1, coverStatus: 1 })
+
+function openBookEdit(row) {
+  bookEditor.id = row.id
+  bookEditor.title = row.title || ''
+  bookEditor.category = row.category || ''
+  bookEditor.status = row.status === 2 ? 2 : 1
+  bookEditor.coverStatus = row.coverStatus === 2 ? 2 : 1
+  bookEditor.visible = true
+}
+
+async function submitBook() {
+  const title = bookEditor.title.trim()
+  if (!title) {
+    ElMessage.warning('书名不能为空')
+    return
+  }
+  bookEditor.saving = true
+  try {
+    const updated = await updateNovelBook(bookEditor.id, {
+      title,
+      category: bookEditor.category.trim() || undefined,
+      status: bookEditor.status,
+      coverStatus: bookEditor.coverStatus
+    })
+    const row = books.value.find((x) => x.id === bookEditor.id)
+    if (row && updated) Object.assign(row, updated)
+    ElMessage.success('书籍已保存')
+    bookEditor.visible = false
+  } catch {
+    // 接口层已弹提示
+  } finally {
+    bookEditor.saving = false
+  }
+}
+
+/** 查看某书的章节：不含正文，网格与用户端章节页同式，另带逐章下架/上架 */
+const bookChapters = reactive({ visible: false, loading: false, book: null, list: [] })
+
+async function openBookChapters(row) {
+  bookChapters.book = row
+  bookChapters.list = []
+  bookChapters.visible = true
+  bookChapters.loading = true
+  try {
+    bookChapters.list = (await fetchNovelBookChapters(row.id)) || []
+  } catch {
+    // 接口层已弹提示
+  } finally {
+    bookChapters.loading = false
+  }
+}
+
+/** 点章节格开弹窗通读正文：网格只给序号+标题，看整章内容开弹窗就地读（不跳页、不丢章节网格上下文）。
+ * 取数复用详情端点 GET /admin/work/novel/{id}（含正文、不拒已下架行），零新端点；正文纯文本 pre-wrap 铺。 */
+const chapterContent = reactive({ visible: false, loading: false, chapter: null })
+
+async function openChapterContent(row) {
+  chapterContent.chapter = null
+  chapterContent.visible = true
+  chapterContent.loading = true
+  try {
+    chapterContent.chapter = await fetchWorkDetail(props.type, row.id)
+  } catch {
+    // 接口层已弹提示（1003 无权限 / 404 章节不存在）
+  } finally {
+    chapterContent.loading = false
+  }
+}
+
+/** 章节下架/上架：复用章节级 offline/online 端点，成功后只改网格里该行状态，弹窗留着继续操作 */
+async function confirmChapterOffline(row) {
+  let reason
+  try {
+    const result = await ElMessageBox.prompt(
+      `下架后章节「${row.title || `#${row.id}`}」在用户端章节网格与阅读页即刻不可见，记录保留、可随时恢复；事由进服务端日志。`,
+      '下架章节',
+      {
+        confirmButtonText: '确认下架',
+        cancelButtonText: '取消',
+        inputPlaceholder: '选填：下架事由',
+        type: 'warning'
+      }
+    )
+    reason = result.value?.trim() || undefined
+  } catch {
+    return
+  }
+  try {
+    const updated = await offlineWork(props.type, row.id, reason)
+    if (updated) Object.assign(row, updated)
+    else row.status = 2
+    ElMessage.success('章节已下架')
+  } catch {
+    // 接口层已弹提示
+  }
+}
+
+async function confirmChapterOnline(row) {
+  try {
+    await ElMessageBox.confirm(
+      `恢复上架章节「${row.title || `#${row.id}`}」，用户端章节网格重新可见。`,
+      '恢复上架',
+      { confirmButtonText: '确认上架', cancelButtonText: '取消', type: 'warning' }
+    )
+  } catch {
+    return
+  }
+  try {
+    const updated = await onlineWork(props.type, row.id)
+    if (updated) Object.assign(row, updated)
+    else row.status = 1
+    ElMessage.success('章节已恢复上架')
+  } catch {
+    // 同上
+  }
+}
+
+// 切到「书籍」页签时才首次拉取（懒加载），非小说板块或没点开就不白发请求
+watch(activeTab, (tab) => {
+  if (tab === 'books' && props.type === 'novel' && !booksLoaded.value) loadBooks()
+})
+
 onMounted(() => {
-  load()
+  // 小说板块没有列表 tab：进场直接拉书籍（原先是切到 books 页签才懒加载）
+  if (props.type === 'novel') loadBooks()
+  else load()
   loadCategories()
 })
 </script>
@@ -1148,6 +1527,86 @@ onMounted(() => {
 .cover-thumb {
   height: 48px;
   width: 72px;
+}
+
+/* 书籍列表封面缩略图：指针提示可点开放大 */
+.cover-preview {
+  cursor: zoom-in;
+}
+
+/* 章节网格：与用户端章节页同式（序号+标题），格内右侧多一个下架/上架按钮 */
+.book-chapters__grid {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(4, 1fr);
+  max-height: 60vh;
+  overflow-y: auto;
+}
+
+.book-chapters__cell {
+  align-items: center;
+  background: #f7f8fa;
+  border: 1px solid #ebeef5;
+  border-radius: 6px;
+  cursor: pointer;
+  display: flex;
+  gap: 4px;
+  min-width: 0;
+  padding: 8px 10px;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+/* 点格子=看正文：悬停提亮给反馈；下架/上架按钮已 .stop 不触发跳转 */
+.book-chapters__cell:hover {
+  background: #ecf5ff;
+  border-color: #b3d8ff;
+}
+
+.book-chapters__cell.is-off {
+  background: #fdf6ec;
+  border-color: #f3d19e;
+}
+
+.book-chapters__no {
+  color: #909399;
+  flex: none;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.book-chapters__title {
+  flex: 1;
+  font-size: 13px;
+  min-width: 0;
+}
+
+/* 章节正文弹窗：元信息一行 + 正文纯文本通读，限高自滚 */
+.chapter-content {
+  min-height: 200px;
+}
+
+.chapter-content__meta {
+  align-items: center;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+  color: var(--el-text-color-secondary);
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 13px;
+  gap: 14px;
+  margin-bottom: 16px;
+  padding-bottom: 12px;
+}
+
+/* 正文原样铺：pre-wrap 保留换行与缩进，两端对齐 + 1.9 行高贴近书站阅读手感 */
+.chapter-content__text {
+  color: var(--el-text-color-primary);
+  font-size: 15px;
+  line-height: 1.9;
+  max-height: 62vh;
+  overflow: auto;
+  text-align: justify;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .work-text {

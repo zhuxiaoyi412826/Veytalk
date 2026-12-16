@@ -56,7 +56,7 @@ public class LiveMusicController {
     }
 
     @Operation(summary = "音乐分页",
-            description = "仅正常状态作品；category 二级分类精确过滤、keyword 标题模糊搜索、sort=hot 按播放次数否则按时间、mine=true 只看本人；分页上限 100")
+            description = "仅正常状态作品；公开流过滤已隐藏（hidden=1）；category 二级分类精确过滤、keyword 标题模糊搜索、sort=hot 按播放次数否则按时间、mine=true 只看本人（含已隐藏）；分页上限 100")
     @GetMapping("/page")
     public Result<Page<WorkVO>> page(@RequestParam(defaultValue = "1") long current,
                                      @RequestParam(defaultValue = "15") long size,
@@ -88,6 +88,24 @@ public class LiveMusicController {
     @DeleteMapping("/{id}")
     public Result<Void> delete(@PathVariable("id") Long id) {
         musicService.delete(id);
+        return Result.ok();
+    }
+
+    @Operation(summary = "隐藏/取消隐藏音乐",
+            description = "仅作者本人：隐藏后公开信息流对非作者不可见，本人「我的」频道仍可见；状态未变幂等")
+    @PutMapping("/{id}/hidden")
+    public Result<Void> updateHidden(@PathVariable("id") Long id,
+                                     @RequestParam("hidden") boolean hidden) {
+        musicService.updateHidden(id, hidden);
+        return Result.ok();
+    }
+
+    @Operation(summary = "修改音乐分类",
+            description = "仅作者本人：把自己的音乐改挂到另一个启用分类下；category 须是 /categories 里的启用项，停用/孤儿分类被拒")
+    @PutMapping("/{id}/category")
+    public Result<Void> updateCategory(@PathVariable("id") Long id,
+                                       @RequestParam("category") String category) {
+        musicService.updateCategory(id, category);
         return Result.ok();
     }
 

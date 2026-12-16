@@ -35,4 +35,7 @@ public class AdminAiTokenQueryDTO implements Serializable {
 
     /** 限定某个用户（从按人榜点进来时带），null 看全员 */
     private Long userId;
+
+    /** 按账号/昵称模糊筛（实现方先反查 ID 集合再拼 IN），空白不过滤，与 userId 取交集 */
+    private String userName;
 }

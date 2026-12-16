@@ -15,7 +15,7 @@ import com.im.live.dto.vo.WorkVO;
  */
 public interface LiveNovelService {
 
-    /** 信息流分页：仅正常状态，<b>不取正文列</b>；参数口径同 {@link LiveImageService#page} */
+    /** 信息流分页：仅正常状态，公开流另过滤已隐藏，<b>不取正文列</b>；参数口径同 {@link LiveImageService#page} */
     Page<WorkVO> page(long current, long size, String category, String keyword, String sort, boolean mine);
 
     /**
@@ -23,6 +23,7 @@ public interface LiveNovelService {
      *
      * <p>已下架的行不给读（回 {@code NOT_FOUND}）：下架就是「不再对外提供」，只进后台列表——
      * 与用户端分页恒定 {@code status=1} 同一口径（前台任何入口都看不到它，详情也不该是个后门）。
+     * 作者自助隐藏（{@code hidden=1}）的行对非作者同样回 {@code NOT_FOUND}，作者本人可读。
      */
     WorkVO detail(Long id);
 
@@ -34,6 +35,12 @@ public interface LiveNovelService {
 
     /** 删除（仅本人，逻辑删除）；记录不存在幂等返回 */
     void delete(Long id);
+
+    /** 隐藏/取消隐藏（仅本人）：隐藏后公开流与详情对非作者不可见，本人仍可读；状态未变幂等不写库 */
+    void updateHidden(Long id, boolean hidden);
+
+    /** 改分类（仅本人）：把单篇改挂到另一个启用分类下；category 须为启用字典项，分类未变幂等不写库 */
+    void updateCategory(Long id, String category);
 
     /** 阅读计数 +1（原子自增，非强一致）；详情页走 {@link #detail} 时已自增，本方法给「只看卡片不展开」的场景 */
     void increasePlayCount(Long id);

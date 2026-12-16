@@ -65,11 +65,14 @@ DROP TABLE IF EXISTS `im_config`;
 DROP TABLE IF EXISTS `im_report`;
 DROP TABLE IF EXISTS `im_live_room`;
 DROP TABLE IF EXISTS `im_gift_record`;
+DROP TABLE IF EXISTS `im_wallet_recon_diff`;
+DROP TABLE IF EXISTS `im_wallet_recon_run`;
 DROP TABLE IF EXISTS `im_wallet_tx_flag`;
 DROP TABLE IF EXISTS `im_wallet_transaction`;
 DROP TABLE IF EXISTS `im_gift`;
 DROP TABLE IF EXISTS `im_user_wallet`;
 DROP TABLE IF EXISTS `im_live_novel`;
+DROP TABLE IF EXISTS `im_live_novel_book`;
 DROP TABLE IF EXISTS `im_live_music`;
 DROP TABLE IF EXISTS `im_live_image`;
 DROP TABLE IF EXISTS `im_live_video_category`;
@@ -809,7 +812,9 @@ CREATE TABLE `im_live_video`
     `ext`           VARCHAR(32)            DEFAULT NULL COMMENT '扩展名，不含点',
     `content_type`  VARCHAR(128)           DEFAULT NULL COMMENT 'MIME 类型',
     `play_count`    INT           NOT NULL DEFAULT 0 COMMENT '播放次数（每次点开 +1，非去重）',
+    `like_count`    INT           NOT NULL DEFAULT 0 COMMENT '点赞数（im_work_like 同事务原子 ±1 反范式计数）',
     `status`        TINYINT       NOT NULL DEFAULT 1 COMMENT '状态：1 正常 2 已下架',
+    `hidden`        TINYINT       NOT NULL DEFAULT 0 COMMENT '隐藏：0 公开 1 仅本人可见（作者自助开关，与后台下架 status=2 正交）',
     `create_time`   DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     `update_time`   DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
     `deleted`       TINYINT       NOT NULL DEFAULT 0 COMMENT '逻辑删除：0 未删除 1 已删除',
@@ -904,7 +909,9 @@ CREATE TABLE `im_live_image`
     `ext`           VARCHAR(32)            DEFAULT NULL COMMENT '首图扩展名，不含点',
     `content_type`  VARCHAR(128)           DEFAULT NULL COMMENT '首图 MIME 类型',
     `play_count`    INT           NOT NULL DEFAULT 0 COMMENT '打开次数（每次点开图集 +1，非去重）',
+    `like_count`    INT           NOT NULL DEFAULT 0 COMMENT '点赞数（im_work_like 同事务原子 ±1 反范式计数）',
     `status`        TINYINT       NOT NULL DEFAULT 1 COMMENT '状态：1 正常 2 已下架',
+    `hidden`        TINYINT       NOT NULL DEFAULT 0 COMMENT '隐藏：0 公开 1 仅本人可见（作者自助开关，与后台下架 status=2 正交）',
     `create_time`   DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     `update_time`   DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
     `deleted`       TINYINT       NOT NULL DEFAULT 0 COMMENT '逻辑删除：0 未删除 1 已删除',
@@ -930,7 +937,9 @@ CREATE TABLE `im_live_music`
     `ext`           VARCHAR(32)            DEFAULT NULL COMMENT '扩展名，不含点',
     `content_type`  VARCHAR(128)           DEFAULT NULL COMMENT 'MIME 类型',
     `play_count`    INT           NOT NULL DEFAULT 0 COMMENT '播放次数（每次点开 +1，非去重）',
+    `like_count`    INT           NOT NULL DEFAULT 0 COMMENT '点赞数（im_work_like 同事务原子 ±1 反范式计数）',
     `status`        TINYINT       NOT NULL DEFAULT 1 COMMENT '状态：1 正常 2 已下架',
+    `hidden`        TINYINT       NOT NULL DEFAULT 0 COMMENT '隐藏：0 公开 1 仅本人可见（作者自助开关，与后台下架 status=2 正交）',
     `create_time`   DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     `update_time`   DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
     `deleted`       TINYINT       NOT NULL DEFAULT 0 COMMENT '逻辑删除：0 未删除 1 已删除',
@@ -942,20 +951,57 @@ CREATE TABLE `im_live_music`
 
 -- 小说板块：一行一篇 Markdown 正文。与文章那一张表的区别：不带审核状态机（发布即可见）、带分类与阅读计数。
 -- content 是 LONGTEXT，列表查询永远不选它（服务层显式排除，只有详情接口取），否则一页 15 条就能拖几百 MB。
+-- book_id：所属书籍 ID（im_live_novel_book.id），0 表示单篇（手写单章或未被归组的存量），在书城作为「单章书」展示。
 CREATE TABLE `im_live_novel`
 (
     `id`            BIGINT        NOT NULL COMMENT '小说作品 ID',
     `uploader_id`   BIGINT        NOT NULL COMMENT '作者用户 ID',
+    `book_id`       BIGINT        NOT NULL DEFAULT 0 COMMENT '所属书籍 ID：0 单篇',
+    `sort`          INT           NOT NULL DEFAULT 0 COMMENT '书内显示顺序（步长 10 留空隙，中间插入取中点；0 仅作未回填兜底，排序回退 id 序）',
     `title`         VARCHAR(60)   NOT NULL COMMENT '作品标题（与图片/音乐同长，保证卡片一行放得下）',
+    `volume`        VARCHAR(60)            DEFAULT NULL COMMENT '所属分卷名（章内两级分组，NULL/空=无卷）',
     `category`      VARCHAR(32)   NOT NULL DEFAULT '综合' COMMENT '分类（小说板块二级分类标签），缺省 综合',
     `summary`       VARCHAR(255)           DEFAULT NULL COMMENT '列表摘要，空则服务端从正文截取前 80 字',
     `content`       LONGTEXT      NOT NULL COMMENT 'Markdown 正文（列表接口不返回，只在详情取）',
+    `author_note`   VARCHAR(2000)          DEFAULT NULL COMMENT '作者有话说（章末附言，与正文分开存储、分开编辑）',
     `word_count`    INT           NOT NULL DEFAULT 0 COMMENT '字数，服务端按正文去空白后的字符数现算，不采信前端上报',
     `cover_file_id` BIGINT                 DEFAULT NULL COMMENT '封面图文件 ID（im_file.id，bizType=novel_cover），可空',
     `cover_url`     VARCHAR(1024)          DEFAULT NULL COMMENT '封面图受控访问地址，可空（前端退化为占位图）',
     `size`          BIGINT        NOT NULL DEFAULT 0 COMMENT '正文字节数（UTF-8）',
     `play_count`    INT           NOT NULL DEFAULT 0 COMMENT '阅读次数（每次打开详情 +1，非去重）',
+    `like_count`    INT           NOT NULL DEFAULT 0 COMMENT '点赞数（单篇与章节共用，im_work_like 同事务原子 ±1）',
+    `status`        TINYINT       NOT NULL DEFAULT 1 COMMENT '状态：0 草稿（仅章节，作者可见，到 publish_at 或手动发布转 1）1 正常 2 已下架',
+    `hidden`        TINYINT       NOT NULL DEFAULT 0 COMMENT '隐藏：0 公开 1 仅本人可见（作者自助开关；书隐藏时应用侧级联同步章节行）',
+    `publish_at`    DATETIME               DEFAULT NULL COMMENT '草稿定时发布时间（status=0 且到点由定时任务转正式发布；NULL=不设定时）',
+    `create_time`   DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `update_time`   DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    `deleted`       TINYINT       NOT NULL DEFAULT 0 COMMENT '逻辑删除：0 未删除 1 已删除',
+    PRIMARY KEY (`id`),
+    KEY `idx_status_create` (`status`, `create_time`),
+    KEY `idx_uploader_create` (`uploader_id`, `create_time`),
+    KEY `idx_book` (`book_id`),
+    KEY `idx_book_sort` (`book_id`, `sort`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='直播页小说板块（Markdown 长篇，一行一篇）';
+
+-- 小说板块的书籍：一行一本书，一章一行的 im_live_novel 靠 book_id 归到书。
+-- 书有自己的封面/分类/摘要/章节数/字数，与章节行分开存；点书进章节网格，点章节进既有阅读器。
+-- 列口径与 im_live_novel 同源（title/category/summary/cover 同宽同缺省），content 归章节行不归书。
+CREATE TABLE `im_live_novel_book`
+(
+    `id`            BIGINT        NOT NULL COMMENT '书籍 ID',
+    `uploader_id`   BIGINT        NOT NULL COMMENT '作者用户 ID',
+    `title`         VARCHAR(60)   NOT NULL COMMENT '书名（与章节标题同长，保证卡片一行放得下）',
+    `category`      VARCHAR(32)   NOT NULL DEFAULT '综合' COMMENT '分类（小说板块二级分类标签），缺省 综合',
+    `summary`       VARCHAR(255)           DEFAULT NULL COMMENT '书籍摘要，空则取首章摘要',
+    `cover_file_id` BIGINT                 DEFAULT NULL COMMENT '封面图文件 ID（im_file.id，bizType=novel_cover），可空',
+    `cover_url`     VARCHAR(1024)          DEFAULT NULL COMMENT '封面图受控访问地址，可空（前端退化为占位图）',
+    `cover_status`  TINYINT       NOT NULL DEFAULT 1 COMMENT '封面合规：1 合规 2 不合规（后台审核标记）',
+    `chapter_count` INT           NOT NULL DEFAULT 0 COMMENT '章节数（追加/删除章节时回写）',
+    `word_count`    INT           NOT NULL DEFAULT 0 COMMENT '全书字数（各章 word_count 之和，回写）',
+    `like_count`    INT           NOT NULL DEFAULT 0 COMMENT '点赞数（推荐票口径，im_work_like 同事务原子 ±1）',
     `status`        TINYINT       NOT NULL DEFAULT 1 COMMENT '状态：1 正常 2 已下架',
+    `hidden`        TINYINT       NOT NULL DEFAULT 0 COMMENT '隐藏：0 公开 1 仅本人可见（作者自助开关；书隐藏时应用侧级联同步章节行）',
     `create_time`   DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     `update_time`   DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
     `deleted`       TINYINT       NOT NULL DEFAULT 0 COMMENT '逻辑删除：0 未删除 1 已删除',
@@ -963,7 +1009,7 @@ CREATE TABLE `im_live_novel`
     KEY `idx_status_create` (`status`, `create_time`),
     KEY `idx_uploader_create` (`uploader_id`, `create_time`)
 ) ENGINE = InnoDB
-  DEFAULT CHARSET = utf8mb4 COMMENT ='直播页小说板块（Markdown 长篇，一行一篇）';
+  DEFAULT CHARSET = utf8mb4 COMMENT ='直播页小说板块的书籍（一章一行的 im_live_novel 靠 book_id 归到书）';
 
 -- =====================================================================================
 --  直播页「文章」板块（im-live 持有）：Markdown 文章 + 审核状态机。
@@ -980,8 +1026,10 @@ CREATE TABLE `im_article`
     `cover_file_id` BIGINT                DEFAULT NULL COMMENT '封面图文件 ID（im_file.id，bizType=article_cover），可空',
     `cover_url`     VARCHAR(1024)         DEFAULT NULL COMMENT '封面图受控访问地址，可空（前端退化为占位图）',
     `status`        TINYINT      NOT NULL DEFAULT 0 COMMENT '状态：0 草稿 1 待审核 2 已发布 3 已驳回 4 已下架',
+    `hidden`        TINYINT      NOT NULL DEFAULT 0 COMMENT '隐藏：0 公开 1 仅本人可见（作者自助开关；广场分页过滤，「我的」不过滤）',
     `reject_reason` VARCHAR(255)          DEFAULT NULL COMMENT '驳回事由，仅 status=3 有值',
     `view_count`    INT          NOT NULL DEFAULT 0 COMMENT '浏览量（详情页每次打开 +1，非去重）',
+    `like_count`    INT          NOT NULL DEFAULT 0 COMMENT '点赞数（im_work_like 同事务原子 ±1 反范式计数）',
     `publish_time`  DATETIME              DEFAULT NULL COMMENT '审核通过/发布时间，未发布为 NULL',
     `create_time`   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     `update_time`   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
@@ -993,6 +1041,85 @@ CREATE TABLE `im_article`
     KEY `idx_author_create` (`author_id`, `create_time`)
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4 COMMENT ='直播页文章板块（Markdown + 审核状态机）';
+
+-- =====================================================================================
+--  全板块互动（V1.0.21，im-live 持有）：收藏 / 点赞 / 评论 / 历史记录，board 列区分板块
+--  （video / image / music / article / novel / novel_book），小说的跨设备续读进度复用
+--  im_work_history 的 book_id + progress。建表与 sql/versions/V1.0.21__work_interaction.sql
+--  逐字一致。
+-- =====================================================================================
+CREATE TABLE `im_work_favorite`
+(
+    `id`          BIGINT       NOT NULL COMMENT '收藏记录 ID（雪花）',
+    `user_id`     BIGINT       NOT NULL COMMENT '收藏人用户 ID',
+    `board`       VARCHAR(16)  NOT NULL COMMENT '板块：video/image/music/article/novel/novel_book',
+    `target_id`   BIGINT       NOT NULL COMMENT '被收藏对象 ID（板块对应表的主键；novel 含单篇与章节，novel_book 为书壳）',
+    `title`       VARCHAR(200) NOT NULL DEFAULT '' COMMENT '收藏时快照的标题（目标改名不回刷，点击按 target_id 现查）',
+    `cover_url`   VARCHAR(1024)         DEFAULT NULL COMMENT '收藏时快照的封面受控地址，可空',
+    `create_time` DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '收藏时间',
+    `update_time` DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    PRIMARY KEY (`id`),
+    -- 一人对一目标只有一条：取消收藏物理删行，唯一键随即释放
+    UNIQUE KEY `uk_user_board_target` (`user_id`, `board`, `target_id`),
+    KEY `idx_board_target` (`board`, `target_id`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='全板块收藏（书架/喜欢），一行一条收藏关系';
+
+CREATE TABLE `im_work_like`
+(
+    `id`          BIGINT   NOT NULL COMMENT '点赞记录 ID（雪花）',
+    `user_id`     BIGINT   NOT NULL COMMENT '点赞人用户 ID',
+    `board`       VARCHAR(16) NOT NULL COMMENT '板块：video/image/music/article/novel/novel_book',
+    `target_id`   BIGINT   NOT NULL COMMENT '被点赞对象 ID（口径同 im_work_favorite）',
+    `create_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '点赞时间',
+    `update_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    PRIMARY KEY (`id`),
+    -- 一人对一目标只赞一次；目标表 like_count 由服务层在同一事务内原子 ±1
+    UNIQUE KEY `uk_user_board_target` (`user_id`, `board`, `target_id`),
+    KEY `idx_board_target` (`board`, `target_id`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='全板块点赞（一人一目标一次），计数反范式写目标表 like_count';
+
+CREATE TABLE `im_work_comment`
+(
+    `id`                BIGINT       NOT NULL COMMENT '评论 ID（雪花）',
+    `board`             VARCHAR(16)  NOT NULL COMMENT '板块：video/image/music/article/novel/novel_book',
+    `target_id`         BIGINT       NOT NULL COMMENT '被评论对象 ID（口径同 im_work_favorite）',
+    `user_id`           BIGINT       NOT NULL COMMENT '评论人用户 ID',
+    `content`           VARCHAR(500) NOT NULL COMMENT '评论内容（服务端截 500 列宽，限流防刷）',
+    `parent_id`         BIGINT       NOT NULL DEFAULT 0 COMMENT '父评论 ID：0 一级评论；仅一层楼中楼（回复的回复也挂顶层）',
+    `reply_to_user_id`  BIGINT                DEFAULT NULL COMMENT '被回复人用户 ID（仅楼中楼有值，前端显示「回复 @某人」）',
+    `status`            TINYINT      NOT NULL DEFAULT 1 COMMENT '状态：1 正常 2 已屏蔽（后台治理预留）',
+    `create_time`       DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '评论时间',
+    `update_time`       DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    `deleted`           TINYINT     NOT NULL DEFAULT 0 COMMENT '逻辑删除：0 未删除 1 已删除（作者自删/后台删）',
+    PRIMARY KEY (`id`),
+    -- 评论区主查询：某目标下按时间序分页
+    KEY `idx_board_target_id` (`board`, `target_id`, `id`),
+    KEY `idx_user_create` (`user_id`, `create_time`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='全板块评论（一层楼中楼），挂在 board+target_id 上';
+
+CREATE TABLE `im_work_history`
+(
+    `id`          BIGINT       NOT NULL COMMENT '历史行 ID（雪花）',
+    `user_id`     BIGINT       NOT NULL COMMENT '浏览人用户 ID',
+    `board`       VARCHAR(16)  NOT NULL COMMENT '板块：video/image/music/article/novel/novel_book',
+    `target_id`   BIGINT       NOT NULL COMMENT '被浏览对象 ID（novel 板块为章节/单篇行 ID）',
+    `book_id`     BIGINT       NOT NULL DEFAULT 0 COMMENT '小说续读专用：章节所属书 ID（0 非小说章节）；按书查「读到第几章」走本列',
+    `progress`    INT          NOT NULL DEFAULT 0 COMMENT '阅读/观看进度百分比 0~100（小说为章内滚动位置，其余板块暂不维护，留 0）',
+    `title`       VARCHAR(200) NOT NULL DEFAULT '' COMMENT '快照标题（同收藏表口径）',
+    `cover_url`   VARCHAR(1024)         DEFAULT NULL COMMENT '快照封面受控地址，可空',
+    `create_time` DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '首次浏览时间',
+    `update_time` DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '最近浏览时间（列表按它倒序）',
+    PRIMARY KEY (`id`),
+    -- 一人对一目标只留一条：重复浏览只把 update_time 顶最新
+    UNIQUE KEY `uk_user_board_target` (`user_id`, `board`, `target_id`),
+    -- 「我的历史」分页与小说按书取续读进度（user_id + book_id 顶到最新一条）
+    KEY `idx_user_update` (`user_id`, `update_time`),
+    KEY `idx_user_book` (`user_id`, `book_id`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='全板块浏览历史（novel 板块带 book_id/progress 兼作跨设备续读）';
 
 -- =====================================================================================
 --  十一、钱包与礼物（im-user 持有钱包、im-live 持有礼物）
@@ -1072,6 +1199,52 @@ CREATE TABLE `im_wallet_tx_flag`
     UNIQUE KEY `uk_tx_id` (`tx_id`)
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4 COMMENT ='钱包流水异常标记（账本只增不改的旁支附表：一行一笔可标记流水，改的是本表 status）';
+
+-- 钱包对账批次汇总（V1.0.23）：内部自洽对账（流水↔余额）一轮一行，只发现不改钱。
+CREATE TABLE `im_wallet_recon_run`
+(
+    `id`            BIGINT       NOT NULL COMMENT '批次 ID（雪花）',
+    `batch_no`      VARCHAR(40)  NOT NULL COMMENT '批次号（如 RECON20261216030000），唯一',
+    `trigger_type`  VARCHAR(16)  NOT NULL DEFAULT 'auto' COMMENT '触发方式：auto 定时 / manual 后台手点',
+    `status`        VARCHAR(16)  NOT NULL DEFAULT 'running' COMMENT '状态：running/done/failed',
+    `checked_users` BIGINT       NOT NULL DEFAULT 0 COMMENT '本次扫描的钱包行数',
+    `diff_users`    INT          NOT NULL DEFAULT 0 COMMENT '发现差异的去重用户数',
+    `diff_count`    INT          NOT NULL DEFAULT 0 COMMENT '发现差异的总条数',
+    `cost_ms`       BIGINT       NOT NULL DEFAULT 0 COMMENT '本轮耗时（毫秒）',
+    `operator_id`   BIGINT                DEFAULT NULL COMMENT '手动触发时的管理员用户 ID；auto 为 NULL',
+    `error_msg`     VARCHAR(512)          DEFAULT NULL COMMENT '失败原因（status=failed 时填）',
+    `create_time`   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '开始时间',
+    `update_time`   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_batch_no` (`batch_no`),
+    KEY `idx_create_time` (`create_time`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='钱包对账批次汇总，一轮一行';
+
+-- 钱包对账差异明细（V1.0.23）：逐条差异，处置靠后台人工（确认/忽略/生成调整流水回填 fix_tx_id）。
+CREATE TABLE `im_wallet_recon_diff`
+(
+    `id`             BIGINT       NOT NULL COMMENT '差异 ID（雪花）',
+    `run_id`         BIGINT       NOT NULL COMMENT '所属对账批次 ID（im_wallet_recon_run.id）',
+    `user_id`        BIGINT       NOT NULL COMMENT '出差异的钱包归属用户 ID',
+    `diff_type`      VARCHAR(24)  NOT NULL COMMENT '差异类型：BALANCE_MISMATCH/SNAPSHOT_BREAK/RECHARGE_MISMATCH/NEGATIVE_BALANCE',
+    `expected_value` BIGINT       NOT NULL DEFAULT 0 COMMENT '按流水推算的应有值',
+    `actual_value`   BIGINT       NOT NULL DEFAULT 0 COMMENT '账务表里的实际值',
+    `delta`          BIGINT       NOT NULL DEFAULT 0 COMMENT '差值（actual - expected）',
+    `ref_tx_id`      BIGINT                DEFAULT NULL COMMENT '快照断裂时指向出问题的那笔流水 ID；其余为 NULL',
+    `status`         VARCHAR(16)  NOT NULL DEFAULT 'pending' COMMENT '处置状态：pending/confirmed/fixed/ignored',
+    `remark`         VARCHAR(255) NOT NULL DEFAULT '' COMMENT '备注（自动生成的判据说明 / 人工结论）',
+    `operator_id`    BIGINT                DEFAULT NULL COMMENT '最近一次处置的管理员用户 ID',
+    `handled_time`   DATETIME              DEFAULT NULL COMMENT '最近一次处置时间',
+    `fix_tx_id`      BIGINT                DEFAULT NULL COMMENT '生成调整流水后回填的流水 ID（type=adjust）',
+    `create_time`    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '发现时间',
+    `update_time`    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    PRIMARY KEY (`id`),
+    KEY `idx_run` (`run_id`),
+    KEY `idx_status` (`status`),
+    KEY `idx_user` (`user_id`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='钱包对账差异明细，只发现不改钱，处置靠后台人工';
 
 -- 送礼流水：一行一笔送礼，冗余礼物名/图标/成交单价，礼物后续下架或改价也不影响历史展示与对账。
 CREATE TABLE `im_gift_record`

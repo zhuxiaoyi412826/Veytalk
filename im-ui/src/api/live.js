@@ -279,6 +279,15 @@ export function updateVideoCategory(id, category) {
   return http.put(`/live/video/${id}/category`, null, { params: { category } })
 }
 
+/**
+ * 隐藏/取消隐藏视频：仅上传者本人；隐藏后公开信息流对非作者不可见，本人「我的」频道仍可见。
+ * @param {string|number} id 视频记录 ID
+ * @param {boolean} hidden true 隐藏 / false 取消隐藏
+ */
+export function updateVideoHidden(id, hidden) {
+  return http.put(`/live/video/${id}/hidden`, null, { params: { hidden } })
+}
+
 /** 播放上报：点开视频时 +1，静默失败不打扰观看 */
 export function reportVideoPlay(id) {
   return http.post(`/live/video/${id}/play`, {}, { silent: true })

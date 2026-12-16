@@ -5,7 +5,7 @@ import com.im.common.domain.AdminMetricDTO;
 import java.util.List;
 
 /**
- * 看板指标贡献契约，由各业务模块实现（一期：im-user / im-message / im-live）。
+ * 看板指标贡献契约，由各业务模块实现（现：im-user / im-message / im-live / im-websocket / im-remote）。
  *
  * <p>存在的理由是星型架构的老问题：后台要把「用户数、今日消息数、在播场数」摆在同一屏，
  * 但 im-admin 谁都不能依赖，只能反过来请各模块把数字递过来。
@@ -22,12 +22,14 @@ import java.util.List;
  *       否则两层 TTL 叠出来的滞后会让管理员以为数据坏了。</li>
  * </ul>
  *
- * <p><b>实现类的命名规矩</b>：本接口有四个实现，类名必须各自唯一
- * （现为 {@code UserAdminMetricsSpiImpl} / {@code MessageAdminMetricsSpiImpl} /
- * {@code LiveAdminMetricsSpiImpl} / {@code WebSocketAdminMetricsSpiImpl}）。
- * 若四个都叫 {@code AdminMetricsSpiImpl}，编译不报错，但 Spring 用短类名首字母小写作默认 bean 名，
+ * <p><b>实现类的命名规矩</b>：本接口有多个实现（现：{@code UserAdminMetricsSpiImpl} /
+ * {@code MessageAdminMetricsSpiImpl} / {@code LiveAdminMetricsSpiImpl} / {@code ContentAdminMetricsSpiImpl} /
+ * {@code WebSocketAdminMetricsSpiImpl} / {@code CallAdminMetricsSpiImpl} / {@code RemoteAdminMetricsSpiImpl}），
+ * 类名必须各自唯一。
+ * 若多个都叫 {@code AdminMetricsSpiImpl}，编译不报错，但 Spring 用短类名首字母小写作默认 bean 名，
  * 扫包时会先撞上 {@code ConflictingBeanDefinitionException} 而<b>整个应用起不来</b>。
- * 新增实现请带模块前缀，别去给 {@code @Service} 手动指定 bean 名绕过去（那只是把坑留给下一个同名类）。
+ * 同一模块也可以有多个分区（如 im-live 的「直播」与「内容板块」、im-websocket 的「连接」与「通话与会议」），
+ * 只要类名与 {@code source()} 各自唯一即可。新增实现请带模块前缀，别去给 {@code @Service} 手动指定 bean 名绕过去（那只是把坑留给下一个同名类）。
  */
 public interface AdminMetricsSpi {
 

@@ -75,6 +75,9 @@ public class LiveVideoServiceImpl implements LiveVideoService {
                 return empty;
             }
             wrapper.eq(LiveVideo::getUploaderId, me);
+        } else {
+            // 公开信息流不展示作者自助隐藏的视频；隐藏的本人仍能在「我的」看到
+            wrapper.eq(LiveVideo::getHidden, LiveVideo.HIDDEN_NO);
         }
         // 排序：最热按播放量倒序（同量再按时间兜底），其余（精选/我的/分类）一律按发布时间倒序
         if ("hot".equalsIgnoreCase(sort)) {
@@ -125,6 +128,7 @@ public class LiveVideoServiceImpl implements LiveVideoService {
         video.setContentType(request.getContentType());
         video.setPlayCount(0);
         video.setStatus(LiveVideo.STATUS_NORMAL);
+        video.setHidden(LiveVideo.HIDDEN_NO);
         videoMapper.insert(video);
         log.info("发布视频: videoId={}, fileId={}, uploaderId={}", video.getId(), video.getFileId(), userId);
         return toVO(video, userQuerySpi.getById(userId), userId);
@@ -168,6 +172,29 @@ public class LiveVideoServiceImpl implements LiveVideoService {
         patch.setCategory(value);
         videoMapper.updateById(patch);
         log.info("修改视频分类: videoId={}, uploaderId={}, {} -> {}", id, userId, video.getCategory(), value);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void updateHidden(Long id, boolean hidden) {
+        LiveVideo video = videoMapper.selectById(id);
+        if (video == null) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "视频不存在或已被删除");
+        }
+        Long userId = SecurityUtil.getUserId();
+        if (!video.ownedBy(userId)) {
+            throw new BusinessException(ResultCode.FORBIDDEN);
+        }
+        int value = hidden ? LiveVideo.HIDDEN_YES : LiveVideo.HIDDEN_NO;
+        // 幂等：状态没变不重复写库，与 updateCategory 同一口径
+        if (Integer.valueOf(value).equals(video.getHidden())) {
+            return;
+        }
+        LiveVideo patch = new LiveVideo();
+        patch.setId(video.getId());
+        patch.setHidden(value);
+        videoMapper.updateById(patch);
+        log.info("{}视频: videoId={}, uploaderId={}", hidden ? "隐藏" : "取消隐藏", id, userId);
     }
 
     @Override
@@ -242,6 +269,7 @@ public class LiveVideoServiceImpl implements LiveVideoService {
         vo.setContentType(video.getContentType());
         vo.setPlayCount(video.getPlayCount());
         vo.setStatus(video.getStatus());
+        vo.setHidden(video.getHidden());
         vo.setCreateTime(video.getCreateTime());
         vo.setMine(video.ownedBy(me));
         return vo;

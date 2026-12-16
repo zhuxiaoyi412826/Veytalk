@@ -31,6 +31,13 @@
   - [1.0.13 新增 im_system_alert（应用内系统告警引擎，日志管理企业化增强，2026-11-30）](#1013-新增-im_system_alert应用内系统告警引擎日志管理企业化增强2026-11-30)
   - [1.0.15 新增 im_text_moderation_log（文字敏感词命中流水 + 客服警告，审核记录·文字）](#1015-新增-im_text_moderation_log文字敏感词命中流水--客服警告审核记录文字)
   - [1.0.16 im_article 新增 category 列 + 字典灌 article 段种子（文章板块二级分类，2026-12-07）](#1016-im_article-新增-category-列--字典灌-article-段种子文章板块二级分类2026-12-07)
+  - [1.0.17 新增 im_live_novel_book 书表 + im_live_novel.book_id 列 + 存量散章归组（小说书籍化，2026-12-14）](#1017-新增-im_live_novel_book-书表--im_live_novelbook_id-列--存量散章归组小说书籍化2026-12-14)
+  - [1.0.18 im_live_novel_book 新增 cover_status 列（小说封面合规标记，2026-12-14）](#1018-im_live_novel_book-新增-cover_status-列小说封面合规标记2026-12-14)
+  - [1.0.19 六张作品表新增 hidden 列（我的作品自助隐藏，小说书另可自助下架，2026-12-14）](#1019-六张作品表新增-hidden-列我的作品自助隐藏小说书另可自助下架2026-12-14)
+  - [1.0.20 im_live_novel 新增 sort 列（书内章节自定义顺序：指定位置插入/上移下移，2026-12-15）](#1020-im_live_novel-新增-sort-列书内章节自定义顺序指定位置插入上移下移2026-12-15)
+  - [1.0.21 全板块互动四表 + 六表 like_count + 小说分卷/作者说/定时发布列（2026-12-15）](#1021-全板块互动四表--六表-like_count--小说分卷作者说定时发布列2026-12-15)
+  - [1.0.22 后台评论管理权限点 136 system:comment:manage（无 DDL，仅种子，2026-12-15）](#1022-后台评论管理权限点-136-systemcommentmanage无-ddl仅种子2026-12-15)
+  - [1.0.23 新增钱包对账两表 im_wallet_recon_run 与 im_wallet_recon_diff（资金定时对账，2026-12-16）](#1023-新增钱包对账两表-im_wallet_recon_run-与-im_wallet_recon_diff资金定时对账2026-12-16)
   - [1.0.1 模板（下一条照抄这个）](#101-模板下一条照抄这个)
 - [六、两类环境的执行方式](#六两类环境的执行方式)
 - [七、改完 SQL 必须清的 Redis 缓存](#七改完-sql-必须清的-redis-缓存)
@@ -554,6 +561,112 @@ SELECT id, code, version, status FROM im_agreement WHERE id BETWEEN 1301 AND 130
 - **验证 SQL**：`SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='im_db' AND TABLE_NAME='im_article' AND COLUMN_NAME='category';` 期望 **1**；`SELECT COUNT(*) FROM im_live_video_category WHERE type='article';` 期望 **≥10**
 
 > **★ 上线顺序：先应用 SQL（页面跑 V1.0.16），再重启后端**。本轮改了 im-common（WorkBoardType 新增 ARTICLE + 两个 Admin DTO 加 category），需 `mvn -DskipTests install` 后重启。im-ui 与 im-admin-ui 均需重新 build（文章分类栏/撰写下拉 + 后台分类列/筛选/分类管理页签）。本版无 RBAC 种子，不用清鉴权缓存。
+
+---
+
+### 1.0.17 新增 im_live_novel_book 书表 + im_live_novel.book_id 列 + 存量散章归组（小说书籍化，2026-12-14）
+
+- **背景**：导入的 TXT 原先被切成 N 篇、前端逐章串行 `POST /api/live/novel`（该端点 `@RateLimit` 10/60s），超过约 8~10 章即触发限流；且每章一条 `im_live_novel` 行，信息流平铺成 N 张卡片没有「书」的概念。本轮引入书表：书城按书展示（一书一卡片）、点书进章节网格、导入改「建书一次 + 分批追加章节」绕开逐章限流；后台同步增书籍维度管理（端点 `/api/admin/novel/book/**`，复用既有 `system:novel:manage`，零新权限种子）。
+- **脚本文件**：`sql/versions/V1.0.17__novel_book.sql` + `U1.0.17__novel_book.sql`（页面应用/回滚）
+- **★ 清除**：无（V 脚本不删任何表/列/行；存量归组只 `INSERT` 新书 + `UPDATE` 散章的 `book_id`，不删章节）
+- **★ 增加**：表 `im_live_novel_book`（13 列，`idx_status_create` + `idx_uploader_create` 两索引，与 `im_live_novel` 同口径）；列 `im_live_novel.book_id`（`BIGINT NOT NULL DEFAULT 0`，`AFTER uploader_id`，0=单篇）；索引 `im_live_novel.idx_book(book_id)`；迁移数据：存量散章按（同 `uploader_id` + 标题首段 `SUBSTRING_INDEX(title,' ',1)` 相同且 ≥2 行）归组成书，新书 id 落 **9000001~9999999** 保留段（ROW_NUMBER 递增，与应用雪花 ID ~1e18 不撞），命中章节的 `book_id` 回写为新书 id
+- **★ 修改**：无（不改任何既有列定义；`book_id` 存量行自动落 0=单篇，不需回填）
+- **是否并回全量脚本**：`im_schema.sql` ☑ 前置 `DROP TABLE IF EXISTS im_live_novel_book` 第 **73** 行、`im_live_novel.book_id` 列第 **951** 行（注释 946）、`idx_book` 第 **968** 行、`im_live_novel_book` 建表块第 **975~994** 行（列与 V1.0.17 逐字一致）；`im_data.sql` ☐ 无（本版不动种子，存量归组属于迁移不属于种子）
+- **需清的 Redis 键**：**无**（不涉及 `im_permission` / `im_role_permission` / `im_config`，复用既有 `system:novel:manage`，纯业务表变更）
+- **回滚方式**：页面点 U1.0.17（先落前像备份表 `im_live_novel_book_bak_20261214` + `im_live_novel.book_id` 备份，再守卫式 `ALTER TABLE im_live_novel DROP COLUMN book_id`，再 `DROP TABLE im_live_novel_book`）。回滚后须同步退回不含书籍维度的后端 jar，否则书城/后台书籍页会撞 Unknown column / 表不存在
+- **验证 SQL**：`SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='im_db' AND TABLE_NAME='im_live_novel_book';` 期望 **1**；`SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='im_db' AND TABLE_NAME='im_live_novel' AND COLUMN_NAME='book_id';` 期望 **1**；`SELECT b.id,b.title,b.chapter_count,COUNT(n.id) real FROM im_live_novel_book b LEFT JOIN im_live_novel n ON n.book_id=b.id AND n.deleted=0 GROUP BY b.id,b.title,b.chapter_count;` 两列应相等
+
+> **★ 上线顺序：先应用 SQL（页面跑 V1.0.17），再重启后端**。本轮改了 im-common（新增 AdminNovelBookSpi + 两个 DTO、Knife4j 分组登记 `/api/admin/novel/**`）、im-live（LiveNovelBook 实体/Mapper/Service/Controller + LiveNovel.bookId）、im-admin（AdminNovelBookController + AdminWorkService），需 `mvn -DskipTests install` 后重启。im-ui（书城书卡片/章节网格弹层/批量导入）与 im-admin-ui（书籍页签）均需重新 build。本版无 RBAC 种子，不用清鉴权缓存。生产 nginx 若 `client_max_body_size` 较小，批量追加单请求可达数 MB，需按需上调。
+
+### 1.0.18 im_live_novel_book 新增 cover_status 列（小说封面合规标记，2026-12-14）
+
+- **背景**：后台小说书籍编辑加「封面合规 / 不合规」审核标记（用户要求），书籍列表同步展示合规标签；标记需落库持久化，不新增权限点（复用既有 `system:novel:manage`）。
+- **脚本文件**：`sql/versions/V1.0.18__novel_cover_status.sql` + `U1.0.18__novel_cover_status.sql`（页面应用/回滚）
+- **★ 清除**：无
+- **★ 增加**：列 `im_live_novel_book.cover_status`（`TINYINT NOT NULL DEFAULT 1`，`AFTER cover_url`，1 合规 2 不合规）；存量书靠 DEFAULT 全落 1=合规，不需回填
+- **★ 修改**：无
+- **是否并回全量脚本**：`im_schema.sql` ☑ `im_live_novel_book` 建表块 `cover_status` 列第 **984** 行；`im_data.sql` ☐ 无（本版不动种子）
+- **需清的 Redis 键**：**无**（不涉及 RBAC/配置，纯业务表变更）
+- **回滚方式**：页面点 U1.0.18（先落前像备份表 `im_live_novel_book_coverstatus_bak_20261214`，再守卫式 `DROP COLUMN cover_status`）。回滚后须同步退回不含 coverStatus 的后端 jar，否则后台编辑书籍撞 Unknown column
+- **验证 SQL**：`SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='im_db' AND TABLE_NAME='im_live_novel_book' AND COLUMN_NAME='cover_status';` 期望 **1**；`SELECT cover_status, COUNT(*) FROM im_live_novel_book GROUP BY cover_status;` 期望只有 **1** 一行
+
+> **★ 上线顺序：先应用 SQL（页面跑 V1.0.18），再重启后端**。本轮改了 im-common（AdminNovelBookDTO/AdminNovelBookUpdateDTO 加 coverStatus）、im-live（LiveNovelBook 实体/WorkAdminSpiImpl 映射与校验/建书缺省值），im-admin 零新端点（复用 `PUT /api/admin/novel/book/{id}`）；im-admin-ui（书籍页签改造）与 im-ui（章节页发布章节）均需重新 build。
+
+### 1.0.19 六张作品表新增 hidden 列（我的作品自助隐藏，小说书另可自助下架，2026-12-14）
+
+- **背景**：用户要求「我的」频道自有作品可隐藏（视频/图片/音乐/小说单篇与书/文章：他人不可见、本人仍在「我的」可见），小说书籍另支持作者自助下架（status=2，连自己都看不到，恢复走后台）。hidden 是作者自助可见性开关，与后台下架 status=2、逻辑删除 deleted 三者正交。
+- **脚本文件**：`sql/versions/V1.0.19__work_hidden.sql` + `U1.0.19__work_hidden.sql`（页面应用/回滚）
+- **★ 清除**：无
+- **★ 增加**：列 `hidden`（`TINYINT NOT NULL DEFAULT 0`，`AFTER status`，0 公开 1 仅本人可见）×6 表：`im_live_video` / `im_live_image` / `im_live_music` / `im_live_novel` / `im_live_novel_book` / `im_article`；存量作品靠 DEFAULT 全落 0=公开，不需回填；不加索引（基数极低，行级筛即可）
+- **★ 修改**：无
+- **是否并回全量脚本**：`im_schema.sql` ☑ 六张建表块各加 `hidden` 列（第 **814 / 910 / 937 / 965 / 992 / 1017** 行）；`im_data.sql` ☐ 无（本版不动种子）
+- **需清的 Redis 键**：**无**（不涉及 RBAC/配置，纯业务表变更）
+- **回滚方式**：页面点 U1.0.19（先建前像备份表 `im_work_hidden_bak_20261214` 存各表 hidden=1 的行，再守卫式 `DROP COLUMN hidden` ×6）。回滚后须同步退回不含 hidden 字段的后端 jar，否则作品板块查询撞 Unknown column
+- **验证 SQL**：`SELECT TABLE_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='im_db' AND COLUMN_NAME='hidden' AND TABLE_NAME IN ('im_live_video','im_live_image','im_live_music','im_live_novel','im_live_novel_book','im_article');` 期望 **6** 行；`SELECT hidden, COUNT(*) FROM im_live_video GROUP BY hidden;` 期望只有 **0** 一行（其余五表同式）
+
+> **★ 上线顺序：先应用 SQL（页面跑 V1.0.19），再重启后端**。本轮只改 im-live（实体/VO/分页闸门/新隐藏与书下架端点），im-common 不动、无需 install；im-ui 需重新 build（我的频道隐藏/下架入口与角标）。
+
+---
+
+### 1.0.20 im_live_novel 新增 sort 列（书内章节自定义顺序：指定位置插入/上移下移，2026-12-15）
+
+- **背景**：章节顺序此前只按雪花 id 升序＝创建先后，「发布章节」永远落书尾，无法在指定位置插入章节。加 `sort` 后应用侧排序改 `ORDER BY sort, id`（sort 相同回退 id 序兼容未回填行）；回填步长 10 留空隙，中间插入取两邻中点不动其余行，空隙耗尽由应用侧在事务内重排该书。
+- **脚本文件**：`sql/versions/V1.0.20__novel_chapter_sort.sql` + `U1.0.20__novel_chapter_sort.sql`（页面应用/回滚）
+- **★ 清除**：无
+- **★ 增加**：列 `sort`（`INT NOT NULL DEFAULT 0`，`AFTER book_id`）与索引 `idx_book_sort (book_id, sort)`，表：`im_live_novel`
+- **★ 修改**：存量行回填 sort（`UPDATE … ROW_NUMBER() OVER (PARTITION BY book_id ORDER BY id) * 10`，含 book_id=0 单篇区；只碰 sort=0 的行，重跑命中 0 行幂等）
+- **是否并回全量脚本**：`im_schema.sql` ☑ `im_live_novel` 建表块加 `sort` 列（第 **955** 行）与 `idx_book_sort` 索引（第 **974** 行）；`im_data.sql` ☐ 无（本版不动种子）
+- **需清的 Redis 键**：**无**（不涉及 RBAC/配置，纯业务表变更）
+- **回滚方式**：页面点 U1.0.20（先建前像备份表 `im_novel_sort_bak_20261215` 存 (id, sort)，再守卫式 `DROP INDEX idx_book_sort` + `DROP COLUMN sort`）。回滚后章节回到「按 id 升序＝创建先后」，须同步退回不含 sort 字段的后端 jar，否则小说板块查询撞 Unknown column
+- **验证 SQL**：`SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='im_db' AND TABLE_NAME='im_live_novel' AND COLUMN_NAME='sort';` 期望 **1**；`SELECT COUNT(*) FROM im_live_novel WHERE sort=0;` 期望 **0**；`SELECT book_id, GROUP_CONCAT(sort ORDER BY sort) FROM im_live_novel WHERE book_id>0 GROUP BY book_id LIMIT 5;` 期望每书 10/20/30…等差
+
+> **★ 上线顺序：先应用 SQL（页面跑 V1.0.20），再重启后端**。本轮改 im-live（实体/章节排序/插入位置/移动/删除端点），im-common 不动、无需 install；im-ui 需重新 build（章节页 ↑↓/删除、发布弹窗插入位置）。
+
+---
+
+### 1.0.21 全板块互动四表 + 六表 like_count + 小说分卷/作者说/定时发布列（2026-12-15）
+
+- **背景**：视频/图片/音乐/文章/小说五板块统一加「收藏、点赞、评论、浏览历史」，一套 `/api/live/interaction/**` 端点靠路径段 `board` 吃全部板块（`video`/`image`/`music`/`article`/`novel`（im_live_novel 单篇或章节行）/`novel_book`（书壳，「书架」即 board=novel_book 的收藏））。小说另加创作扩展：分卷（volume）、作者有话说（author_note）、草稿（status=0）+ 定时发布（publish_at）、跨设备续读（复用 history 表 book_id+progress）。热度排序改 play_count+like_count 合并计分。
+- **脚本文件**：`sql/versions/V1.0.21__work_interaction.sql` + `U1.0.21__work_interaction.sql`（页面应用/回滚）
+- **★ 增加**：新表 4 张 `im_work_favorite` / `im_work_like` / `im_work_comment` / `im_work_history`（收藏/点赞/历史用唯一键 `uk_user_board_target` 做业务约束、无 deleted 列，评论留 `deleted` 逻辑删）；列 `like_count INT NOT NULL DEFAULT 0` 加到 6 张表 `im_live_video`/`im_live_image`/`im_live_music`/`im_live_novel`/`im_live_novel_book`/`im_article`；`im_live_novel` 另加 `volume VARCHAR(60)`/`author_note VARCHAR(2000)`/`publish_at DATETIME`
+- **★ 修改**：`im_live_novel.status` 列注释追加 `0=草稿` 语义（仅改 COMMENT，类型/缺省不动，MODIFY 幂等）
+- **★ 清除**：无（不涉及 RBAC/权限/配置，纯业务表变更，**无需清任何 Redis 键**）
+- **回滚方式**：页面点 U1.0.21（DROP 4 张新表 + 守卫式 DROP 9 列；互动数据即表内容，回滚即全部丢弃，动手前 `mysqldump`）。回滚后须同步退回不含 like_count/volume/author_note/publish_at 的后端 jar，否则六板块列表与小说查询撞 Unknown column
+- **验证 SQL**：`SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='im_db' AND TABLE_NAME IN ('im_work_favorite','im_work_like','im_work_comment','im_work_history');` 期望 **4**；`SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='im_db' AND COLUMN_NAME='like_count' AND TABLE_NAME IN ('im_live_video','im_live_image','im_live_music','im_live_novel','im_live_novel_book','im_article');` 期望 **6**；`SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='im_db' AND TABLE_NAME='im_live_novel' AND COLUMN_NAME IN ('volume','author_note','publish_at');` 期望 **3**
+
+> **★ 上线顺序（重要）：必须先应用 SQL（页面跑 V1.0.21），再重启新后端**。新实体已映射 like_count/volume/author_note/publish_at 等新列，若先重启会撞 `Unknown column`；旧进程（当前 PID 3588）跑的是不含这些端点的旧 jar，应用 SQL 后须重启才生效。本轮跨模块改动全在 im-live（互动四表实体/Mapper/Service/Controller、小说分卷草稿作者说 EPUB 热度、EpubReader、NovelDraftPublishTask 定时任务），已 `mvn -DskipTests install -pl im-live`（EXIT=0），重启走 `-pl im-bootstrap spring-boot:run`；im-common 未动。im-ui 已 `vite build`（EXIT=0，收藏/历史/我的三入口 + 各板块互动条 + 小说分卷草稿作者说 EPUB 续读评论）。
+
+---
+
+### 1.0.22 后台评论管理权限点 136 system:comment:manage（无 DDL，仅种子，2026-12-15）
+
+- **背景**：后台新增「评论管理」一屏，治理 V1.0.21 建的 `im_work_comment`（跨视频/图片/音乐/文章/小说/书籍六板块同表）：翻页/按 board·作品·评论人·状态筛选、关键词搜内容（纯数字额外认评论 ID）、屏蔽/取消屏蔽、删除。被治理的表已存在，本版**只补一扇后台门**（无 DDL）。走星型 SPI：im-common 定 `AdminWorkCommentSpi`，im-live 实现 `WorkCommentAdminSpiImpl`，im-admin 薄 Controller `/api/admin/comment/**`（独立前缀，不复用 `/api/admin/work/{type}` 以免与 `/{type}/page` 歧义）。屏蔽/删除一级评论连带处置其下全部回复。
+- **脚本文件**：`sql/versions/V1.0.22__admin_work_comment.sql` + `U1.0.22__admin_work_comment.sql`（页面应用/回滚）
+- **★ 增加**：权限点 **136** `system:comment:manage`（后台评论管理）；admin 角色绑定 **6036**
+- **★ 修改**：无（不动任何既有表、列与索引）
+- **★ 清除**：无（仅本脚本自己的种子，先删后插幂等）
+- **是否并回全量脚本**：`im_schema.sql` ☐ 无（本版不动结构）；`im_data.sql` ☑ 权限种子段加 136 行、admin 绑定段加 `(6036, 1, 136)`
+- **需清的 Redis 键**：**必须点名 DEL** `im:auth:perm:*` 与 `im:auth:role:*`（禁止 FLUSHDB）——新增 RBAC 权限点，不清则最长 30 分钟后台看不到「评论管理」菜单，且菜单缺失与「脚本没跑」表现一模一样
+- **回滚方式**：页面点 U1.0.22（仅删 6036 + 136 两行种子，无表可撤）。回滚后 `im_work_comment` 与评论数据保留（属 V1.0.21），若后端 jar 仍带 `/api/admin/comment/**` 端点，admin 会拿 403（权限点已撤，预期关门效果）
+- **验证 SQL**：`SELECT * FROM im_permission WHERE id=136;` 期望 **1 行**；`SELECT * FROM im_role_permission WHERE id=6036;` 期望 **1 行**
+
+> **★ 上线顺序：先应用 SQL（页面跑 V1.0.22），重启新后端，再点名清 Redis 权限缓存 `im:auth:perm:1000` / `im:auth:role:1000`**。本轮跨模块改动：im-common（新增 3 契约/DTO + ImConstants 权限常量 + Knife4j adminContentApi 加 `/api/admin/comment/**` 前缀）、im-live（`WorkCommentAdminSpiImpl`）、im-admin（`AdminWorkCommentService` + `AdminWorkCommentController`）、im-admin-ui（api + `WorkCommentsView.vue` + router + 菜单）。因动了 im-common，需 `mvn -DskipTests install -pl im-common` 再 install im-live/im-admin；im-admin-ui 需 `npm run build`。
+
+---
+
+### 1.0.23 新增钱包对账两表 im_wallet_recon_run 与 im_wallet_recon_diff（资金定时对账，2026-12-16）
+
+- **背景**：后台「资金管理」新增「对账」能力——先做**内部自洽对账**（①业务流水 `im_wallet_transaction` ↔ ②资金余额 `im_user_wallet.balance`），扫四条不变量：余额自洽（`balance` = 该用户全部流水 `Σamount`）、快照链连续（每笔 `balance_after` = 上一笔 `balance_after` + 本笔 `amount`）、累计充值核对（`total_recharged` = Σ 充值类流水）、无负余额。对账是**纯只读扫描**，差异只写 `im_wallet_recon_diff`，绝不自动改钱；处置走后台人工「确认 / 忽略 / 生成调整流水」。真实支付渠道三方核对等上线再另立版本。走星型 SPI：数据在 im-user 域，对账逻辑全放 im-user（`WalletReconcileService` + `WalletReconcileTask` 每天 03:00），经既有 `AdminWalletSpi` 追加 5 个方法透传给 im-admin，**沿用权限点 `system:wallet`、零新权限点**。
+- **脚本文件**：`sql/versions/V1.0.23__wallet_reconcile.sql` + `U1.0.23__wallet_reconcile.sql`（页面应用/回滚）
+- **★ 增加**：新表 2 张——`im_wallet_recon_run`（对账批次汇总，一轮一行，`uk_batch_no` 唯一键 + `idx_create_time`）、`im_wallet_recon_diff`（差异明细，`idx_run`/`idx_status`/`idx_user` 三普通索引；`diff_type` 四类 BALANCE_MISMATCH/SNAPSHOT_BREAK/RECHARGE_MISMATCH/NEGATIVE_BALANCE、`status` pending/confirmed/fixed/ignored）。均继承 AuditEntity 口径（有 create_time/update_time，无 deleted 列）。
+- **★ 修改**：无（`im_wallet_transaction` / `im_user_wallet` 一个字不改，不动任何既有表、列、索引）
+- **★ 清除**：无
+- **是否并回全量脚本**：`im_schema.sql` ☑ DROP 块第 68–69 行（`im_wallet_recon_diff` / `im_wallet_recon_run`）+ 建表块第 1204 行（run）与第 1225 行（diff），与 V1.0.23 逐字一致；`im_data.sql` ☐ 无（不动种子、不加权限点）
+- **需清的 Redis 键**：无（不涉及 RBAC/权限种子；对账开关 `wallet.reconcile-enabled` 走 `im_config` + `AdminConfigKey` 白名单，后台改配置由 `RuntimeConfigService` 即时写内存 `ImProperties.Wallet.reconcileEnabled`，不走 Redis 缓存）
+- **回滚方式**：页面点 U1.0.23（守卫式 `DROP TABLE IF EXISTS` 两张新表；对账批次与差异明细即表内容，回滚即全部丢弃，动手前 `mysqldump`）。★ 仅回滚 SQL 不回退代码会留一个坏页面：后端对账端点会因表不存在报 BadSqlGrammar（→1007），回滚须同步退回不含对账功能的后端 jar
+- **验证 SQL**：`SHOW TABLES LIKE 'im_wallet_recon%';` 期望 **2 行**；后台「资金管理 → 对账」点一次「立即对账」后 `SELECT batch_no, status, checked_users, diff_count FROM im_wallet_recon_run ORDER BY id DESC LIMIT 5;` 期望出现一行 `status=done`
+
+> **★ 上线顺序：先应用 SQL（页面跑 V1.0.23），再重启新后端**。新实体 `WalletReconRun`/`WalletReconDiff` 已映射这两张表，若先重启会撞 `Unknown table`；对账开关默认关（`wallet.reconcile-enabled=false`），开着只影响是否每天自动跑一轮，手动「立即对账」按钮不受开关限制。本轮跨模块改动：im-common（`AdminWalletSpi` 追加 5 方法 + 3 个 DTO + `ImProperties.Wallet.reconcileEnabled` + `RedisKeys.WALLET_RECON_LOCK` + `ResultCode` 13030~13032）、im-user（2 实体 + 2 Mapper + `WalletReconcileService(Impl)` + `WalletReconcileTask` + `WalletAdminSpiImpl` 委托）、im-admin（`AdminConfigKey.WALLET_RECONCILE_ENABLED` + `RuntimeConfigService` 读写两分支 + `AdminWalletService` + `AdminWalletController` 4 端点）、im-admin-ui（api + `WalletView.vue` 加「对账」Tab）。因动了 im-common，需 `mvn -DskipTests install`（im-common/im-user/im-admin 均 EXIT=0）后重启；im-admin-ui 已 `npm run build`（EXIT=0）。
 
 ---
 

@@ -383,6 +383,15 @@ public final class RedisKeys {
     }
 
     /**
+     * 钱包对账互斥锁（V1.0.23）：im:wallet:recon:lock -> {@code "1"}（带 TTL）。
+     *
+     * <p>对账扫描是重读操作（全表扫流水 + 钱包），同一时刻只允许一轮在跑：定时任务与后台
+     * 「立即对账」、多实例之间都抢这把锁，抢不到直接放弃（抛 {@code WALLET_RECONCILE_RUNNING}）。
+     * TTL 兵底防死锁：进程崩溃没来得及释锁时，TTL 到期自动释放，下一轮能重新抢到。
+     */
+    public static final String WALLET_RECON_LOCK = PREFIX + "wallet:recon:lock";
+
+    /**
      * 举报去重闸门：im:report:dedup:{reporterId}:{targetType}:{targetId} -> {@code "1"}（带 TTL）。
      *
      * <p>刻意<b>不在</b> {@code im_report} 上建唯一键：唯一键会把「同一对象被同一人隔几天再报一次」

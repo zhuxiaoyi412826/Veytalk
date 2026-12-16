@@ -5,6 +5,8 @@ import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.im.common.api.PageResult;
 import com.im.common.api.ResultCode;
+import com.im.common.domain.AdminNovelBookDTO;
+import com.im.common.domain.AdminNovelBookUpdateDTO;
 import com.im.common.domain.AdminWorkCreateDTO;
 import com.im.common.domain.AdminWorkDTO;
 import com.im.common.domain.AdminWorkQueryDTO;
@@ -12,14 +14,17 @@ import com.im.common.domain.AdminWorkUpdateDTO;
 import com.im.common.domain.UserBriefDTO;
 import com.im.common.enums.WorkBoardType;
 import com.im.common.exception.BusinessException;
+import com.im.common.spi.AdminNovelBookSpi;
 import com.im.common.spi.AdminWorkSpi;
 import com.im.common.spi.UserQuerySpi;
 import com.im.common.util.TextUtil;
 import com.im.live.entity.LiveImage;
 import com.im.live.entity.LiveMusic;
 import com.im.live.entity.LiveNovel;
+import com.im.live.entity.LiveNovelBook;
 import com.im.live.mapper.LiveImageMapper;
 import com.im.live.mapper.LiveMusicMapper;
+import com.im.live.mapper.LiveNovelBookMapper;
 import com.im.live.mapper.LiveNovelMapper;
 import com.im.live.service.WorkAccessUrls;
 import com.im.live.service.WorkRules;
@@ -53,7 +58,7 @@ import java.util.Set;
 @Slf4j
 @Service
 @RequiredArgsConstructor
-public class WorkAdminSpiImpl implements AdminWorkSpi {
+public class WorkAdminSpiImpl implements AdminWorkSpi, AdminNovelBookSpi {
 
     /** 单页上限：后台一屏最多 100 行，与 {@code VideoAdminSpiImpl} 同一口径 */
     private static final long MAX_PAGE_SIZE = 100;
@@ -68,6 +73,7 @@ public class WorkAdminSpiImpl implements AdminWorkSpi {
     private final LiveImageMapper imageMapper;
     private final LiveMusicMapper musicMapper;
     private final LiveNovelMapper novelMapper;
+    private final LiveNovelBookMapper bookMapper;
     private final UserQuerySpi userQuerySpi;
     private final WorkAccessUrls accessUrls;
 
@@ -598,5 +604,95 @@ public class WorkAdminSpiImpl implements AdminWorkSpi {
             builder.content(novel.getContent());
         }
         return builder.build();
+    }
+
+    /* ==================== 小说书籍维度（{@link AdminNovelBookSpi}） ==================== */
+
+    @Override
+    public PageResult<AdminNovelBookDTO> pageBooks(AdminWorkQueryDTO query) {
+        // 书表没有 LONGTEXT 正文列，不需要像章节那样排除 content；过滤/关键词/作者批量补全全部复用通用小工具
+        long current = Math.max(1, query.getCurrent());
+        long size = Math.min(Math.max(1, query.getSize()), MAX_PAGE_SIZE);
+        String keyword = normalizeKeyword(query.getKeyword());
+        LambdaQueryWrapper<LiveNovelBook> wrapper = applyFilters(new LambdaQueryWrapper<>(), query,
+                LiveNovelBook::getStatus, LiveNovelBook::getUploaderId, LiveNovelBook::getCategory);
+        applyKeyword(wrapper, keyword, LiveNovelBook::getTitle, LiveNovelBook::getId, LiveNovelBook::getUploaderId);
+        wrapper.orderByDesc(LiveNovelBook::getCreateTime);
+        Page<LiveNovelBook> result = bookMapper.selectPage(new Page<>(current, size), wrapper);
+        if (result.getRecords().isEmpty()) {
+            return PageResult.empty(current, size);
+        }
+        Map<Long, UserBriefDTO> briefs = briefsOf(result.getRecords(), LiveNovelBook::getUploaderId);
+        List<AdminNovelBookDTO> dtos = new ArrayList<>(result.getRecords().size());
+        for (LiveNovelBook row : result.getRecords()) {
+            dtos.add(toBookDTO(row, briefs.get(row.getUploaderId())));
+        }
+        return PageResult.of(dtos, result.getTotal(), result.getCurrent(), result.getSize());
+    }
+
+    @Override
+    public List<AdminWorkDTO> listChapters(Long bookId) {
+        // 书不存在直接抛 NOT_FOUND；含已下架章节（运营要能核对整本），@TableLogic 自动排除已删除
+        requireRow(bookMapper.selectById(bookId), bookId, "书籍");
+        List<LiveNovel> chapters = novelMapper.selectList(new LambdaQueryWrapper<LiveNovel>()
+                .select(LiveNovel.class, field -> !"content".equals(field.getColumn()))
+                .eq(LiveNovel::getBookId, bookId)
+                // 与用户端章节网格同序：自定义章序 sort 升序，同值/未回填回退雪花 id 升序
+                .orderByAsc(LiveNovel::getSort)
+                .orderByAsc(LiveNovel::getId));
+        if (chapters.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, UserBriefDTO> briefs = briefsOf(chapters, LiveNovel::getUploaderId);
+        List<AdminWorkDTO> dtos = new ArrayList<>(chapters.size());
+        for (LiveNovel row : chapters) {
+            dtos.add(toDTO(row, briefs.get(row.getUploaderId()), false));
+        }
+        return dtos;
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public AdminNovelBookDTO updateBook(Long id, AdminNovelBookUpdateDTO dto, Long operatorId) {
+        LiveNovelBook book = requireRow(bookMapper.selectById(id), id, "书籍");
+        if (dto.getTitle() != null) {
+            book.setTitle(WorkRules.title(dto.getTitle(), WorkBoardType.NOVEL.getDesc()));
+        }
+        if (dto.getCategory() != null) {
+            book.setCategory(WorkRules.category(dto.getCategory()));
+        }
+        // 只认 1/2 两个合法状态，脏值静默忽略而不是写进库（与章节级 setStatus 同一取值域）
+        if (dto.getStatus() != null
+                && (dto.getStatus() == STATUS_NORMAL || dto.getStatus() == STATUS_OFF)) {
+            book.setStatus(dto.getStatus());
+        }
+        // 封面合规同取值域：只认 1/2，脏值静默忽略
+        if (dto.getCoverStatus() != null
+                && (dto.getCoverStatus() == LiveNovelBook.COVER_OK || dto.getCoverStatus() == LiveNovelBook.COVER_BAD)) {
+            book.setCoverStatus(dto.getCoverStatus());
+        }
+        bookMapper.updateById(book);
+        log.info("[后台书籍管理] operator={} 修改书籍 {}: title={}, category={}, status={}, coverStatus={}",
+                operatorId, id, book.getTitle(), book.getCategory(), book.getStatus(), book.getCoverStatus());
+        return toBookDTO(book, briefOf(book.getUploaderId()));
+    }
+
+    private AdminNovelBookDTO toBookDTO(LiveNovelBook book, UserBriefDTO brief) {
+        return AdminNovelBookDTO.builder()
+                .id(book.getId())
+                .uploaderId(book.getUploaderId())
+                .uploaderName(uploaderName(brief))
+                .title(book.getTitle())
+                .category(book.getCategory())
+                .summary(book.getSummary())
+                .coverFileId(book.getCoverFileId())
+                .coverUrl(book.getCoverUrl())
+                .coverStatus(book.getCoverStatus())
+                .chapterCount(book.getChapterCount())
+                .wordCount(book.getWordCount())
+                .status(book.getStatus())
+                .createTime(book.getCreateTime())
+                .updateTime(book.getUpdateTime())
+                .build();
     }
 }

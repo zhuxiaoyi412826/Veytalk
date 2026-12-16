@@ -16,6 +16,7 @@ import com.im.live.dto.vo.WorkVO;
 import com.im.live.entity.LiveNovel;
 import com.im.live.mapper.LiveNovelMapper;
 import com.im.live.service.LiveNovelService;
+import com.im.live.service.LiveVideoCategoryService;
 import com.im.live.service.WorkAccessUrls;
 import com.im.live.service.WorkRules;
 import lombok.RequiredArgsConstructor;
@@ -53,6 +54,7 @@ public class LiveNovelServiceImpl implements LiveNovelService {
     private final LiveNovelMapper novelMapper;
     private final UserQuerySpi userQuerySpi;
     private final WorkAccessUrls accessUrls;
+    private final LiveVideoCategoryService categoryService;
 
     @Override
     public Page<WorkVO> page(long current, long size, String category, String keyword, String sort, boolean mine) {
@@ -76,6 +78,9 @@ public class LiveNovelServiceImpl implements LiveNovelService {
                 return empty;
             }
             wrapper.eq(LiveNovel::getUploaderId, me);
+        } else {
+            // 公开信息流不展示作者自助隐藏的小说；隐藏的本人仍能在「我的」看到
+            wrapper.eq(LiveNovel::getHidden, LiveNovel.HIDDEN_NO);
         }
         // 排序：hot 按阅读次数倒序（同量再按时间兜底），其余一律按发布时间倒序
         if ("hot".equalsIgnoreCase(sort)) {
@@ -109,14 +114,26 @@ public class LiveNovelServiceImpl implements LiveNovelService {
     public WorkVO detail(Long id) {
         LiveNovel novel = novelMapper.selectById(id);
         // 已下架与不存在回同一个错：详情接口是前台能直接构造 URL 打到的，不能把「存在但被下架」漏出去
-        if (novel == null || !Integer.valueOf(LiveNovel.STATUS_NORMAL).equals(novel.getStatus())) {
+        if (novel == null || Integer.valueOf(LiveNovel.STATUS_OFF).equals(novel.getStatus())) {
             throw new BusinessException(ResultCode.NOT_FOUND, "作品不存在或已被删除");
+        }
+        Long me = SecurityUtil.getUserIdOrNull();
+        // 草稿章（V1.0.21）：作者本人可进编辑器预览，非作者与不存在同错；草稿不涨阅读数
+        boolean draft = Integer.valueOf(LiveNovel.STATUS_DRAFT).equals(novel.getStatus());
+        if (draft && !novel.ownedBy(me)) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "作品不存在或已被删除");
+        }
+        // 隐藏的章节对非作者同样回不存在；书隐藏时章节行已被级联同步，这里不需要再联查书表
+        if (Integer.valueOf(LiveNovel.HIDDEN_YES).equals(novel.getHidden()) && !novel.ownedBy(me)) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "作品不存在或已被删除");
+        }
+        WorkVO vo = toVO(novel, userQuerySpi.getById(novel.getUploaderId()), me, true);
+        if (draft) {
+            return vo;
         }
         increasePlayCount(id);
         // 计数是另一次 UPDATE，内存里的值仍是打开前的；展示时直接补 1，不为一个数字再读一遍库
-        int played = novel.getPlayCount() == null ? 1 : novel.getPlayCount() + 1;
-        WorkVO vo = toVO(novel, userQuerySpi.getById(novel.getUploaderId()), SecurityUtil.getUserIdOrNull(), true);
-        vo.setPlayCount(played);
+        vo.setPlayCount(novel.getPlayCount() == null ? 1 : novel.getPlayCount() + 1);
         return vo;
     }
 
@@ -130,6 +147,7 @@ public class LiveNovelServiceImpl implements LiveNovelService {
         applyFields(novel, request, content);
         novel.setPlayCount(0);
         novel.setStatus(LiveNovel.STATUS_NORMAL);
+        novel.setHidden(LiveNovel.HIDDEN_NO);
         novelMapper.insert(novel);
         log.info("发布小说: novelId={}, uploaderId={}, wordCount={}", novel.getId(), userId, novel.getWordCount());
         return toVO(novel, userQuerySpi.getById(userId), userId, false);
@@ -160,6 +178,22 @@ public class LiveNovelServiceImpl implements LiveNovelService {
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void updateHidden(Long id, boolean hidden) {
+        LiveNovel novel = requireOwned(id);
+        int value = hidden ? LiveNovel.HIDDEN_YES : LiveNovel.HIDDEN_NO;
+        // 幂等：状态没变不重复写库，与其它板块同口径
+        if (Integer.valueOf(value).equals(novel.getHidden())) {
+            return;
+        }
+        LiveNovel patch = new LiveNovel();
+        patch.setId(novel.getId());
+        patch.setHidden(value);
+        novelMapper.updateById(patch);
+        log.info("{}小说: novelId={}, uploaderId={}", hidden ? "隐藏" : "取消隐藏", id, novel.getUploaderId());
+    }
+
+    @Override
     public void increasePlayCount(Long id) {
         novelMapper.update(null, new LambdaUpdateWrapper<LiveNovel>()
                 .eq(LiveNovel::getId, id)
@@ -181,6 +215,22 @@ public class LiveNovelServiceImpl implements LiveNovelService {
             novel.setCoverFileId(null);
             novel.setCoverUrl(null);
         }
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void updateCategory(Long id, String category) {
+        LiveNovel novel = requireOwned(id);
+        String value = categoryService.requireEnabledName(BOARD, category);
+        // 幂等：分类没变不重复写库——弹层里原样点保存不该产出一条无意义的更新
+        if (value.equals(novel.getCategory())) {
+            return;
+        }
+        LiveNovel patch = new LiveNovel();
+        patch.setId(novel.getId());
+        patch.setCategory(value);
+        novelMapper.updateById(patch);
+        log.info("修改小说分类: novelId={}, uploaderId={}, {} -> {}", id, novel.getUploaderId(), novel.getCategory(), value);
     }
 
     /** 按 ID 取行并校验本人；记录不存在给 NOT_FOUND，非本人给 FORBIDDEN */
@@ -212,6 +262,7 @@ public class LiveNovelServiceImpl implements LiveNovelService {
         WorkVO vo = new WorkVO();
         vo.setId(novel.getId());
         vo.setType(BOARD);
+        vo.setBookId(novel.getBookId());
         vo.setUploaderId(novel.getUploaderId());
         if (brief != null) {
             vo.setUploaderName(brief.getNickname());
@@ -225,7 +276,12 @@ public class LiveNovelServiceImpl implements LiveNovelService {
         vo.setWordCount(novel.getWordCount());
         vo.setSize(novel.getSize());
         vo.setPlayCount(novel.getPlayCount());
+        vo.setLikeCount(novel.getLikeCount());
+        vo.setAuthorNote(novel.getAuthorNote());
+        vo.setVolume(novel.getVolume());
+        vo.setPublishAt(novel.getPublishAt());
         vo.setStatus(novel.getStatus());
+        vo.setHidden(novel.getHidden());
         vo.setCreateTime(novel.getCreateTime());
         vo.setUpdateTime(novel.getUpdateTime());
         vo.setMine(novel.ownedBy(me));

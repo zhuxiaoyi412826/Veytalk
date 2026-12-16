@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.im.common.api.ResultCode;
 import com.im.common.config.ImProperties;
 import com.im.common.domain.UserBriefDTO;
+import com.im.common.enums.WorkBoardType;
 import com.im.common.exception.BusinessException;
 import com.im.common.spi.UserQuerySpi;
 import com.im.common.util.SecurityUtil;
@@ -15,6 +16,7 @@ import com.im.live.dto.vo.ArticleVO;
 import com.im.live.entity.Article;
 import com.im.live.mapper.ArticleMapper;
 import com.im.live.service.ArticleService;
+import com.im.live.service.LiveVideoCategoryService;
 import com.im.live.service.WorkRules;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -54,12 +56,15 @@ public class ArticleServiceImpl implements ArticleService {
     private final ArticleMapper articleMapper;
     private final UserQuerySpi userQuerySpi;
     private final ImProperties imProperties;
+    private final LiveVideoCategoryService categoryService;
 
     @Override
     public Page<ArticleVO> pagePublic(long current, long size, String category) {
         String cat = resolveFilterCategory(category);
         LambdaQueryWrapper<Article> wrapper = new LambdaQueryWrapper<Article>()
                 .eq(Article::getStatus, Article.STATUS_PUBLISHED)
+                // 广场不展示作者自助隐藏的已发布文章；隐藏的本人仍能在「我的」看到
+                .eq(Article::getHidden, Article.HIDDEN_NO)
                 .eq(cat != null, Article::getCategory, cat)
                 .orderByDesc(Article::getCreateTime);
         return pageToVO(new Page<>(current, size), wrapper, SecurityUtil.getUserIdOrNull());
@@ -82,12 +87,17 @@ public class ArticleServiceImpl implements ArticleService {
         }
         Long me = SecurityUtil.getUserIdOrNull();
         boolean published = Integer.valueOf(Article.STATUS_PUBLISHED).equals(article.getStatus());
+        boolean hidden = Integer.valueOf(Article.HIDDEN_YES).equals(article.getHidden());
+        // 作者自助隐藏的文章对非作者/非管理员回不存在（不把「存在但隐藏」当可枚举信息漏出去）
+        if (hidden && !article.ownedBy(me) && !SecurityUtil.isAdmin()) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "文章不存在或已被删除");
+        }
         // 已发布对任何人可见；未发布仅本人与管理员可见——草稿/待审/驳回/下架都不该被外人读到
         if (!published && !article.ownedBy(me) && !SecurityUtil.isAdmin()) {
             throw new BusinessException(ResultCode.FORBIDDEN);
         }
-        // 只有对外可见的已发布文章才计浏览；作者/管理员预览草稿不污染计数
-        if (published) {
+        // 只有对外可见（已发布且未隐藏）的文章才计浏览；作者/管理员预览草稿或隐藏稿不污染计数
+        if (published && !hidden) {
             increaseViewCount(id);
             article.setViewCount(nz(article.getViewCount()) + 1);
         }
@@ -105,6 +115,7 @@ public class ArticleServiceImpl implements ArticleService {
         article.setStatus(submitting(request) ? Article.STATUS_PENDING : Article.STATUS_DRAFT);
         article.setRejectReason(null);
         article.setPublishTime(null);
+        article.setHidden(Article.HIDDEN_NO);
         articleMapper.insert(article);
         log.info("新建文章: articleId={}, authorId={}, status={}", article.getId(), userId, article.getStatus());
         return toVO(article, userQuerySpi.getById(userId), userId, true);
@@ -175,6 +186,52 @@ public class ArticleServiceImpl implements ArticleService {
         // @TableLogic 逻辑删除：广场与详情即刻消失，im_file 里的图片本体保留（可能被别处引用/便于恢复）
         articleMapper.deleteById(id);
         log.info("删除文章: articleId={}, authorId={}", id, userId);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void updateHidden(Long id, boolean hidden) {
+        Article article = articleMapper.selectById(id);
+        if (article == null) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "文章不存在或已被删除");
+        }
+        Long userId = SecurityUtil.getUserId();
+        if (!article.ownedBy(userId)) {
+            throw new BusinessException(ResultCode.FORBIDDEN);
+        }
+        int value = hidden ? Article.HIDDEN_YES : Article.HIDDEN_NO;
+        // 幂等：状态没变不重复写库，与其它板块同口径
+        if (Integer.valueOf(value).equals(article.getHidden())) {
+            return;
+        }
+        Article patch = new Article();
+        patch.setId(article.getId());
+        patch.setHidden(value);
+        articleMapper.updateById(patch);
+        log.info("{}文章: articleId={}, authorId={}", hidden ? "隐藏" : "取消隐藏", id, userId);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void updateCategory(Long id, String category) {
+        Article article = articleMapper.selectById(id);
+        if (article == null) {
+            throw new BusinessException(ResultCode.NOT_FOUND, "文章不存在或已被删除");
+        }
+        Long userId = SecurityUtil.getUserId();
+        if (!article.ownedBy(userId)) {
+            throw new BusinessException(ResultCode.FORBIDDEN);
+        }
+        String value = categoryService.requireEnabledName(WorkBoardType.ARTICLE.getCode(), category);
+        // 幂等：分类没变不重复写库；与 update 不同，改分类不触发重新送审，不动状态机
+        if (value.equals(article.getCategory())) {
+            return;
+        }
+        Article patch = new Article();
+        patch.setId(article.getId());
+        patch.setCategory(value);
+        articleMapper.updateById(patch);
+        log.info("修改文章分类: articleId={}, authorId={}, {} -> {}", id, userId, article.getCategory(), value);
     }
 
     /**
@@ -306,6 +363,7 @@ public class ArticleServiceImpl implements ArticleService {
         vo.setCoverUrl(article.getCoverUrl());
         vo.setCoverFileId(article.getCoverFileId());
         vo.setStatus(article.getStatus());
+        vo.setHidden(article.getHidden());
         vo.setRejectReason(article.getRejectReason());
         vo.setViewCount(article.getViewCount());
         vo.setPublishTime(article.getPublishTime());

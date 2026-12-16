@@ -25,12 +25,20 @@ public interface LiveVideoCategoryService {
     /** 用户端分类栏：仅启用（status=1）的分类名称，按 sort 升序。固定视频板块，新调用请用下面的重载 */
     List<String> enabledNames();
 
-    /**
-     * 用户端分类栏：指定板块的启用分类名称，按 sort 升序。
+    /** 用户端分类栏：指定板块的启用分类名称，按 sort 升序。
      *
      * @param type video / image / music / novel，未知值拒绝
      */
     List<String> enabledNames(String type);
+
+    /**
+     * 作者自助改分类的统一校验：trim 非空、截断到列宽，且必须是该板块<b>启用</b>字典项；
+     * 返回规范化后的分类名。两端下拉只列启用项，服务端不兜底的话脚本能塞进停用/孤儿分类，
+     * 信息流就筛不出它了。供各板块 {@code updateCategory} 复用，避免每块各抄一份。
+     *
+     * @param type 板块码（video / image / music / novel / article）
+     */
+    String requireEnabledName(String type, String category);
 
     /** 后台：指定板块的全部分类（含停用），按 sort 升序 */
     List<LiveVideoCategory> listAll(String type);

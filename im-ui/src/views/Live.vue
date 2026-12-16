@@ -43,6 +43,7 @@ import {
   createVideo,
   deleteVideo,
   updateVideoCategory,
+  updateVideoHidden,
   reportVideoPlay,
   fetchLinkmicList,
   fetchMuteList,
@@ -60,6 +61,7 @@ import {
 } from '@/api/live'
 import { uploadFileSmart } from '@/api/file'
 import { fetchWallet, recharge, checkin, sendGift } from '@/api/wallet'
+import { fetchTarget, recordHistory, toggleFavorite } from '@/api/interaction'
 import { guardImage } from '@/utils/nsfw'
 import { formatConvTime } from '@/utils/format'
 import { mediaUrl, readVideoMetadata } from '@/utils/media'
@@ -73,7 +75,10 @@ import { useSettingsStore } from '@/stores/settings'
 import UserAvatar from '@/components/UserAvatar.vue'
 import AnchorStatsDialog from '@/components/AnchorStatsDialog.vue'
 import ArticlePanel from '@/components/ArticlePanel.vue'
+import WorkCollectList from '@/components/WorkCollectList.vue'
+import WorkCommentDialog from '@/components/WorkCommentDialog.vue'
 import WorkFeed from '@/components/WorkFeed.vue'
+import WorkInteractBar from '@/components/WorkInteractBar.vue'
 import VideoStage from '@/components/VideoStage.vue'
 import MeetingPanel from '@/components/MeetingPanel.vue'
 import MeetingStage from '@/components/MeetingStage.vue'
@@ -158,6 +163,18 @@ const LOBBY_TABS = [
   { key: 'meeting', label: '会议' }
 ]
 
+/**
+ * query 指定落地顶层板块（`/live?tab=novel`）：章节页/阅读页的「书城」返回要落回
+ * 用户当初点书所在的小说 tab，不读 query 的话 activeTab 恒落默认直播板块。
+ * 只认合法板块键；query 缺失不动当前值（站内跳转摘掉 query 时不该把用户手切的 tab 重置）。
+ */
+function syncTabFromQuery() {
+  const t = route.query.tab
+  if (typeof t === 'string' && LOBBY_TABS.some((x) => x.key === t)) activeTab.value = t
+}
+syncTabFromQuery()
+watch(() => route.query.tab, syncTabFromQuery)
+
 /* ---------- 会议板块 ---------- */
 // 浮层是 store 的镜子：会开着时切去其它 tab / 其它页面都不该断会（与群通话浮层同设计），
 // 所以 MeetingStage 无条件挂在模板末尾，只进 onMounted 预热一次配置——
@@ -177,6 +194,55 @@ const VIDEO_CHANNELS = [
   { key: 'hot', label: '热门' },
   { key: 'mine', label: '我的' }
 ]
+/* 「我的」频道下的三个子页签（V1.0.21）：与图片/音乐/小说板块同一形态，收藏/历史复用 WorkCollectList */
+const MINE_TABS = [
+  { key: 'works', label: '我的作品' },
+  { key: 'favorites', label: '收藏' },
+  { key: 'history', label: '历史记录' }
+]
+const videoMineTab = ref('works')
+const videoCollectRef = ref(null)
+
+function switchVideoMineTab(key) {
+  if (videoMineTab.value === key) return
+  videoMineTab.value = key
+}
+
+/* 视频评论弹层：board 固定 video，卡片互动条点💬唤起 */
+const cmtVisible = ref(false)
+const cmtId = ref(null)
+const cmtTitle = ref('')
+
+function openVideoComments(v) {
+  cmtId.value = v.id
+  cmtTitle.value = v.title
+  cmtVisible.value = true
+}
+
+/** 收藏/历史行点击：fetchTarget 现查最打开字段后直接进全屏播放层 */
+async function onVideoCollectOpen(item) {
+  try {
+    const t = await fetchTarget(item.board, item.targetId)
+    // 构造一个最小视频对象：playingVideo 仅供展示字段，stage 按 index 定位到 0（列表外单独摆一条）
+    const fake = { id: t.id, title: t.title, coverUrl: t.coverUrl, fileUrl: t.fileUrl, duration: t.duration, playCount: t.playCount }
+    videos.value = [fake]
+    videoQuery.current = 1
+    openVideo(fake)
+  } catch {
+    ElMessage.info('该视频已删除或不可见')
+    videoCollectRef.value?.reload()
+  }
+}
+
+async function onVideoCollectRemove(item) {
+  try {
+    await toggleFavorite('video', item.targetId)
+    ElMessage.success('已取消收藏')
+    videoCollectRef.value?.reload()
+  } catch {
+    // request.js 已弹过提示
+  }
+}
 /** 顶部二级分类 + 发布可选分类：数据源改为后台字典（/live/video/categories），
  *  初始值为上线时的 17 项作兑底（接口异常/未返回时仍能渲染），拉到非空则整体替换 */
 const videoCategories = ref([
@@ -227,6 +293,7 @@ async function loadVideos() {
 function switchVideoChannel(key) {
   if (videoChannel.value === key) return
   videoChannel.value = key
+  videoMineTab.value = 'works'
   videoQuery.current = 1
   loadVideos()
 }
@@ -259,6 +326,7 @@ function openVideo(v) {
   stage.index = at
   stage.visible = true
   reportVideoPlay(v.id)
+  recordHistory({ board: 'video', targetId: v.id })
   // 本地展示计数 +1，省一次重拉
   v.playCount = (v.playCount || 0) + 1
 }
@@ -298,6 +366,34 @@ async function onRemoveVideo(v) {
   } catch {
     // request.js 已弹过提示
   }
+}
+
+/* ---------- 视频板块：隐藏/取消隐藏（仅本人视频，入口在卡片悬停层） ---------- */
+async function onToggleVideoHidden(v) {
+  const hide = v.hidden !== 1
+  const tip = hide
+    ? '隐藏后其他人看不到这条视频，你自己仍能在「我的」里看到并随时取消隐藏。'
+    : '取消隐藏后这条视频重新对所有人可见。'
+  try {
+    await ElMessageBox.confirm(tip, hide ? '隐藏视频' : '取消隐藏视频', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await updateVideoHidden(v.id, hide)
+    v.hidden = hide ? 1 : 0
+    ElMessage.success(hide ? '已隐藏' : '已取消隐藏')
+  } catch {
+    // request.js 已弹过提示
+  }
+}
+
+/** 「我的」卡片右上角设置菜单的命令分发：视频只有改分类/隐藏/删除三项（不提供编辑）；
+ *  精选/热门不渲染该下拉，无论本人还是别人的视频都只展示内容本身。 */
+function onVideoSettingCommand(cmd, v) {
+  if (cmd === 'category') openCatDialog(v)
+  else if (cmd === 'hidden') onToggleVideoHidden(v)
+  else if (cmd === 'delete') onRemoveVideo(v)
 }
 
 /* ---------- 视频板块：改分类（仅本人视频，入口在卡片悬停层） ---------- */
@@ -2816,8 +2912,19 @@ watch(() => route.params.roomId, () => syncRoute())
               >{{ cat }}</span>
             </div>
 
-            <!-- 内容网格：一行 5 个（宽屏），窄屏自动降列；点卡片进全屏播放层 -->
-            <div v-loading="videoLoading" class="video-feed__grid">
+            <!-- 「我的」子页签：我的作品 / 收藏 / 历史记录（V1.0.21） -->
+            <div v-if="videoChannel === 'mine'" class="video-feed__subtabs">
+              <span
+                v-for="t in MINE_TABS"
+                :key="t.key"
+                class="video-feed__subtab"
+                :class="{ 'is-active': videoMineTab === t.key }"
+                @click="switchVideoMineTab(t.key)"
+              >{{ t.label }}</span>
+            </div>
+
+            <!-- 内容网格：一行 5 个（宽屏），窄屏自动降列；点卡片进全屏播放层；收藏/历史子页签时换成通用列表 -->
+            <div v-if="videoChannel !== 'mine' || videoMineTab === 'works'" v-loading="videoLoading" class="video-feed__grid">
               <div v-for="v in videos" :key="v.id" class="video-card" @click="openVideo(v)">
                 <div class="video-card__cover">
                   <img v-if="coverSrc(v)" :src="coverSrc(v)" alt="" />
@@ -2827,8 +2934,25 @@ watch(() => route.params.roomId, () => syncRoute())
                   <span class="video-card__play">▶ {{ v.playCount || 0 }}</span>
                   <span class="video-card__duration">{{ fmtDuration(v.duration) }}</span>
                   <span v-if="playingVideo && playingVideo.id === v.id" class="video-card__playing">播放中</span>
-                  <span v-if="v.mine" class="video-card__del" @click.stop="onRemoveVideo(v)">删除</span>
-                  <span v-if="v.mine" class="video-card__cat" @click.stop="openCatDialog(v)">改分类</span>
+                  <span v-if="v.hidden === 1" class="video-card__hidden">已隐藏</span>
+                  <!-- 设置入口只在「我的」频道：精选/热门不露任何管理操作，只展示视频本身；视频不提供「编辑」 -->
+                  <el-dropdown
+                    v-if="videoChannel === 'mine'"
+                    trigger="click"
+                    class="video-card__set"
+                    @command="(cmd) => onVideoSettingCommand(cmd, v)"
+                  >
+                    <span class="video-card__set-btn" title="设置" @click.stop>
+                      <el-icon><Setting /></el-icon>
+                    </span>
+                    <template #dropdown>
+                      <el-dropdown-menu>
+                        <el-dropdown-item command="category">改分类</el-dropdown-item>
+                        <el-dropdown-item command="hidden">{{ v.hidden === 1 ? '取消隐藏' : '隐藏' }}</el-dropdown-item>
+                        <el-dropdown-item command="delete" divided>删除</el-dropdown-item>
+                      </el-dropdown-menu>
+                    </template>
+                  </el-dropdown>
                 </div>
                 <div class="video-card__info">
                   <div class="video-card__title">{{ v.title }}</div>
@@ -2836,10 +2960,21 @@ watch(() => route.params.roomId, () => syncRoute())
                     <UserAvatar :src="v.uploaderAvatar" :name="v.uploaderName" :size="20" />
                     <span class="im-ellipsis video-card__name">{{ v.uploaderName }}</span>
                   </div>
+                  <div class="video-card__interact" @click.stop>
+                    <WorkInteractBar board="video" :id="v.id" @comment="openVideoComments(v)" />
+                  </div>
                 </div>
               </div>
               <el-empty v-if="!videoLoading && !videos.length" description="该频道下还没有视频" class="live-grid__empty" />
             </div>
+            <WorkCollectList
+              v-else
+              ref="videoCollectRef"
+              :mode="videoMineTab"
+              board="video"
+              @open="onVideoCollectOpen"
+              @remove="onVideoCollectRemove"
+            />
 
             <!-- 改分类弹层：选项与顶部分类栏同源（启用字典）；入口只在自己的视频卡片上 -->
             <el-dialog v-model="catDialog.visible" title="修改视频分类" width="360px" append-to-body>
@@ -2852,7 +2987,10 @@ watch(() => route.params.roomId, () => syncRoute())
               </template>
             </el-dialog>
 
-            <div v-if="videoQuery.total > videoQuery.size" class="live-lobby__pager">
+            <!-- 视频评论弹层：全板块通用组件，board=video -->
+            <WorkCommentDialog v-model="cmtVisible" board="video" :target-id="cmtId" :title="cmtTitle" />
+
+            <div v-if="(videoChannel !== 'mine' || videoMineTab === 'works') && videoQuery.total > videoQuery.size" class="live-lobby__pager">
               <el-pagination
                 layout="prev, pager, next"
                 :total="videoQuery.total"
@@ -4518,6 +4656,39 @@ html.dark .video-feed__nav-item:hover {
   color: #fff;
 }
 
+/* 「我的」子页签（V1.0.21）：与 WorkFeed 子页签同一形态，下划线紧贴分类栏与网格之间 */
+.video-feed__subtabs {
+  display: flex;
+  gap: 18px;
+  margin: -6px 0 12px;
+  border-bottom: 1px solid var(--im-border, #e5e6eb);
+  padding-left: 2px;
+}
+
+.video-feed__subtab {
+  position: relative;
+  padding: 6px 2px 8px;
+  font-size: 13px;
+  color: var(--im-text-secondary, #4e5969);
+  cursor: pointer;
+}
+
+.video-feed__subtab.is-active {
+  color: #fe2c55;
+  font-weight: 600;
+}
+
+.video-feed__subtab.is-active::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px;
+  background: #fe2c55;
+}
+
 /* 内容网格：固定 5 列（≥1600px），窄屏逐级降列 —— 与抖音网页版「一行 5 个」对齐。
    不再用 auto-fill：1920 宽屏下 auto-fill 会排出 8 列，「一行 5 个」的版式就守不住 */
 .video-feed__grid {
@@ -4641,39 +4812,40 @@ html.dark .video-feed__nav-item:hover {
   font-size: 12px;
 }
 
-.video-card__del {
+/* 「我的」卡片右上角的设置按钮：精选/热门不渲染，常显更直观 */
+.video-card__set {
   position: absolute;
   right: 6px;
   top: 6px;
-  padding: 2px 8px;
-  border-radius: 4px;
-  background: rgba(0, 0, 0, 0.6);
+  z-index: 2;
+}
+
+.video-card__set-btn {
+  align-items: center;
+  background: rgba(0, 0, 0, 0.55);
+  border-radius: 50%;
   color: #fff;
-  font-size: 12px;
-  opacity: 0;
-  transition: opacity 0.2s;
+  cursor: pointer;
+  display: flex;
+  height: 26px;
+  justify-content: center;
+  width: 26px;
 }
 
-.video-card:hover .video-card__del {
-  opacity: 1;
+.video-card__set-btn:hover {
+  background: rgba(0, 0, 0, 0.75);
 }
 
-/* 改分类与删除同属本人视频的悬停操作：删除占右上角，改分类放左上角避免叠在一起 */
-.video-card__cat {
+/* 隐藏角标：状态而非操作，常显不随 hover 淡入——作者要能一眼在「我的」里认出哪条藏了 */
+.video-card__hidden {
   position: absolute;
   left: 6px;
-  top: 6px;
-  padding: 2px 8px;
+  bottom: 6px;
+  padding: 1px 6px;
   border-radius: 4px;
-  background: rgba(0, 0, 0, 0.6);
-  color: #fff;
+  background: rgba(0, 0, 0, 0.62);
+  color: #ffd591;
   font-size: 12px;
-  opacity: 0;
-  transition: opacity 0.2s;
-}
-
-.video-card:hover .video-card__cat {
-  opacity: 1;
 }
 
 .video-cat-dialog__select {
@@ -4711,6 +4883,10 @@ html.dark .video-feed__nav-item:hover {
 .video-card__name {
   flex: 1;
   min-width: 0;
+}
+
+.video-card__interact {
+  margin-top: 6px;
 }
 
 /* 视频卡片更密一些，接近 B 站首页多列瀑布流观感 */

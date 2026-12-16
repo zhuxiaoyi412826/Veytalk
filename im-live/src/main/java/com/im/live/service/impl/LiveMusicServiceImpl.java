@@ -15,6 +15,7 @@ import com.im.live.dto.vo.WorkVO;
 import com.im.live.entity.LiveMusic;
 import com.im.live.mapper.LiveMusicMapper;
 import com.im.live.service.LiveMusicService;
+import com.im.live.service.LiveVideoCategoryService;
 import com.im.live.service.WorkAccessUrls;
 import com.im.live.service.WorkRules;
 import lombok.RequiredArgsConstructor;
@@ -48,6 +49,7 @@ public class LiveMusicServiceImpl implements LiveMusicService {
     private final LiveMusicMapper musicMapper;
     private final UserQuerySpi userQuerySpi;
     private final WorkAccessUrls accessUrls;
+    private final LiveVideoCategoryService categoryService;
 
     @Override
     public Page<WorkVO> page(long current, long size, String category, String keyword, String sort, boolean mine) {
@@ -68,6 +70,9 @@ public class LiveMusicServiceImpl implements LiveMusicService {
                 return empty;
             }
             wrapper.eq(LiveMusic::getUploaderId, me);
+        } else {
+            // 公开信息流不展示作者自助隐藏的音乐；隐藏的本人仍能在「我的」看到
+            wrapper.eq(LiveMusic::getHidden, LiveMusic.HIDDEN_NO);
         }
         // 排序：hot 按播放次数倒序（同量再按时间兜底），其余一律按发布时间倒序
         if ("hot".equalsIgnoreCase(sort)) {
@@ -105,6 +110,7 @@ public class LiveMusicServiceImpl implements LiveMusicService {
         applyFields(music, request);
         music.setPlayCount(0);
         music.setStatus(LiveMusic.STATUS_NORMAL);
+        music.setHidden(LiveMusic.HIDDEN_NO);
         musicMapper.insert(music);
         log.info("发布音乐: musicId={}, fileId={}, uploaderId={}", music.getId(), music.getFileId(), userId);
         return toVO(music, userQuerySpi.getById(userId), userId);
@@ -131,6 +137,22 @@ public class LiveMusicServiceImpl implements LiveMusicService {
         requireOwned(music);
         musicMapper.deleteById(id);
         log.info("删除音乐: musicId={}, uploaderId={}", id, music.getUploaderId());
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void updateHidden(Long id, boolean hidden) {
+        LiveMusic music = requireOwned(id);
+        int value = hidden ? LiveMusic.HIDDEN_YES : LiveMusic.HIDDEN_NO;
+        // 幂等：状态没变不重复写库，与视频/图片板块同口径
+        if (Integer.valueOf(value).equals(music.getHidden())) {
+            return;
+        }
+        LiveMusic patch = new LiveMusic();
+        patch.setId(music.getId());
+        patch.setHidden(value);
+        musicMapper.updateById(patch);
+        log.info("{}音乐: musicId={}, uploaderId={}", hidden ? "隐藏" : "取消隐藏", id, music.getUploaderId());
     }
 
     @Override
@@ -162,6 +184,22 @@ public class LiveMusicServiceImpl implements LiveMusicService {
         music.setSize(request.getSize() == null || request.getSize() < 0 ? 0L : request.getSize());
         music.setExt(request.getExt());
         music.setContentType(request.getContentType());
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void updateCategory(Long id, String category) {
+        LiveMusic music = requireOwned(id);
+        String value = categoryService.requireEnabledName(BOARD, category);
+        // 幂等：分类没变不重复写库——弹层里原样点保存不该产出一条无意义的更新
+        if (value.equals(music.getCategory())) {
+            return;
+        }
+        LiveMusic patch = new LiveMusic();
+        patch.setId(music.getId());
+        patch.setCategory(value);
+        musicMapper.updateById(patch);
+        log.info("修改音乐分类: musicId={}, uploaderId={}, {} -> {}", id, music.getUploaderId(), music.getCategory(), value);
     }
 
     /** 按 ID 取行并校验本人；记录不存在给 NOT_FOUND，非本人给 FORBIDDEN */
@@ -207,6 +245,7 @@ public class LiveMusicServiceImpl implements LiveMusicService {
         vo.setContentType(music.getContentType());
         vo.setPlayCount(music.getPlayCount());
         vo.setStatus(music.getStatus());
+        vo.setHidden(music.getHidden());
         vo.setCreateTime(music.getCreateTime());
         vo.setUpdateTime(music.getUpdateTime());
         vo.setMine(music.ownedBy(me));

@@ -344,6 +344,21 @@ public final class ImConstants {
     public static final String PERM_SYSTEM_AUDIT = "system:audit";
 
     /**
+     * 后台评论管理（V1.0.22，权限点 136）：全板块作品评论（{@code im_work_comment}）的检索、
+     * 屏蔽/取消屏蔽与删除。
+     *
+     * <p>单点即可：评论跨 video/image/music/article/novel/novel_book 六板块同表同屏，是一件事的
+     * 六个过滤维度，拆六点只会让运营申请六次。不并入 {@code system:work:manage} 那三个板块点：
+     * 那三管的是「作品上下架」，这一管的是「挂在作品下的UGC」，风险面与值班人不同。
+     *
+     * <p>同一规矩：伞权限 {@code system:manage} 通配不到本点（Sa-Token 字符串精确匹配）；种子在
+     * {@code sql/versions/V1.0.22__admin_work_comment.sql}（全新库走 {@code sql/im_data.sql}），
+     * 绑定 admin 角色的 6036。<b>跑完必须点名 DEL {@code im:auth:perm:*} 与 {@code im:auth:role:*}</b>
+     * （只 DEL、禁 FLUSHDB），否则新页对 admin 也是 1003，页面表现与「脚本没跑」一模一样。
+     */
+    public static final String PERM_SYSTEM_COMMENT_MANAGE = "system:comment:manage";
+
+    /**
      * 三级缓存 key 前缀：拼业务主键，如 {@code user:brief:123}。
      *
      * <p>读方（UserQuerySpiImpl / GroupSpiImpl）与失效方（UserServiceImpl /

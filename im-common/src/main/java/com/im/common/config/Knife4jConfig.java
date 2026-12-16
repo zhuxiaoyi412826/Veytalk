@@ -119,7 +119,12 @@ public class Knife4jConfig {
     @Bean
     public GroupedOpenApi adminContentApi() {
         return build("13-后台-内容运营", "/api/admin/article/**", "/api/admin/announcement/**",
-                "/api/admin/video/**", "/api/admin/work/**", "/api/admin/live/**", "/api/admin/report/**",
+                "/api/admin/video/**", "/api/admin/work/**",
+                // 全板块作品评论治理（V1.0.22）：独立前缀，不能并进 /api/admin/work/** 以免与 {type}/page 歧义
+                "/api/admin/comment/**",
+                // 小说书籍维度（V1.0.17）：与章节级 /api/admin/work/novel 同一权限点，但书是小说独有的一层，单开前缀
+                "/api/admin/novel/**",
+                "/api/admin/live/**", "/api/admin/report/**",
                 "/api/admin/sensitive-word/**", "/api/admin/agreement/**",
                 // 交友三屏（V1.0.7）：资料与照片审核、标签/破冰字典、动态与评论。
                 // dating/dict 被 /api/admin/dating/** 一并吃下，不再单独登记一条前缀

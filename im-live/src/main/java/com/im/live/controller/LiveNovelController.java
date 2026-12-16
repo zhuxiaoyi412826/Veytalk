@@ -55,7 +55,7 @@ public class LiveNovelController {
     }
 
     @Operation(summary = "小说分页",
-            description = "仅正常状态作品，<b>响应不含正文</b>；category 精确过滤、keyword 只搜标题（不搜正文，LONGTEXT 上的 LIKE 无索引可用）、sort=hot 按阅读次数否则按时间、mine=true 只看本人")
+            description = "仅正常状态作品，公开流过滤已隐藏（hidden=1），<b>响应不含正文</b>；category 精确过滤、keyword 只搜标题（不搜正文，LONGTEXT 上的 LIKE 无索引可用）、sort=hot 按阅读次数否则按时间、mine=true 只看本人（含已隐藏）")
     @GetMapping("/page")
     public Result<Page<WorkVO>> page(@RequestParam(defaultValue = "1") long current,
                                      @RequestParam(defaultValue = "15") long size,
@@ -67,7 +67,7 @@ public class LiveNovelController {
     }
 
     @Operation(summary = "小说阅读详情",
-            description = "点开弹层时取正文（Markdown 原文，前端交 MarkdownView 渲染）并顺手把阅读数 +1；已下架与不存在同样回 NOT_FOUND")
+            description = "点开弹层时取正文（Markdown 原文，前端交 MarkdownView 渲染）并顺手把阅读数 +1；已下架、作者已隐藏（非作者）与不存在同样回 NOT_FOUND")
     @GetMapping("/{id}")
     public Result<WorkVO> detail(@PathVariable("id") Long id) {
         return Result.ok(novelService.detail(id));
@@ -94,6 +94,24 @@ public class LiveNovelController {
     @DeleteMapping("/{id}")
     public Result<Void> delete(@PathVariable("id") Long id) {
         novelService.delete(id);
+        return Result.ok();
+    }
+
+    @Operation(summary = "隐藏/取消隐藏小说",
+            description = "仅作者本人：隐藏后公开信息流与阅读详情对非作者不可见，本人仍可读；状态未变幂等")
+    @PutMapping("/{id}/hidden")
+    public Result<Void> updateHidden(@PathVariable("id") Long id,
+                                     @RequestParam("hidden") boolean hidden) {
+        novelService.updateHidden(id, hidden);
+        return Result.ok();
+    }
+
+    @Operation(summary = "修改小说分类",
+            description = "仅作者本人：把自己的单篇改挂到另一个启用分类下；category 须是 /categories 里的启用项，停用/孤儿分类被拒")
+    @PutMapping("/{id}/category")
+    public Result<Void> updateCategory(@PathVariable("id") Long id,
+                                       @RequestParam("category") String category) {
+        novelService.updateCategory(id, category);
         return Result.ok();
     }
 

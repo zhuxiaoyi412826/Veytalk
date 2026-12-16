@@ -24,7 +24,7 @@ import com.im.common.domain.AdminAiTokenStatsDTO;
  */
 public interface AdminAiGuardSpi {
 
-    /** 顶部概览：护栏运行态 + 全历史/今日数字 + 烧钱榜前几名 */
+    /** 顶部概览：护栏运行态 + 全历史/今日的次数、耗时、token 总数与去重人数 + 封禁人数 */
     AdminAiOverviewDTO overview();
 
     /** 按人聚合翻页，累计耗时倒序；bannedOnly 为真时只回被封禁的人 */
