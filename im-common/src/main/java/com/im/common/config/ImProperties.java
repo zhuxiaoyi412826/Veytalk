@@ -483,6 +483,17 @@ public class ImProperties {
             private String secret = "";
             /** 临时凭据有效期（秒），默认 24 小时 */
             private long ttlSeconds = 86400;
+            /**
+             * 静态凭据 username（与 {@link #staticCredential} 配套，两者皆非空时优先于 REST 现签）。
+             *
+             * <p>存在理由：dev/测试环境拿不到自建 coturn 的 static-auth-secret（部署时随机生成、
+             * 只存在服务器），但生产后端签发的临时凭据本身就是 coturn 认可的 REST 凭据（有效期
+             * ttl-seconds）——从生产站 F12 的 {@code /api/call/config} 响应里抄一组 turn 条目的
+             * username/credential 注入本两项，dev 即可复用生产中继打通跨 NAT，无需碰服务器。
+             */
+            private String staticUsername = "";
+            /** 静态凭据 credential（原样下发，不做任何再签名） */
+            private String staticCredential = "";
         }
 
         /**

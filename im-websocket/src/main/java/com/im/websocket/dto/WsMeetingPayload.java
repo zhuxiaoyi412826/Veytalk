@@ -24,6 +24,8 @@ import java.util.List;
  *   <li>{@code offer} / {@code answer} / {@code ice} —— {@link #meetingId} + {@link #toUserId} + SDP 或 candidate</li>
  *   <li>{@code state} —— {@link #meetingId} + {@link #muted} / {@link #cameraOff} / {@link #sharing}（自报，服务端写花名册并广播）</li>
  *   <li>{@code floor} / {@code mute} / {@code kick} —— 仅主持人：{@link #floorUserId} / {@link #toUserId}</li>
+ *   <li>{@code request} —— 非主持人向主持人申请：{@link #kind}（floor 发言 / video 视频 / share 投屏）</li>
+ *   <li>{@code approve} —— 仅主持人批复申请：{@link #toUserId} + {@link #kind} + {@link #allow}</li>
  * </ul>
  */
 @Data
@@ -33,9 +35,9 @@ public class WsMeetingPayload implements Serializable {
     private static final long serialVersionUID = 1L;
 
     /**
-     * 信令子类型。上行受理这九个值：
-     * join / leave / offer / answer / ice / state / floor / mute / kick；
-     * 下行还会多出 roster / member-join / member-leave / floor-changed / failed / end。
+     * 信令子类型。上行受理这些值：
+     * join / leave / offer / answer / ice / state / floor / mute / kick / request / approve；
+     * 下行还会多出 roster / member-join / member-leave / floor-changed / permission / failed / end。
      */
     private String action;
 
@@ -87,6 +89,15 @@ public class WsMeetingPayload implements Serializable {
     /** 当前发言人（floor）用户 ID；null 表示无人持有发言权。下行 {@code floor-changed} 携带 */
     private Long floorUserId;
 
+    /**
+     * 申请 / 批复的类型：{@code floor}（发言）/ {@code video}（开视频）/ {@code share}（投屏），
+     * 仅 {@code request} / {@code approve} / 下行 {@code permission} 帧使用
+     */
+    private String kind;
+
+    /** 主持人的批复结果，仅 {@code approve} 上行与下行 {@code permission} 帧使用 */
+    private Boolean allow;
+
     /** 挂断 / 离开 / 被踢 / 拒绝原因，可选，用于前端文案（如 host-left / kicked / max-duration / full） */
     private String reason;
 
@@ -114,6 +125,12 @@ public class WsMeetingPayload implements Serializable {
         /** 该成员进房那台设备的 deviceId，中继帧按它精确投递（同一人多端只有一端在会） */
         private String deviceId;
 
+        /**
+         * 该成员进房那条 WS 连接的 sessionId（连接级唯一，同浏览器多标签页共用 deviceId 区分不开）。
+         * 服务端在连接断开补偿时按它核对「断的是不是会在的那条连接」；下发给客户端无害。
+         */
+        private String sessionId;
+
         /** ACTIVE（会议里没有振铃态，凭码即入）；保留字段与群通话同形，便于将来加邀请制 */
         private String status;
 
@@ -122,6 +139,12 @@ public class WsMeetingPayload implements Serializable {
         private Boolean cameraOff;
 
         private Boolean sharing;
+
+        /** 主持人已批准的开视频许可（非 floor 也能传画面）；null/false 都视为未批准 */
+        private Boolean videoAllowed;
+
+        /** 主持人已批准的投屏许可；服务端在 state 帧上闸：未批准者自报 sharing=true 会被拒收 */
+        private Boolean shareAllowed;
 
         /** 进房时间戳（毫秒），用于花名册排序与「谁先进房」的展示 */
         private long joinedAt;

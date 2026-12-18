@@ -208,20 +208,22 @@ public class MeetingSignalingService {
         Long me = connection.userId();
         String deviceId = connection.deviceId();
         switch (payload.getAction()) {
-            case "join" -> handleJoin(me, deviceId, payload);
+            case "join" -> handleJoin(me, deviceId, connection.sessionId(), payload);
             case "leave" -> handleLeave(me, deviceId, payload);
             case "offer", "answer", "ice" -> handleRelay(me, deviceId, payload);
             case "state" -> handleState(me, deviceId, payload);
             case "floor" -> handleFloor(me, deviceId, payload);
             case "mute" -> handleMute(me, deviceId, payload);
             case "kick" -> handleKick(me, deviceId, payload);
+            case "request" -> handleRequest(me, deviceId, payload);
+            case "approve" -> handleApprove(me, deviceId, payload);
             default -> throw new BusinessException(ResultCode.BAD_REQUEST, "未知的 meeting action: " + payload.getAction());
         }
     }
 
     /* ==================== join：凭 meetingId 或会议码进房 ==================== */
 
-    private void handleJoin(Long me, String deviceId, WsMeetingPayload payload) {
+    private void handleJoin(Long me, String deviceId, String sessionId, WsMeetingPayload payload) {
         MeetingState state = resolve(payload);
         if (state == null) {
             signalFailed(me, deviceId, payload.getMeetingId(), "gone");
@@ -240,13 +242,14 @@ public class MeetingSignalingService {
                 // 已在名单里（重复 join / 换设备重进）：钉成 ACTIVE 并改指到新设备，其余人无需再收 member-join
                 self.setStatus(STATUS_ACTIVE);
                 self.setDeviceId(deviceId);
+                self.setSessionId(sessionId);
                 self.setJoinedAt(System.currentTimeMillis());
                 return List.of();
             }
             if (fresh.getMembers().size() >= maxSlots) {
                 return null;
             }
-            fresh.getMembers().add(activeMember(me, deviceId, fresh));
+            fresh.getMembers().add(activeMember(me, deviceId, sessionId, fresh));
             List<Long> targets = new ArrayList<>();
             for (WsMeetingPayload.MeetingMember m : fresh.getMembers()) {
                 if (STATUS_ACTIVE.equals(m.getStatus()) && !me.equals(m.getUserId())) {
@@ -334,6 +337,72 @@ public class MeetingSignalingService {
         closeIfEmpty(state.getMeetingId());
     }
 
+    /* ==================== 断连补偿：关标签页 / 断网不走 leave 帧 ==================== */
+
+    /**
+     * 连接级离场补偿：关标签页、断网、进程崩溃都不会发 leave 帧，不补偿则花名册里
+     * 永远留着一个 ACTIVE 幽灵——掉的是主持人时，房间就成了永不散会的孤儿房
+     * （实案：主持人早已不在，会议还挂在列表里显示 1/9）。口径与 handleLeave 同轴：
+     * 主持人掉线 = 散会；其他人掉线 = 摘花名册 + 广播 member-leave；花名册走空 = 收房。
+     *
+     * <p>只认 sessionId 匹配才收：页面刷新时新连接的 register 常先于旧连接的 close 回调到达，
+     * 而同一浏览器多条连接共用 deviceId（多标签页），靠 deviceId 区分不开「会在的那条断了」
+     * 与「同设备另一位标签页断了 / 新连接已接棒」；sessionId 连接级唯一，花名册里登记的
+     * 正是 join 那一刻会在的连接。断连后重连并重新 join 的，花名册已改指新 sessionId，
+     * 旧连接的迟到的 close 不会误摘活人。
+     */
+    public void handleDisconnect(Long userId, String deviceId, String sessionId) {
+        String meetingId = redisUtil.get(USER_PREFIX + userId);
+        if (TextUtil.isBlank(meetingId)) {
+            return;
+        }
+        MeetingState state = load(meetingId);
+        if (state == null) {
+            redisUtil.delete(USER_PREFIX + userId);
+            return;
+        }
+        WsMeetingPayload.MeetingMember self = member(state, userId);
+        if (self == null || !sessionId.equals(self.getSessionId())) {
+            return;
+        }
+        log.info("[多人会议] 断连补偿: userId={}, deviceId={}, meetingId={}, 主持人={}",
+                userId, deviceId, meetingId, userId.equals(state.getHostUserId()));
+        // 主持人掉线 = 散会：与显式 leave 同一出口，其余人收 end(host-left) 就地退会
+        if (userId.equals(state.getHostUserId())) {
+            terminate(state, "host-left");
+            return;
+        }
+        List<Long> notifyTargets = withState(meetingId, fresh -> {
+            fresh.getMembers().removeIf(m -> userId.equals(m.getUserId()));
+            if (userId.equals(fresh.getFloorUserId())) {
+                fresh.setFloorUserId(null);
+            }
+            List<Long> targets = new ArrayList<>();
+            for (WsMeetingPayload.MeetingMember m : fresh.getMembers()) {
+                if (STATUS_ACTIVE.equals(m.getStatus())) {
+                    targets.add(m.getUserId());
+                }
+            }
+            return targets;
+        });
+        redisUtil.delete(USER_PREFIX + userId);
+        MeetingState after = load(meetingId);
+        if (after != null) {
+            WsMeetingPayload out = frame("member-leave", after, userId);
+            out.setReason("user-leave");
+            for (Long target : notifyTargets) {
+                pushToMember(after, target, out);
+            }
+            if (!notifyTargets.isEmpty() && after.getFloorUserId() == null && state.getFloorUserId() != null) {
+                WsMeetingPayload floorFrame = frame("floor-changed", after, userId);
+                for (Long target : notifyTargets) {
+                    pushToMember(after, target, floorFrame);
+                }
+            }
+        }
+        closeIfEmpty(meetingId);
+    }
+
     /* ==================== offer / answer / ice：按 toUserId 精确中继 ==================== */
 
     private void handleRelay(Long me, String deviceId, WsMeetingPayload payload) {
@@ -367,6 +436,12 @@ public class MeetingSignalingService {
         if (state == null || !isActiveMember(state, me)) {
             return;
         }
+        // 投屏闸门：非主持人自报 sharing=true 必须先经主持人批准（approve 落进花名册 shareAllowed）。
+        // 媒体流服务端拦不住，但花名册是其余所有人摆投屏大窗的唯一依据——拒写即拒播，
+        // 并回一帧 failed 让发起方 UI 能解释为什么共享没生效
+        boolean shareBlocked = Boolean.TRUE.equals(payload.getSharing())
+                && !me.equals(state.getHostUserId())
+                && !Boolean.TRUE.equals(member(state, me).getShareAllowed());
         withState(state.getMeetingId(), fresh -> {
             WsMeetingPayload.MeetingMember self = member(fresh, me);
             if (self != null) {
@@ -376,7 +451,7 @@ public class MeetingSignalingService {
                 if (payload.getCameraOff() != null) {
                     self.setCameraOff(payload.getCameraOff());
                 }
-                if (payload.getSharing() != null) {
+                if (payload.getSharing() != null && !shareBlocked) {
                     self.setSharing(payload.getSharing());
                 }
             }
@@ -389,11 +464,14 @@ public class MeetingSignalingService {
         WsMeetingPayload out = frame("state", after, me);
         out.setMuted(payload.getMuted());
         out.setCameraOff(payload.getCameraOff());
-        out.setSharing(payload.getSharing());
+        out.setSharing(shareBlocked ? null : payload.getSharing());
         for (WsMeetingPayload.MeetingMember m : after.getMembers()) {
             if (STATUS_ACTIVE.equals(m.getStatus()) && !me.equals(m.getUserId())) {
                 pushToDevice(m.getUserId(), m.getDeviceId(), out);
             }
+        }
+        if (shareBlocked) {
+            signalFailed(me, deviceId, state.getMeetingId(), "share-not-allowed");
         }
     }
 
@@ -516,6 +594,120 @@ public class MeetingSignalingService {
         }
         // 被踢者收 failed（而不是 member-leave）：与群通话的失败帧同形，前端一条分支处理「我被迫离场」
         signalFailed(target, targetDevice, state.getMeetingId(), "kicked");
+    }
+
+    /* ==================== request / approve：非主持人发言·视频·投屏须主持人同意 ==================== */
+
+    /**
+     * 成员向主持人申请发言 / 开视频 / 投屏。申请不入花名册也不排队：
+     * 原样转发一帧 {@code request} 给主持人所在设备，批不批全在主持人的 {@code approve}。
+     * 主持人自己三项天然允许，申请无意义；已持有发言权再申请发言同样拒。
+     */
+    private void handleRequest(Long me, String deviceId, WsMeetingPayload payload) {
+        MeetingState state = resolve(payload);
+        if (state == null) {
+            signalFailed(me, deviceId, payload.getMeetingId(), "gone");
+            return;
+        }
+        if (!isActiveMember(state, me)) {
+            signalFailed(me, deviceId, state.getMeetingId(), "forbidden");
+            return;
+        }
+        String kind = normalizeKind(payload.getKind());
+        if (me.equals(state.getHostUserId())) {
+            signalFailed(me, deviceId, state.getMeetingId(), "not-needed");
+            return;
+        }
+        if ("floor".equals(kind) && me.equals(state.getFloorUserId())) {
+            signalFailed(me, deviceId, state.getMeetingId(), "already");
+            return;
+        }
+        WsMeetingPayload out = frame("request", state, me);
+        out.setKind(kind);
+        pushToDevice(state.getHostUserId(), deviceIdOf(state, state.getHostUserId()), out);
+    }
+
+    /**
+     * 主持人批复申请。kind=floor 同意即直接授发言权（与 handleFloor 同一套写回与广播，
+     * 全员收 floor-changed）；kind=video/share 同意或拒绝都落进花名册许可位并广播
+     * {@code permission} 帧（后进房者的 roster 里也能看到谁已获准），
+     * video 许可由前端 videoWanted 纳入上行视频轨资格，share 许可另有 handleState 的服务端闸门兜底。
+     */
+    private void handleApprove(Long me, String deviceId, WsMeetingPayload payload) {
+        MeetingState state = resolve(payload);
+        if (state == null) {
+            signalFailed(me, deviceId, payload.getMeetingId(), "gone");
+            return;
+        }
+        if (!me.equals(state.getHostUserId())) {
+            signalFailed(me, deviceId, state.getMeetingId(), "not-host");
+            return;
+        }
+        Long target = payload.getToUserId();
+        String kind = normalizeKind(payload.getKind());
+        if (target == null || target.equals(me) || payload.getAllow() == null) {
+            throw new BusinessException(ResultCode.BAD_REQUEST, "approve 缺少 toUserId/kind/allow");
+        }
+        if (!isActiveMember(state, target)) {
+            signalFailed(me, deviceId, state.getMeetingId(), "not-member");
+            return;
+        }
+        boolean allow = payload.getAllow();
+        if ("floor".equals(kind)) {
+            if (!allow) {
+                WsMeetingPayload out = frame("permission", state, me);
+                out.setToUserId(target);
+                out.setKind(kind);
+                out.setAllow(false);
+                pushToDevice(target, deviceIdOf(state, target), out);
+                return;
+            }
+            MeetingState after = withStateAndGet(state.getMeetingId(), fresh -> {
+                fresh.setFloorUserId(isActiveMember(fresh, target) ? target : null);
+                return List.of();
+            });
+            if (after == null) {
+                return;
+            }
+            WsMeetingPayload out = frame("floor-changed", after, me);
+            for (WsMeetingPayload.MeetingMember m : after.getMembers()) {
+                if (STATUS_ACTIVE.equals(m.getStatus())) {
+                    pushToDevice(m.getUserId(), m.getDeviceId(), out);
+                }
+            }
+            return;
+        }
+        MeetingState after = withStateAndGet(state.getMeetingId(), fresh -> {
+            WsMeetingPayload.MeetingMember m = member(fresh, target);
+            if (m != null) {
+                if ("video".equals(kind)) {
+                    m.setVideoAllowed(allow);
+                } else {
+                    m.setShareAllowed(allow);
+                }
+            }
+            return List.of();
+        });
+        if (after == null) {
+            return;
+        }
+        WsMeetingPayload out = frame("permission", after, me);
+        out.setToUserId(target);
+        out.setKind(kind);
+        out.setAllow(allow);
+        for (WsMeetingPayload.MeetingMember m : after.getMembers()) {
+            if (STATUS_ACTIVE.equals(m.getStatus())) {
+                pushToDevice(m.getUserId(), m.getDeviceId(), out);
+            }
+        }
+    }
+
+    /** kind 白名单：只认 floor/video/share，其余一律协议错误 */
+    private String normalizeKind(String kind) {
+        if ("floor".equals(kind) || "video".equals(kind) || "share".equals(kind)) {
+            return kind;
+        }
+        throw new BusinessException(ResultCode.BAD_REQUEST, "非法的申请类型 kind: " + kind);
     }
 
     /* ==================== 定时清扫：超长会议与残房 ==================== */
@@ -700,20 +892,26 @@ public class MeetingSignalingService {
         c.setMuted(m.getMuted());
         c.setCameraOff(m.getCameraOff());
         c.setSharing(m.getSharing());
+        c.setVideoAllowed(m.getVideoAllowed());
+        c.setShareAllowed(m.getShareAllowed());
         c.setJoinedAt(m.getJoinedAt());
         return c;
     }
 
-    private WsMeetingPayload.MeetingMember activeMember(Long userId, String deviceId, MeetingState state) {
+    private WsMeetingPayload.MeetingMember activeMember(Long userId, String deviceId, String sessionId, MeetingState state) {
         WsMeetingPayload.MeetingMember m = new WsMeetingPayload.MeetingMember();
         m.setUserId(userId);
         m.setDeviceId(deviceId);
+        m.setSessionId(sessionId);
         m.setStatus(STATUS_ACTIVE);
         // 进房默认静音关闭、无画面：强降级口径下视频轨由前端按「我是否 floor / 是否在共享」现算，
         // 服务端记的 cameraOff=true 只是给后来者摆格子用的初始态
         m.setMuted(false);
         m.setCameraOff(true);
         m.setSharing(false);
+        // 视频与投屏许可一律从「未批准」起步：非主持人要用这两项得走 request → 主持人 approve
+        m.setVideoAllowed(false);
+        m.setShareAllowed(false);
         m.setJoinedAt(System.currentTimeMillis());
         return m;
     }

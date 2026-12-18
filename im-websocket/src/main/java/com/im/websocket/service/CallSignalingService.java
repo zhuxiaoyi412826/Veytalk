@@ -297,15 +297,27 @@ public class CallSignalingService {
         }
         ImProperties.Call.Turn turn = call.getTurn();
         List<String> turnUrls = turn == null ? new ArrayList<>() : validIceUrls(turn.getUrls(), "IM_CALL_TURN_URLS");
-        if (turn != null && turn.isEnabled() && TextUtil.isNotBlank(turn.getSecret()) && !turnUrls.isEmpty()) {
-            long expire = System.currentTimeMillis() / 1000 + Math.max(60, turn.getTtlSeconds());
-            String username = expire + ":" + userId;
-            String credential = hmacSha1Base64(turn.getSecret(), username);
-            Map<String, Object> turnServer = new LinkedHashMap<>();
-            turnServer.put("urls", turnUrls);
-            turnServer.put("username", username);
-            turnServer.put("credential", credential);
-            servers.add(turnServer);
+        if (turn != null && !turnUrls.isEmpty()) {
+            // 静态凭据优先（dev 复用生产中继的场景，见 ImProperties.Call.Turn#staticUsername）；
+            // 否则走 REST 现签三门：enabled && secret 非空 && urls 合法
+            boolean staticMode = TextUtil.isNotBlank(turn.getStaticUsername()) && TextUtil.isNotBlank(turn.getStaticCredential());
+            if (staticMode || (turn.isEnabled() && TextUtil.isNotBlank(turn.getSecret()))) {
+                String username;
+                String credential;
+                if (staticMode) {
+                    username = turn.getStaticUsername();
+                    credential = turn.getStaticCredential();
+                } else {
+                    long expire = System.currentTimeMillis() / 1000 + Math.max(60, turn.getTtlSeconds());
+                    username = expire + ":" + userId;
+                    credential = hmacSha1Base64(turn.getSecret(), username);
+                }
+                Map<String, Object> turnServer = new LinkedHashMap<>();
+                turnServer.put("urls", turnUrls);
+                turnServer.put("username", username);
+                turnServer.put("credential", credential);
+                servers.add(turnServer);
+            }
         }
         return servers;
     }

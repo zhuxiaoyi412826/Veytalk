@@ -49,6 +49,8 @@ const props = defineProps({
   cameraOff: { type: Boolean, default: false },
   /** 那一路 PeerConnection 的状态：connecting | connected | failed | closed */
   state: { type: String, default: 'connecting' },
+  /** 头像态文案覆盖（会议用：非发言人是「未发言」而不是「摄像头已关」）；空串走默认 */
+  faceText: { type: String, default: '' },
   self: { type: Boolean, default: false }
 })
 
@@ -56,13 +58,20 @@ const videoRef = ref(null)
 
 const showVideo = computed(() => props.video && !props.cameraOff && !!props.stream)
 const stateText = computed(() => {
+  // 连接态优先于相机态：路都断了还报「摄像头已关」会把排查带偏
+  if (props.state === 'failed') {
+    return '连不上'
+  }
+  if (props.state === 'closed') {
+    return '已断开'
+  }
   if (props.cameraOff && props.video) {
-    return '摄像头已关'
+    return props.faceText || '摄像头已关'
   }
   if (props.self) {
     return ''
   }
-  return { connecting: '连接中…', connected: '', failed: '连不上', closed: '已断开' }[props.state] || ''
+  return props.state === 'connecting' ? '连接中…' : ''
 })
 
 watch(

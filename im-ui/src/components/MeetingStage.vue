@@ -57,24 +57,36 @@ const tiles = computed(() => {
       avatar: avatarOf(auth.userId),
       stream: meeting.localStream,
       muted: meeting.muted,
-      // 共享时 store 把同一条视频轨 replaceTrack 成 screen 轨，画面资格跟 sharing 走而不是跟 floor 走
-      cameraOff: meeting.sharing ? false : meeting.cameraOff || !meeting.iAmFloor,
+      // 共享时 store 把同一条视频轨 replaceTrack 成 screen 轨，画面资格跟 sharing 走而不是跟 floor 走；
+      // 非 floor 但主持人单独批过视频（myVideoAllowed）时同样有资格，与 store 的 videoWanted 口径一致
+      cameraOff: meeting.sharing
+        ? false
+        : meeting.cameraOff || (!meeting.iAmFloor && !meeting.myVideoAllowed),
       sharing: meeting.sharing,
+      videoAllowed: meeting.myVideoAllowed,
+      shareAllowed: meeting.myShareAllowed,
+      faceText: '',
       state: 'connected',
       self: true
     }
   ]
   meeting.members.forEach((m) => {
+    // 强降级口径下「谁有资格被看到画面」由 floor/sharing/视频许可推导：三者都不沾的
+    // 上行视频轨是 disabled 的黑帧，若照搬花名册 cameraOff（成员手动点过一次摄像头就是 false），
+    // 接收端 showVideo 会成立、把黑帧铺成纯黑格——本该是头像态。故这几类强制头像态。
+    const videoEligible = !!m.sharing || !!m.videoAllowed || sameId(m.userId, meeting.floorUserId)
     list.push({
       userId: m.userId,
       name: nameOf(m.userId),
       avatar: avatarOf(m.userId),
       stream: meeting.remoteStreams[m.userId] || null,
       muted: m.muted,
-      // 头像态只在「既非 floor 又在关像」时成立：★ 不能用 !floor 直接判——共享者即便不是 floor，
-      // replaceTrack 后收到的仍是同一条远端轨的新内容，门错格子会把共享画面挡成头像
-      cameraOff: m.sharing ? false : m.cameraOff,
+      // 共享者恒有画面（replaceTrack 后同一条轨的新内容）；floor / 获批视频者看 TA 自己报的 cameraOff
+      cameraOff: m.sharing ? false : videoEligible ? m.cameraOff : true,
       sharing: !!m.sharing,
+      videoAllowed: !!m.videoAllowed,
+      shareAllowed: !!m.shareAllowed,
+      faceText: videoEligible ? '' : '未发言',
       state: meeting.peerStates[m.userId] || 'connecting',
       self: false
     })
@@ -149,6 +161,11 @@ function onFloor(uid) {
   meeting.grantFloor(uid)
   rosterVisible.value = false
 }
+
+/* ---------- 主持人审批条：成员的发言/视频/投屏申请逐条批复 ---------- */
+function kindText(kind) {
+  return kind === 'floor' ? '发言' : kind === 'video' ? '开启视频' : '屏幕共享'
+}
 </script>
 
 <template>
@@ -207,12 +224,30 @@ function onFloor(uid) {
               :video="isVideoMeeting"
               :muted="tile.muted"
               :camera-off="tile.cameraOff"
+              :face-text="tile.faceText"
               :state="tile.state"
               :self="tile.self"
             />
             <span v-if="sameId(tile.userId, focusUserId)" class="mtg-cell__badge">
               {{ tile.sharing ? '🖥 屏幕共享' : '🎙 发言人' }}
             </span>
+          </div>
+        </div>
+
+        <!-- 主持人审批条：非主持人的发言/视频/投屏申请都要在这里同意或拒绝 -->
+        <div v-if="meeting.isHost && meeting.incomingRequests.length" class="mtg-requests">
+          <div
+            v-for="r in meeting.incomingRequests"
+            :key="`${r.userId}-${r.kind}`"
+            class="mtg-requests__item"
+          >
+            <span class="im-ellipsis">{{ nameOf(r.userId) }} 申请{{ kindText(r.kind) }}</span>
+            <el-button size="small" type="success" text @click="meeting.respondRequest(r.userId, r.kind, true)">
+              同意
+            </el-button>
+            <el-button size="small" type="danger" text @click="meeting.respondRequest(r.userId, r.kind, false)">
+              拒绝
+            </el-button>
           </div>
         </div>
 
@@ -230,12 +265,21 @@ function onFloor(uid) {
               <el-tag v-if="sameId(meeting.hostUserId, m.userId)" size="small" type="warning" effect="plain">主持</el-tag>
               <el-tag v-if="sameId(meeting.floorUserId, m.userId)" size="small" type="success" effect="plain">发言</el-tag>
               <el-tag v-if="m.sharing" size="small" effect="plain">共享</el-tag>
+              <el-tag v-if="m.videoAllowed" size="small" type="success" effect="plain">视频已准</el-tag>
+              <el-tag v-if="m.shareAllowed" size="small" type="success" effect="plain">投屏已准</el-tag>
               <el-tag v-if="m.muted" size="small" type="danger" effect="plain">已静音</el-tag>
             </div>
             <div v-if="meeting.isHost && !m.self" class="mtg-roster__btns">
               <el-button size="small" text @click="onFloor(m.userId)">设为发言人</el-button>
               <el-button size="small" text @click="meeting.muteMember(m.userId, !m.muted)">
                 {{ m.muted ? '解除静音' : '静音' }}
+              </el-button>
+              <!-- 主动授予/收回视频与投屏许可：与审批条同一条 approve 链路，不等成员先申请 -->
+              <el-button size="small" text @click="meeting.respondRequest(m.userId, 'video', !m.videoAllowed)">
+                {{ m.videoAllowed ? '收回视频' : '准许视频' }}
+              </el-button>
+              <el-button size="small" text @click="meeting.respondRequest(m.userId, 'share', !m.shareAllowed)">
+                {{ m.shareAllowed ? '收回投屏' : '准许投屏' }}
               </el-button>
               <el-button size="small" text type="danger" @click="meeting.kickMember(m.userId)">移出</el-button>
             </div>
@@ -263,7 +307,7 @@ function onFloor(uid) {
             v-if="isVideoMeeting"
             class="mtg-btn"
             :class="{ 'mtg-btn--off': meeting.cameraOff }"
-            :title="meeting.iAmFloor ? (meeting.cameraOff ? '开摄像头' : '关摄像头') : '发言权在他人时画面不会上传'"
+            :title="meeting.iAmFloor || meeting.myVideoAllowed ? (meeting.cameraOff ? '开摄像头' : '关摄像头') : '向主持人申请开启视频'"
             @click="meeting.toggleCamera()"
           >
             <el-icon :size="20"><VideoCamera /></el-icon>
@@ -271,9 +315,19 @@ function onFloor(uid) {
           </button>
 
           <button
+            v-if="!meeting.isHost && !meeting.iAmFloor"
+            class="mtg-btn"
+            title="向主持人申请发言权"
+            @click="meeting.requestPermission('floor')"
+          >
+            <el-icon :size="20"><Microphone /></el-icon>
+            <span>申请发言</span>
+          </button>
+
+          <button
             class="mtg-btn"
             :class="{ 'mtg-btn--off': meeting.sharing }"
-            title="屏幕共享（仅桌面端，共享期间你的画面即全场焦点）"
+            :title="meeting.isHost || meeting.myShareAllowed ? '屏幕共享（仅桌面端，共享期间你的画面即全场焦点）' : '向主持人申请屏幕共享'"
             @click="meeting.toggleScreen()"
           >
             <el-icon :size="20"><Monitor /></el-icon>
@@ -440,6 +494,28 @@ function onFloor(uid) {
   font-size: 13px;
   color: #e6a23c;
   min-height: 18px;
+}
+.mtg-requests {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  max-width: 420px;
+}
+.mtg-requests__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  padding: 4px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 213, 145, 0.35);
+}
+.mtg-requests__item span {
+  flex: 1;
+  min-width: 0;
 }
 .mtg-roster {
   position: absolute;

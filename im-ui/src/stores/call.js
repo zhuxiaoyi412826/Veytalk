@@ -5,6 +5,7 @@ import { send as wsSend } from '@/ws/socket'
 import { getCallConfig } from '@/api/call'
 import { uploadFileSmart } from '@/api/file'
 import { createCallPeer, hasMediaApi, mediaErrorHint, echoGuardHint, INSECURE_HINT } from '@/utils/webrtc'
+import { createBandwidthAdapt, describeLevel } from '@/utils/bandwidthAdapt'
 import { createCallRecorder, callRecordSupported } from '@/utils/callRecorder'
 import { openRecordDir, fetchDefaultRecordDir } from '@/utils/recorder'
 import { holdMediaSound } from '@/utils/notify'
@@ -99,6 +100,19 @@ export const useCallStore = defineStore('call', () => {
   let configLoading = null
   // 最后一次 ICE 诊断文本：hint 会随挂断一起被 reset，但用户往往是挂断后才想起截图
   let lastIceDiag = ''
+  /**
+   * 本次通话已发起过的 ICE restart 次数。达上限后不再重连，直接 hangup，
+   * 避免弱网下无限循环 restart 反而把流量白耗。
+   * connected 时不清零：一旦发生过 restart 就说明链路本就不稳，重新计数会造成
+   * 「救回一次→又 failed→又救回」的循环，总时长反而比直接挂断重拨更长。
+   */
+  let iceRestartAttempts = 0
+  const MAX_ICE_RESTART = 2
+  const ICE_RESTART_WINDOW_MS = 5000
+  /** 弱网码率自适应实例（utils/bandwidthAdapt.js），connected 时启动，teardown 时 stop */
+  let bandwidthAdapt = null
+  /** 当前码率档位（LEVELS 里的一条）：浮层可据此提示「已降至标清」 */
+  const qualityLevel = ref('')
 
   const isActive = computed(() => status.value === 'active')
   const visible = computed(() => status.value !== 'idle' && status.value !== 'ended')
@@ -165,6 +179,11 @@ export const useCallStore = defineStore('call', () => {
     engine = createCallPeer({
       iceServers: (config && config.iceServers) || [],
       mediaType: mediaType.value,
+      // perfect-negotiation 分配：主叫 impolite、被叫 polite。
+      // 主叫本来就是协商发起方（accept 后 createOffer），ICE restart 撞车时主叫坚持自己的
+      // offer、被叫 rollback 接受，与现有「主叫发 offer / 被叫发 answer」规则同轴，
+      // 不引入新的角色不对称。
+      polite: role.value === 'callee',
       onLocalSignal: (action, data) => signal(action, data),
       onLocalStream: (stream) => {
         localStream.value = stream
@@ -184,34 +203,111 @@ export const useCallStore = defineStore('call', () => {
         if (state === 'connected') {
           clearFailTimer()
           if (status.value === 'active') {
-            hint.value = ''
+            // 重连成功时也拼一句提示，让用户知道刚刚发生过什么（不提就看起来像无故卡了一下）
+            hint.value = iceRestartAttempts > 0 ? `已重连（共 ${iceRestartAttempts} 次）` : ''
           }
           // 连通时也只把现场进 console：下次换网络拓扑（USB 共享 / 热点 / 路由器）时，
           // 能对比出上一次走通的是哪个候选对，而不是「好了但不知道为什么好」
           dlog('[call] ICE 明细', engine && engine.iceDetail())
           startTimer()
+          startBandwidthAdapt()
         } else if (state === 'failed') {
-          // ICE 彻底失败（同网段但防火墙拦了 UDP、两端不同网段、mDNS 解不开等）：不自动收口的话
-          // 本端卡在一个无声无像的浮层里，对端也不知道你挂了 —— 给 5s 重连窗口，
-          // 没救回来就主动挂断（hangup 会同时通知对端 teardown）
+          // ICE 彻底失败（同网段但防火墙拦了 UDP、两端不同网段、mDNS 解不开、
+          // WiFi↔4G 互切 IP 变了等）：先试 ICE restart，不直接挂断。
+          // 旧行为是 5s 重连窗口未救回就主动 hangup，对 9 人会议与移动场景致命：
+          // 一次 IP 变化就把整场断。新行为：failed → restartIce（1/2）→ 5s 观察
+          // → 仍 failed → restartIce（2/2）→ 5s 观察 → 仍 failed → hangup（拼入诊断）。
           reportIceFailure()
-          clearFailTimer()
-          failTimer = setTimeout(() => {
-            failTimer = null
-            if (status.value === 'active') {
-              ElMessage({
-                type: 'error',
-                message: `通话无法建立，已挂断。${lastIceDiag || ''}`,
-                duration: 20000,
-                showClose: true
-              })
-              hangup()
-            }
-          }, 5000)
+          handleIceFailed()
+        } else if (state === 'disconnected') {
+          // disconnected 是短暂断连（浏览器自己会尝试恢复），不走 restart；
+          // 若 5s 内没回到 connected 就会自然进到 failed，那时再 restart。
+          // 只把提示写上，让用户知道发生了什么，不探不断链
+          if (status.value === 'active') {
+            hint.value = '网络拖动，正在恢复…'
+          }
         }
       }
     })
     await engine.initMedia()
+  }
+
+  /**
+   * failed 处理：尝试 restartIce，达上限后才主动 hangup。
+   *
+   * 与旧代码的区别：旧代码直接 setTimeout(5000, hangup)，新代码把 5s 窗口用在
+   * 「发 restartIce 后等它自己重新 connected」上，只有重连上限用完才挂断。
+   * failTimer 依旧保留：它现在的职责是「观察 restart 后能不能在 5s 内回到 connected」，
+   * 回到 connected 时 onConnectionState 会 clearFailTimer，就不会误挂断。
+   */
+  function handleIceFailed() {
+    clearFailTimer()
+    if (iceRestartAttempts < MAX_ICE_RESTART && engine && status.value === 'active') {
+      iceRestartAttempts += 1
+      hint.value = `网络变化，正在重连（${iceRestartAttempts}/${MAX_ICE_RESTART}）…`
+      // restartIce 本身是 async，但内部失败不会抛到外面（已 try/catch），这里不 await
+      // 避免阻塞 onConnectionState 回调（阻塞会让后续 state 变化排队，反而拖慢恢复）
+      engine.restartIce().then((ok) => {
+        dlog('[call] restartIce', iceRestartAttempts, 'ok=', ok)
+      })
+    }
+    // 无论本轮是否发了 restart，都排一个 5s 定时器：
+    // - 如果期间回到 connected，onConnectionState 会 clearFailTimer，不会挂断；
+    // - 如果 5s 后仍处 failed（restart 没救回），则递归进 handleIceFailed：
+    //   未达上限就再试一次，达上限就 hangup。
+    failTimer = setTimeout(() => {
+      failTimer = null
+      if (status.value !== 'active' || !engine) {
+        return
+      }
+      const pc = engine.peerConnection
+      const currentState = pc ? pc.connectionState : 'closed'
+      if (currentState === 'connected') {
+        return // 已自愈（理论上不会走到这里，connected 回调会先 clearFailTimer）
+      }
+      if (iceRestartAttempts < MAX_ICE_RESTART) {
+        handleIceFailed()
+        return
+      }
+      // 重连上限用完仍没救回：主动 hangup，拼入诊断与重连次数，让用户知道为什么挂了
+      ElMessage({
+        type: 'error',
+        message: `通话已重连 ${iceRestartAttempts} 次仍无法恢复，已挂断。${lastIceDiag || ''}`,
+        duration: 20000,
+        showClose: true
+      })
+      hangup()
+    }, ICE_RESTART_WINDOW_MS)
+  }
+
+  /**
+   * 启动弱网码率自适应（仅在 connected 后）。
+   * 1v1 通话只有一路 pc，实例只需一份；多实例（群通话 / 会议）在各自 store 里按 uid 维护。
+   */
+  function startBandwidthAdapt() {
+    if (bandwidthAdapt || !engine) return
+    // 纯语音通话无视频 sender，自适应无意义（bandwidthAdapt 内部会自己卡 sender 存在，
+    // 但直接不启动能省一个 setInterval）
+    if (mediaType.value !== 'video') return
+    bandwidthAdapt = createBandwidthAdapt(engine, {
+      onLevelChange: (level) => {
+        qualityLevel.value = describeLevel(level)
+        // 降档时弹一下提示，让用户知道为什么画面突然模糊了（不提示会归因到「对方卡」）
+        if (level.name !== 'high' && status.value === 'active') {
+          hint.value = `弱网降级：${qualityLevel.value}`
+        }
+      }
+    })
+    bandwidthAdapt.start()
+    qualityLevel.value = describeLevel(bandwidthAdapt.getLevel())
+  }
+
+  function stopBandwidthAdapt() {
+    if (bandwidthAdapt) {
+      bandwidthAdapt.stop()
+      bandwidthAdapt = null
+    }
+    qualityLevel.value = ''
   }
 
   /**
@@ -613,6 +709,7 @@ export const useCallStore = defineStore('call', () => {
 
     stopTimer()
     clearFailTimer()
+    stopBandwidthAdapt()
     if (recorder) {
       await stopRecording()
     }
@@ -630,6 +727,7 @@ export const useCallStore = defineStore('call', () => {
     recording.value = false
     startedAtTs = 0
     wasConnected = false
+    iceRestartAttempts = 0
     status.value = 'ended'
     if (endHint) {
       hint.value = endHint
@@ -706,6 +804,7 @@ export const useCallStore = defineStore('call', () => {
   function reset() {
     status.value = 'idle'
     clearFailTimer()
+    stopBandwidthAdapt()
     role.value = ''
     callId.value = ''
     mediaType.value = 'audio'
@@ -721,6 +820,7 @@ export const useCallStore = defineStore('call', () => {
     minimized.value = false
     localStream.value = null
     remoteStream.value = null
+    iceRestartAttempts = 0
   }
 
   /** 收起成悬浮小窗 / 从小窗回到通话界面（小窗那边只调 restore） */
@@ -760,6 +860,8 @@ export const useCallStore = defineStore('call', () => {
     localStream,
     remoteStream,
     minimized,
+    /** 当前弱网自适应码率档位描述（例：「标清（600kbps·480p·24fps）」） */
+    qualityLevel,
     // getters
     isActive,
     visible,

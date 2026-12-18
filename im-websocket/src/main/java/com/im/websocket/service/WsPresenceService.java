@@ -54,6 +54,14 @@ public class WsPresenceService {
     private final ObjectProvider<MessageSpi> messageSpiProvider;
 
     /**
+     * 会议房态补偿：关标签页 / 断网 / 崩溃这类离场不发 leave 帧，由会议服务按连接身份
+     * 回收花名册（{@link MeetingSignalingService#handleDisconnect}）——没这个钩子时，
+     * 主持人关掉标签页房间就成永不散会的孤儿房，一直挂在「进行中的会议」列表里。
+     * 同包内具体 Bean 直接注入（会议服务不反向依赖本类，无环）。
+     */
+    private final MeetingSignalingService meetingSignalingService;
+
+    /**
      * 连接建立后的完整上线流程。
      *
      * <p>三步的顺序是有讲究的：
@@ -113,6 +121,13 @@ public class WsPresenceService {
                 log.warn("断开时清理在线状态失败: userId={}, deviceId={}, err={}",
                         connection.userId(), connection.deviceId(), e.getMessage());
             }
+        }
+        // 会议断连补偿：补偿失败不能牵连下线主流程（与在线键清理同一护栏口径）
+        try {
+            meetingSignalingService.handleDisconnect(connection.userId(), connection.deviceId(), connection.sessionId());
+        } catch (RuntimeException e) {
+            log.warn("断开时会议补偿失败: userId={}, deviceId={}, err={}",
+                    connection.userId(), connection.deviceId(), e.getMessage());
         }
         log.info("WebSocket 连接关闭: userId={}, deviceId={}, sessionId={}, code={}, reason={}",
                 connection.userId(), connection.deviceId(), connection.sessionId(),

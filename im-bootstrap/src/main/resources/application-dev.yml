@@ -39,6 +39,28 @@ im:
     # 跑通「充值/签到→余额→送礼扣款→飘屏」全链路演示。prod 一律 false，否则等于无限白送积分。
     mock-when-unconfigured: true
 
+  call:
+    # ★ dev 默认下发 STUN：不下发时两端只有 host 候选——浏览器侧是 .local mDNS 混淆名，
+    #   APP（裸 libwebrtc）解不了；跨网（手机 4G ↔ 开发机宽带）时内网 IP 候选更是双双不可达，
+    #   表现为信令全通（能看到对方进房）但候选对一条不成立、ICE restart 两次后 failed。
+    #   此处复用生产 coturn（STUN 探测已验证存活）；srflx 候选是明文公网 IP，可同时绕过
+    #   mDNS 死锁与锥型 NAT 打洞。对称 NAT（常见于运营商 CGNAT）、对端解不了 mDNS 候选
+    #   （APP/Electron/非 Chromium 内核）、入站被防火墙拦——这三种场景只有 TURN 中继能救：
+    #   中继连接由浏览器主动向外建立，三种拦截都不沾。开中继两条路（二选一，均不用改服务器文件）：
+    #   方式一（永久）：启动 dev 后端时注入 IM_CALL_TURN_ENABLED=true + IM_TURN_SECRET=<真实密钥>，
+    #     真实密钥在服务器：grep '^IM_TURN_SECRET=' /opt/im/conf/im.env（部署时随机生成，仓库里没有）；
+    #   方式二（零服务器操作、凭据 24h 内有效）：浏览器登录生产站，F12 Network 找 /api/call/config
+    #     或 /api/meeting/config 的响应，把 iceServers 里 turn 条目的 username/credential 原样抄进
+    #     IM_CALL_TURN_STATIC_USER / IM_CALL_TURN_STATIC_CRED（静态凭据优先于 REST 现签，不用开 enabled）。
+    #   仓库示例密钥实测 Allocate 401，不能烤进默认值。
+    stun-urls: ${IM_CALL_STUN_URLS:stun:120.78.126.132:3478}
+    turn:
+      enabled: ${IM_CALL_TURN_ENABLED:false}
+      urls: ${IM_CALL_TURN_URLS:turn:120.78.126.132:3478?transport=udp}
+      secret: ${IM_TURN_SECRET:}
+      static-username: ${IM_CALL_TURN_STATIC_USER:}
+      static-credential: ${IM_CALL_TURN_STATIC_CRED:}
+
   remote:
     # 远程控制的 AES-256-GCM 端到端加密在 dev 下关闭。
     # 原因：手机用局域网 http://<本机IP>:5173 访问时不是安全上下文，

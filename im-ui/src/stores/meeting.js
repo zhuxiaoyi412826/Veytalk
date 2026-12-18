@@ -4,6 +4,7 @@ import { ElMessage } from 'element-plus'
 import { send as wsSend } from '@/ws/socket'
 import { getMeetingConfig, createMeeting, listMeetings, joinMeetingByCode } from '@/api/meeting'
 import { createCallPeer, hasMediaApi, mediaErrorHint, echoGuardHint, INSECURE_HINT } from '@/utils/webrtc'
+import { createBandwidthAdapt, describeLevel } from '@/utils/bandwidthAdapt'
 import { holdMediaSound } from '@/utils/notify'
 import { isPcPointer } from '@/utils/device'
 import { useAuthStore } from '@/stores/auth'
@@ -57,9 +58,23 @@ export const useMeetingStore = defineStore('meeting', () => {
   const seconds = ref(0)
   const hint = ref('')
   const peerStates = ref({})
+  /**
+   * 主持人审批制：非主持人的发言/视频/投屏都要先申请。
+   * - incomingRequests：主持人收到的待批清单 [{ userId, kind, ts }]，MeetingStage 渲染审批条；
+   * - myVideoAllowed / myShareAllowed：我自己的许可位（服务端 permission 帧下发，花名册同步持有）。
+   */
+  const incomingRequests = ref([])
+  const myVideoAllowed = ref(false)
+  const myShareAllowed = ref(false)
   const localStream = shallowRef(null)
   const screenStream = shallowRef(null)
   const remoteStreams = shallowRef({})
+  /**
+   * uid → 当前弱网自适应码率档位描述。与 groupcall.js 同口径：宫格 UI 逐格显示，
+   * 整体替换不就地改。会议强降级下非 floor 成员 track.enabled=false，
+   * bandwidthAdapt 会自动暂停采样，档位保持在 high 不动，避免误降。
+   */
+  const peerQuality = shallowRef({})
 
   /* ------------------------------ 配置缓存 ------------------------------ */
   const enabled = ref(false)
@@ -70,6 +85,24 @@ export const useMeetingStore = defineStore('meeting', () => {
   /* ------------------------------ 非响应式内部态 ------------------------------ */
   /** uid → 引擎句柄。响应式化会让 Vue 深度代理 RTCPeerConnection，WebRTC 会坏 */
   let peers = {}
+  /**
+   * uid → bandwidthAdapt 实例（utils/bandwidthAdapt.js）。mesh 下每一路 pc 自己采样自己降级，
+   * 实例不能共享。会议 9 人上限 = 最多 8 份采样循环，2s/次 = 4Hz 总采样频率，
+   * 对 CPU 影响可忽（getStats 单次遍历 <1ms）。
+   */
+  let adapts = {}
+  /** uid → 已发起过的 ICE restart 次数。与 1v1/群通话同口径，上限 2 次 */
+  let restartAttempts = {}
+  /** uid → 5s 观察定时器句柄 */
+  let peerFailTimers = {}
+  const MAX_PEER_RESTART = 2
+  const PEER_RESTART_WINDOW_MS = 5000
+  /**
+   * failed 帧的会话级失败原因：只有这几种才退会（会议没了/进不去/被踢）。
+   * 其余（not-host / not-member / not-needed / already / share-not-allowed …）都是
+   * 操作级拒绝，人还在会里，只提示不 teardown。
+   */
+  const SESSION_FAILED_REASONS = new Set(['gone', 'full', 'self-busy', 'kicked'])
   let tickTimer = null
   let startedAtTs = 0
   let anyConnected = false
@@ -81,8 +114,10 @@ export const useMeetingStore = defineStore('meeting', () => {
   const isActive = computed(() => status.value === 'active')
   const isHost = computed(() => !!hostUserId.value && sameId(hostUserId.value, auth.userId))
   const iAmFloor = computed(() => !!floorUserId.value && sameId(floorUserId.value, auth.userId))
-  /** 视频轨该不该对我开着：仅发言人与屏幕共享者（强降级口径） */
-  const videoWanted = computed(() => (iAmFloor.value && !cameraOff.value) || sharing.value)
+  /** 视频轨该不该对我开着：发言人、屏幕共享者，以及主持人单独批准过视频的成员（强降级口径的三个例外） */
+  const videoWanted = computed(
+    () => (iAmFloor.value && !cameraOff.value) || sharing.value || (myVideoAllowed.value && !cameraOff.value)
+  )
   const participantCount = computed(() => members.value.length + 1)
 
   /** 会议进行中暂停新消息提示音（麦开着时「叮」会被所有人听清，同群通话口径） */
@@ -184,13 +219,21 @@ export const useMeetingStore = defineStore('meeting', () => {
 
   /* ------------------------------ mesh 引擎 ------------------------------ */
 
-  function ensurePeer(uid) {
+  /**
+   * @param {string} uid 对端用户 ID
+   * @param {boolean} polite perfect-negotiation 礼貌端标记。与「谁先发 offer」同轴：
+   *   - 后进房者（roster）向先到者发 offer → 本端 impolite（polite=false）；
+   *   - 先到者（member-join / 收到 offer）等对方发 offer → 本端 polite（polite=true）。
+   *   ICE restart 撞车时 impolite 坚持自己的 offer，polite rollback 接受对端的。
+   */
+  function ensurePeer(uid, polite) {
     if (peers[uid]) {
       return peers[uid]
     }
     const engine = createCallPeer({
       iceServers: iceServers.value || [],
       mediaType: mediaType.value,
+      polite: !!polite,
       // 关键：传共享流，引擎便不再采集、也不会在这路关闭时把轨停掉
       localStream: localStream.value,
       onLocalSignal: (action, data) => signal(action, { toUserId: uid, ...data }),
@@ -224,19 +267,108 @@ export const useMeetingStore = defineStore('meeting', () => {
     dlog('[meeting] pc', uid, state)
     if (state === 'connected') {
       anyConnected = true
+      clearPeerFailTimer(uid)
       setPeerState(uid, 'connected')
+      // 重连成功后清掉旧的失败文案：hint 不复位就会「人已救回、报错还挂在屏上」，
+      // 用户会拿着过期文案去查网络（仅当没有其它路仍在 failed/restarting 时才清）
+      if (hint.value.startsWith('与部分成员连接失败')) {
+        const stillBad = Object.values(peerStates.value).some((s) => s === 'failed' || s === 'restarting')
+        if (!stillBad) {
+          hint.value = ''
+        }
+      }
       startTimer()
+      startPeerAdapt(uid)
     } else if (state === 'failed') {
-      // 单路失败不影响整场：这一格标连不上，其余人继续（mesh 的隔离性）
-      setPeerState(uid, 'failed')
-      hint.value = '与部分成员连接失败：确认两端互通 UDP，或改用 TURN 中继'
+      // 单路失败不影响整场（mesh 隔离性）：先试 restartIce，上限用完仍没救回才标 failed。
+      // 会议场景下这一路可能正是 floor，挂了会让全场看不到发言人，所以 restart 价值比群通话更高
+      handlePeerFailed(uid)
+    } else if (state === 'disconnected') {
+      // 短暂断连，浏览器自己会恢复；若 5s 内没回到 connected 会自然进 failed
+      setPeerState(uid, 'disconnected')
     } else if (state === 'closed') {
+      clearPeerFailTimer(uid)
+      stopPeerAdapt(uid)
       setPeerState(uid, 'closed')
+    }
+  }
+
+  /** 单路 failed 处理：尝试 restartIce，达上限后才把这一格标 failed（与 groupcall.js 同构） */
+  function handlePeerFailed(uid) {
+    const engine = peers[uid]
+    if (!engine) return
+    clearPeerFailTimer(uid)
+    const attempts = restartAttempts[uid] || 0
+    if (attempts < MAX_PEER_RESTART && status.value === 'active') {
+      restartAttempts[uid] = attempts + 1
+      setPeerState(uid, 'restarting')
+      engine.restartIce().then((ok) => dlog('[meeting] restartIce', uid, restartAttempts[uid], 'ok=', ok))
+    }
+    peerFailTimers[uid] = setTimeout(() => {
+      delete peerFailTimers[uid]
+      const pc = engine.peerConnection
+      if (pc && pc.connectionState === 'connected') return
+      const cur = restartAttempts[uid] || 0
+      if (cur < MAX_PEER_RESTART && status.value === 'active') {
+        handlePeerFailed(uid)
+        return
+      }
+      setPeerState(uid, 'failed')
+      // 把 ICE 现场摊进文案（同 1:1 浮层口径）：「对端候选 0」= 信令没送到，
+      // 「有候选但从未 connected」= 网络/防火墙，「无 relay 且未下发 STUN/TURN」= 配置缺口，
+      // 三者处置完全不同，只甩一句「改用 TURN 中继」只能靠猜
+      const summary = engine.iceSummary ? engine.iceSummary() : ''
+      const detail = engine.iceDetail ? engine.iceDetail() : null
+      const noIceConfig = !!detail && detail.iceServers === 0
+      hint.value = `${cur > 0 ? `与部分成员连接失败（已重连 ${cur} 次）` : '与部分成员连接失败'}：${summary}` +
+        (noIceConfig ? ' · 服务器未下发 STUN/TURN（当前仅局域网可直连）' : ' · 确认两端互通 UDP，或改用 TURN 中继')
+    }, PEER_RESTART_WINDOW_MS)
+  }
+
+  function clearPeerFailTimer(uid) {
+    if (peerFailTimers[uid]) {
+      clearTimeout(peerFailTimers[uid])
+      delete peerFailTimers[uid]
+    }
+  }
+
+  /**
+   * 启动单路码率自适应。会议强降级与自适应的交互：
+   * - 非 floor 且非 sharing 时 track.enabled=false（applyMediaState 里控），
+   *   bandwidthAdapt.sampleOnce 会自己卡 sender.track.enabled 并暂停采样，档位保持在 high；
+   * - 成为 floor 后 track.enabled=true，采样自动恢复，若链路弱才会降档；
+   * - 屏幕共享时 setVideoTrack 换到 screen 轨（依旧 enabled=true），采样继续有效。
+   */
+  function startPeerAdapt(uid) {
+    if (adapts[uid] || !peers[uid]) return
+    // 纯音频会议（mediaType==='audio'）不启动，省 N-1 个 setInterval
+    if (mediaType.value !== 'video') return
+    adapts[uid] = createBandwidthAdapt(peers[uid], {
+      onLevelChange: (level) => {
+        peerQuality.value = { ...peerQuality.value, [uid]: describeLevel(level) }
+      }
+    })
+    adapts[uid].start()
+    peerQuality.value = { ...peerQuality.value, [uid]: describeLevel(adapts[uid].getLevel()) }
+  }
+
+  function stopPeerAdapt(uid) {
+    if (adapts[uid]) {
+      adapts[uid].stop()
+      delete adapts[uid]
+    }
+    if (peerQuality.value[uid]) {
+      const next = { ...peerQuality.value }
+      delete next[uid]
+      peerQuality.value = next
     }
   }
 
   function closePeer(uid) {
     const engine = peers[uid]
+    clearPeerFailTimer(uid)
+    stopPeerAdapt(uid)
+    delete restartAttempts[uid]
     if (!engine) {
       return
     }
@@ -255,8 +387,13 @@ export const useMeetingStore = defineStore('meeting', () => {
   function closeAllPeers() {
     Object.keys(peers).forEach(closePeer)
     peers = {}
+    adapts = {}
+    restartAttempts = {}
+    Object.keys(peerFailTimers).forEach((uid) => clearPeerFailTimer(uid))
+    peerFailTimers = {}
     remoteStreams.value = {}
     peerStates.value = {}
+    peerQuality.value = {}
   }
 
   /* ------------------------------ 计时 ------------------------------ */
@@ -448,6 +585,12 @@ export const useMeetingStore = defineStore('meeting', () => {
       ElMessage.warning('本场是纯音频会议')
       return
     }
+    // 审批闸门：非主持人、非发言人且未获批时，点摄像头 = 向主持人申请视频许可
+    //（获批后 permission 帧会自动把画面打开，不用再点一次）
+    if (!isHost.value && !iAmFloor.value && !myVideoAllowed.value) {
+      requestPermission('video')
+      return
+    }
     cameraOff.value = !cameraOff.value
     applyMediaState()
     signal('state', { cameraOff: cameraOff.value })
@@ -465,6 +608,12 @@ export const useMeetingStore = defineStore('meeting', () => {
     }
     if (sharing.value) {
       await stopScreen()
+      return
+    }
+    // 审批闸门：非主持人未获批时，点共享 = 向主持人申请投屏许可。获批后不能自动开共享：
+    // getDisplayMedia 必须在用户手势内发起，permission 帧回调里调用会被浏览器拒，只能提示再点一次
+    if (!isHost.value && !myShareAllowed.value) {
+      requestPermission('share')
       return
     }
     if (status.value !== 'active') {
@@ -531,6 +680,38 @@ export const useMeetingStore = defineStore('meeting', () => {
     signal('kick', { toUserId: asId(userId) })
   }
 
+  /* ------------------------------ 申请 / 审批（主持人同意制） ------------------------------ */
+
+  /**
+   * 向主持人申请发言（floor）/ 视频 / 投屏。服务端只转发一帧 request 给主持人，
+   * 结果经 permission（video/share）或 floor-changed（floor 同意）回来；
+   * 重复申请不堆条：主持人侧的待批清单按 userId+kind 去重。
+   */
+  function requestPermission(kind) {
+    if (status.value !== 'active') {
+      return
+    }
+    signal('request', { kind })
+    hint.value =
+      kind === 'floor'
+        ? '已向主持人申请发言，等待同意'
+        : kind === 'video'
+          ? '已向主持人申请开启视频，等待同意'
+          : '已向主持人申请屏幕共享，等待同意'
+    ElMessage.info(hint.value)
+  }
+
+  /** 主持人批复一条申请（approve 帧）；也兼作主持人从成员面板主动授予/收回视频与投屏许可 */
+  function respondRequest(userId, kind, allow) {
+    if (!isHost.value) {
+      return
+    }
+    signal('approve', { toUserId: asId(userId), kind, allow: !!allow })
+    incomingRequests.value = incomingRequests.value.filter(
+      (r) => !(sameId(r.userId, userId) && r.kind === kind)
+    )
+  }
+
   /* ------------------------------ 下行信令 ------------------------------ */
 
   /**
@@ -557,18 +738,26 @@ export const useMeetingStore = defineStore('meeting', () => {
       if (next !== floorUserId.value) {
         floorUserId.value = next
         applyMediaState()
+        // 发言权易主后重报一次自己的媒体态：花名册里 cameraOff 是服务端权威字段，
+        // 不重报的话新 floor 在别人那格还是进房默认的「摄像头已关」，画面永远出不去
+        signal('state', { muted: muted.value, cameraOff: cameraOff.value })
       }
     }
 
     switch (action) {
       case 'roster': {
-        // 我刚进房：拿到先到者名单，对他们逐个发起 offer（后进房者恒为 caller）
+        // 我刚进房：拿到先到者名单，对他们逐个发起 offer（后进房者恒为 caller，impolite）
         members.value = mergeMembers(data.members)
         status.value = 'active'
         startedAtTs = startedAtTs || Date.now()
         startTimer()
+        // ★ 进房即自报一次媒体态：服务端 activeMember 给我的 cameraOff 默认 true（「还没传视频」），
+        //   而前端只有手动点摄像头按钮才发 state 帧——不自报则我在别人花名册里恒为「摄像头已关」，
+        //   即使我持有 floor、视频轨开着，对端也按头像态渲染，画面永远出不去（实案：对方看不到我）
+        signal('state', { muted: muted.value, cameraOff: cameraOff.value })
         for (const m of members.value) {
-          const engine = ensurePeer(m.userId)
+          // polite=false：后进房者发 offer，ICE restart 撞车时坚持自己的 offer
+          const engine = ensurePeer(m.userId, false)
           try {
             await engine.createOffer()
           } catch (error) {
@@ -580,12 +769,15 @@ export const useMeetingStore = defineStore('meeting', () => {
       case 'member-join': {
         // 别人进房：我建好引擎等着，offer 由对方发（规则反了会两侧同时 offer 撞车）
         members.value = mergeMembers(data.members)
-        ;(data.members || []).forEach((m) => ensurePeer(asId(m.userId)))
+        // polite=true：先到者等后进房者发 offer，ICE restart 撞车时 rollback 接受对方的
+        ;(data.members || []).forEach((m) => ensurePeer(asId(m.userId), true))
         break
       }
       case 'member-leave': {
         const uid = asId(data.fromUserId)
         members.value = members.value.filter((m) => m.userId !== uid)
+        // 人走了，TA 的待批申请也作废（主持人审批条不能再挂着幽灵条目）
+        incomingRequests.value = incomingRequests.value.filter((r) => !sameId(r.userId, uid))
         closePeer(uid)
         if (data.reason === 'kicked') {
           hint.value = '有成员被主持人移出会议'
@@ -626,7 +818,10 @@ export const useMeetingStore = defineStore('meeting', () => {
       }
       case 'offer':
       case 'answer': {
-        const engine = ensurePeer(asId(data.fromUserId))
+        // 防御性传 polite=true（与 groupcall.js 同口径）：
+        // - 收到 offer：我是先到者→ polite=true 正确；
+        // - 收到 answer：我是后进房者，engine 已存在，polite 参数被忽略。
+        const engine = ensurePeer(asId(data.fromUserId), true)
         await engine.handleDescription(data.sdpType, data.sdp)
         break
       }
@@ -634,6 +829,58 @@ export const useMeetingStore = defineStore('meeting', () => {
         const engine = peers[asId(data.fromUserId)]
         if (engine && data.candidate) {
           await engine.handleCandidate(data.candidate)
+        }
+        break
+      }
+      case 'request': {
+        // 只会发给主持人（服务端按 hostUserId 定向）：进待批清单，MeetingStage 弹审批条
+        if (!isHost.value) {
+          break
+        }
+        const uid = asId(data.fromUserId)
+        const kind = data.kind
+        if (!incomingRequests.value.some((r) => sameId(r.userId, uid) && r.kind === kind)) {
+          incomingRequests.value = [...incomingRequests.value, { userId: uid, kind, ts: Date.now() }]
+        }
+        break
+      }
+      case 'permission': {
+        // 主持人批复 video/share 的结果广播（floor 同意走 floor-changed，拒绝才走这里）
+        const target = asId(data.toUserId)
+        const kind = data.kind
+        const allow = !!data.allow
+        // 花名册里的许可位同步：其他成员的画面资格（MeetingStage 的 videoEligible）由它推导
+        members.value = members.value.map((m) =>
+          m.userId === target
+            ? {
+                ...m,
+                videoAllowed: kind === 'video' ? allow : m.videoAllowed,
+                shareAllowed: kind === 'share' ? allow : m.shareAllowed
+              }
+            : m
+        )
+        incomingRequests.value = incomingRequests.value.filter(
+          (r) => !(sameId(r.userId, target) && r.kind === kind)
+        )
+        if (sameId(target, auth.userId)) {
+          if (kind === 'video') {
+            myVideoAllowed.value = allow
+            if (allow) {
+              // 批准即开画面：开摄像头不需要用户手势，不用再点一次按钮
+              cameraOff.value = false
+              applyMediaState()
+              signal('state', { muted: muted.value, cameraOff: cameraOff.value })
+              hint.value = '主持人已同意你开启视频'
+            } else {
+              hint.value = '主持人拒绝了你的视频申请'
+            }
+          } else if (kind === 'share') {
+            myShareAllowed.value = allow
+            // getDisplayMedia 必须在用户手势内发起，批准后只能提示再点一次共享
+            hint.value = allow ? '已获准屏幕共享，请点击「共享」开始' : '主持人拒绝了你的投屏申请'
+          } else if (kind === 'floor' && !allow) {
+            hint.value = '主持人拒绝了你的发言申请'
+          }
         }
         break
       }
@@ -647,7 +894,11 @@ export const useMeetingStore = defineStore('meeting', () => {
       }
       case 'failed': {
         const text = failureText(data.reason)
-        teardown(false, text)
+        // 会话级失败才退会；操作级拒绝（not-host / not-needed / already / share-not-allowed 等）
+        // 人还在会里，只提示不 teardown——否则一次投屏被拒就把人踢出会议了
+        if (SESSION_FAILED_REASONS.has(data.reason)) {
+          teardown(false, text)
+        }
         if (text) {
           ElMessage.error(text)
         }
@@ -669,6 +920,8 @@ export const useMeetingStore = defineStore('meeting', () => {
         muted: !!m.muted,
         cameraOff: !!m.cameraOff,
         sharing: !!m.sharing,
+        videoAllowed: !!m.videoAllowed,
+        shareAllowed: !!m.shareAllowed,
         joinedAt: m.joinedAt || (local ? local.joinedAt : Date.now())
       }
     })
@@ -701,6 +954,12 @@ export const useMeetingStore = defineStore('meeting', () => {
         return '会议不存在或已结束'
       case 'forbidden':
         return '无权操作该会议'
+      case 'not-needed':
+        return '主持人无需申请，直接操作即可'
+      case 'already':
+        return '你已持有发言权'
+      case 'share-not-allowed':
+        return '主持人尚未批准你的屏幕共享'
       default:
         return '加入会议失败'
     }
@@ -745,10 +1004,14 @@ export const useMeetingStore = defineStore('meeting', () => {
     muted.value = false
     cameraOff.value = false
     sharing.value = false
+    incomingRequests.value = []
+    myVideoAllowed.value = false
+    myShareAllowed.value = false
     seconds.value = 0
     hint.value = ''
     peerStates.value = {}
     remoteStreams.value = {}
+    peerQuality.value = {}
     anyConnected = false
     startedAtTs = 0
   }
@@ -781,9 +1044,13 @@ export const useMeetingStore = defineStore('meeting', () => {
     seconds,
     hint,
     peerStates,
+    incomingRequests,
+    myVideoAllowed,
+    myShareAllowed,
     localStream,
     screenStream,
     remoteStreams,
+    peerQuality,
     enabled,
     maxSlots,
     // getters
@@ -805,6 +1072,8 @@ export const useMeetingStore = defineStore('meeting', () => {
     grantFloor,
     muteMember,
     kickMember,
+    requestPermission,
+    respondRequest,
     onSignal,
     fetchActiveMeetings,
     reset

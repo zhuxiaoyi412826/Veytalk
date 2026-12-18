@@ -180,6 +180,14 @@ function createIceDiag() {
  * @param {(stream: MediaStream) => void} [options.onRemoteStream] 远端流就绪（挂到 <video>.srcObject）
  * @param {(stream: MediaStream) => void} [options.onLocalStream] 本地流就绪（预览小窗 + 录制取流）
  * @param {(state: string) => void} [options.onConnectionState] RTCPeerConnection 连接状态变化
+ * @param {boolean} [options.polite=false] perfect-negotiation 里的「礼貌端」标记。
+ *   ICE restart 场景下两端可能同时检测到 failed 并各自发起 offer，此时两边都处于
+ *   have-local-offer，后到的 offer 若直接 setRemoteDescription 会撞 signaling state 错。
+ *   W3C 约定的解法：一端标记 polite，收到对端 offer 时若自己也在 makeOffer 中，
+ *   就 rollback 本地描述并接受对端 offer；另一端（impolite）则忽略对端 offer，
+ *   坚持自己的协商。1v1 通话由 caller=impolite / callee=polite 分配；
+ *   群通话与会议由「后进房者=impolite / 先进房者=polite」分配（与谁先发 offer 的规则同轴，
+ *   见 stores/groupcall.js 与 stores/meeting.js 的注释）。
  * @param {MediaStream} [options.localStream] 外部已有的本地流。**群通话（mesh）必传**：
  *   四人通话要开三路 RTCPeerConnection，若不共享，每一路都会各自 getUserMedia 一次——
  *   Windows 上同一摄像头设备被重复打开并不安全（常见表现为第二路黑屏或整个设备被占用报错），
@@ -193,6 +201,7 @@ export function createCallPeer(options = {}) {
   const {
     iceServers = [],
     mediaType = 'audio',
+    polite = false,
     onLocalSignal = () => {},
     onRemoteStream = () => {},
     onLocalStream = () => {},
@@ -210,6 +219,10 @@ export function createCallPeer(options = {}) {
   const pendingCandidates = []
   const diag = createIceDiag()
   let closed = false
+  // perfect-negotiation 标志：本端正在发起 offer 期间为 true，用于 polite 端识别撞车并 rollback
+  let makingOffer = false
+  // ICE restart 计数：诊断用，浮层文案会读它显示「已重连 N 次」
+  let iceRestartCount = 0
 
   function ensurePc() {
     if (pc || closed) {
@@ -257,21 +270,60 @@ export function createCallPeer(options = {}) {
   /** 主叫在收到被叫 accept 后调用：生成 offer 并经信令发出 */
   async function createOffer() {
     const conn = ensurePc()
-    const offer = await conn.createOffer()
-    await conn.setLocalDescription(offer)
-    onLocalSignal('offer', { sdpType: conn.localDescription.type, sdp: conn.localDescription.sdp })
+    makingOffer = true
+    try {
+      const offer = await conn.createOffer()
+      await conn.setLocalDescription(offer)
+      onLocalSignal('offer', { sdpType: conn.localDescription.type, sdp: conn.localDescription.sdp })
+    } finally {
+      makingOffer = false
+    }
   }
 
   /**
    * 收到远端 offer 或 answer：落 remoteDescription 并冲刷排队 candidate；
    * 被叫侧在 offer 后顺手生成 answer 回投。
+   *
+   * <p>perfect-negotiation：两端同时 restartIce 时两边都发了 offer，此时本端
+   * signalingState 可能已是 have-local-offer：
+   * - polite 端：rollback 本地描述（setLocalDescription() 无参）后接受对端 offer；
+   * - impolite 端：忽略对端 offer（对端会收到自己的 offer 并 rollback）。
+   * 不做这一层就会在弱网 WiFi↔4G 互切时双端同时 restart 撞车，setRemoteDescription
+   * 抛 InvalidStateError，反而把本来能重连的一路直接推到 failed 彻底挂断。
    * @returns {Promise<void>}
    */
   async function handleDescription(sdpType, sdp) {
     const conn = ensurePc()
+    // 区分首次协商与 restart 协商：restart 时 pc 已有 remoteDescription（上一轮的），
+    // pc.restartIce() 已作废旧的 candidate pair，新一轮候选从 0 开始收集，
+    // 旧排队项直接清空（diag 计数不清、会话累计，原因见下）；首次协商则要靠 flushCandidates 处理 trickle 竞态。
+    const isRestart = !!conn.remoteDescription
+    const offerCollision = sdpType === 'offer' && (makingOffer || conn.signalingState === 'have-local-offer')
+    const ignoreOffer = offerCollision && !polite
+    if (ignoreOffer) {
+      // impolite 端：保留自己已发的 offer，对端（polite）会 rollback 并接受它
+      return
+    }
+    if (offerCollision) {
+      // polite 端：先回滚本地描述再接受对端 offer（W3C perfect negotiation 口径）
+      try {
+        await conn.setLocalDescription()
+      } catch (error) {
+        console.warn('[webrtc] rollback 失败', error)
+      }
+    }
     await conn.setRemoteDescription(new RTCSessionDescription({ type: sdpType, sdp }))
-    flushCandidates()
+    if (isRestart) {
+      // restart 后旧排队项已失效：只清排队。diag 计数**不清零**——
+      // 前科：polite 端回滚路径下每收对端一帧 restart offer/answer 就把本端候选计数抹成 0，
+      // 浮层于是谎报「本端候选 0（无）」（本端其实采集并发送过候选），把排障引向错方向。
+      // 候选失效是「配对」层面事实，不是「采集」层面事实，诊断按会话累计口径才不撒谎。
+      pendingCandidates.length = 0
+    } else {
+      flushCandidates()
+    }
     if (sdpType === 'offer') {
+      makingOffer = false
       const answer = await conn.createAnswer()
       await conn.setLocalDescription(answer)
       onLocalSignal('answer', { sdpType: conn.localDescription.type, sdp: conn.localDescription.sdp })
@@ -305,6 +357,67 @@ export function createCallPeer(options = {}) {
       const candidate = pendingCandidates.shift()
       conn.addIceCandidate(new RTCIceCandidate(candidate)).catch((error) => console.warn('[webrtc] 冲刷 candidate 失败', error))
     }
+  }
+
+  /**
+   * ICE restart：弱网 / IP 变化 / WiFi↔4G 互切时重建候选对。
+   *
+   * <p>不重建 pc、不重新采集、不中断已有的 MediaStreamTrack：只让浏览器重新跑一轮
+   * ICE 收集，新候选伴随带 iceRestart 的 offer 发给对端，对端 setRemoteDescription 后
+   * 也会重新收集候选。媒体轨（sender）保持不变，一旦新候选对选通，画面无缝恢复。
+   *
+   * <p>与 createOffer 的区别：多了 { iceRestart: true }，浏览器会探探新的 ice-ufrag/ice-pwd
+   * 并作废上一轮的 candidate pair；对端在 handleDescription 里看到新的 ice-ufrag 就知道要走
+   * restart 分支（本文件里靠 conn.remoteDescription 存在与否判定）。
+   *
+   * <p>撞车保护：两端同时 failed 时两边都会调本方法，造成 both-have-local-offer；
+   * 该场景下靠 polite/impolite 参数与 handleDescription 里的 rollback 分支收敛，
+   * 本方法本身不做额外互斥，保持单职责。
+   *
+   * @returns {Promise<boolean>} 是否成功发出了 restart offer；pc 已关 / closed / 未建立都回 false
+   */
+  async function restartIce() {
+    if (closed || !pc) {
+      return false
+    }
+    // pc.restartIce() 是 Chromium/Firefox/Safari 都支持的提示位：告诉浏览器下一次 createOffer
+    // 必需带 iceRestart（不直接调它也能透传 { iceRestart: true }，但调了可以确保内部 candidate
+    // 收集器同步重置）。Safari 14 以下没有该方法，typeof 卡一下就行。
+    if (typeof pc.restartIce === 'function') {
+      try {
+        pc.restartIce()
+      } catch (error) {
+        console.warn('[webrtc] pc.restartIce() 抛错，仍尝试 createOffer({iceRestart:true})', error)
+      }
+    }
+    makingOffer = true
+    try {
+      const offer = await pc.createOffer({ iceRestart: true })
+      await pc.setLocalDescription(offer)
+      iceRestartCount += 1
+      diag.states.push('restart#' + iceRestartCount)
+      onLocalSignal('offer', { sdpType: pc.localDescription.type, sdp: pc.localDescription.sdp })
+      return true
+    } catch (error) {
+      console.warn('[webrtc] restartIce 失败', error)
+      return false
+    } finally {
+      makingOffer = false
+    }
+  }
+
+  /**
+   * 拿到当前的视频 RTCRtpSender（没有就回 null）。
+   *
+   * <p>弱网码率自适应（utils/bandwidthAdapt.js）需要反复读它的 getParameters() /
+   * 写 setParameters()。不在引擎里直接提供 setBitrate 封装的原因：自适应策略需要
+   * 自己控制采样频率 / 升降级阈值 / 多档预设，属于可插拔模块，引擎只负责把 sender 交出去。
+   */
+  function getVideoSender() {
+    if (!pc) {
+      return null
+    }
+    return pc.getSenders().find((s) => s.track && s.track.kind === 'video') || null
   }
 
   /** 静音 / 取消静音（只动音频轨，不影响传输本身） */
@@ -429,8 +542,11 @@ export function createCallPeer(options = {}) {
    */
   function iceSummary() {
     const mdnsRemote = diag.remote.filter((item) => item.mdns).length
+    // 采集状态进文案：本端候选真为 0 时，gather=new/complete 能区分「采集没启动」与「采集了但没有」，
+    // 前者是 setLocalDescription 没走到（代码断点），后者才是网络/配置问题
+    const gather = pc ? pc.iceGatheringState : 'closed'
     const parts = [
-      `本端候选 ${diag.local.length}（${countTypes(diag.local) || '无'}）`,
+      `本端候选 ${diag.local.length}（${countTypes(diag.local) || '无'}${gather === 'complete' ? '' : `，gather=${gather}`}）`,
       `对端候选 ${diag.remote.length}（${countTypes(diag.remote) || '无'}${mdnsRemote ? `，${mdnsRemote} 个 .local` : ''}）`
     ]
     if (diag.dropped) {
@@ -490,6 +606,8 @@ export function createCallPeer(options = {}) {
     createOffer,
     handleDescription,
     handleCandidate,
+    restartIce,
+    getVideoSender,
     setMuted,
     setCameraEnabled,
     setScreenShare,
@@ -510,6 +628,10 @@ export function createCallPeer(options = {}) {
     },
     get ended() {
       return closed
+    },
+    /** 已成功发起过多少次 ICE restart（浮层可用于提示「已重连 N 次」） */
+    get restartCount() {
+      return iceRestartCount
     }
   }
 }

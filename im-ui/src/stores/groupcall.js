@@ -4,6 +4,7 @@ import { ElMessage } from 'element-plus'
 import { send as wsSend } from '@/ws/socket'
 import { getGroupActiveCall } from '@/api/call'
 import { createCallPeer, hasMediaApi, mediaErrorHint, echoGuardHint, INSECURE_HINT } from '@/utils/webrtc'
+import { createBandwidthAdapt, describeLevel } from '@/utils/bandwidthAdapt'
 import { holdMediaSound } from '@/utils/notify'
 import { useCallStore } from '@/stores/call'
 import { useChatStore } from '@/stores/chat'
@@ -66,6 +67,12 @@ export const useGroupcallStore = defineStore('groupcall', () => {
   /** uid → MediaStream。用 shallowRef + 整体替换：MediaStream 被 Vue 代理会破坏 srcObject */
   const remoteStreams = shallowRef({})
   /**
+   * uid → 当前弱网自适应码率档位描述（例：「标清（600kbps·480p·24fps）」）。
+   * 宫格 UI 逐格显示，让用户知道哪一路降了、降到多少。与 peerStates 同口径：
+   * 整体替换不就地改，避免 Vue 响应式遗漏。
+   */
+  const peerQuality = shallowRef({})
+  /**
    * 本群正在进行、但本机没参与的通话（进群聊时查一次 REST 得到）。
    * 形状：{ callId, groupId, mediaType, count }；null 表示没有。
    * 带 groupId 是因为提示条只在「查过的那一个群」上该出现：从 A 群切到 B 群时
@@ -76,6 +83,20 @@ export const useGroupcallStore = defineStore('groupcall', () => {
   /* ------------------------------ 非响应式内部态 ------------------------------ */
   /** uid → 引擎句柄。响应式化会让 Vue 深度代理 RTCPeerConnection，WebRTC 会坏 */
   let peers = {}
+  /**
+   * uid → bandwidthAdapt 实例（utils/bandwidthAdapt.js）。
+   * mesh 下每一路 pc 都要自己采样自己降级，实例不能共享：sender 不同、getStats 不同。
+   */
+  let adapts = {}
+  /**
+   * uid → 已发起过的 ICE restart 次数。与 1v1 同口径，达上限后不再重连，只标记 failed，
+   * 不影响其他 N-2 路（mesh 隔离性）。
+   */
+  let restartAttempts = {}
+  /** uid → 5s 观察定时器句柄，closePeer / connected 时要清掉 */
+  let peerFailTimers = {}
+  const MAX_PEER_RESTART = 2
+  const PEER_RESTART_WINDOW_MS = 5000
   let tickTimer = null
   let startedAtTs = 0
   /** 至少有一路真正连通过，才算「这通电话接通过」，否则不落通话记录 */
@@ -155,14 +176,20 @@ export const useGroupcallStore = defineStore('groupcall', () => {
   /**
    * 取某一位成员的引擎，没有就建一个。
    * @param {string} uid 对端用户 ID（已 asId 的字符串）
+   * @param {boolean} polite perfect-negotiation 礼貌端标记。与「谁先发 offer」同轴：
+   *   - 后进房者（offerToEach）向先到者发 offer → 本端 impolite（polite=false）；
+   *   - 先到者（member-join / 收到 offer）等对方发 offer → 本端 polite（polite=true）。
+   *   ICE restart 撞车时 impolite 坚持自己的 offer，polite rollback 接受对端的，
+   *   与建链时角色一致，不引入新的不对称。
    */
-  function ensurePeer(uid) {
+  function ensurePeer(uid, polite) {
     if (peers[uid]) {
       return peers[uid]
     }
     const engine = createCallPeer({
       iceServers: call.iceServers || [],
       mediaType: mediaType.value,
+      polite: !!polite,
       // 关键：传共享流，引擎便不再采集、也不会在这路关闭时把轨停掉
       localStream: localStream.value,
       onLocalSignal: (action, data) => signal(action, { toUserId: uid, ...data }),
@@ -197,19 +224,99 @@ export const useGroupcallStore = defineStore('groupcall', () => {
     dlog('[groupcall] pc', uid, state)
     if (state === 'connected') {
       anyConnected = true
+      clearPeerFailTimer(uid)
       setPeerState(uid, 'connected')
       startTimer()
+      startPeerAdapt(uid)
     } else if (state === 'failed') {
-      // 单路失败不影响整场：只把这一格标成连不上，其余人继续通话（mesh 的隔离性）
-      setPeerState(uid, 'failed')
-      hint.value = '与部分成员连接失败：确认两端互通 UDP，或改用 TURN 中继'
+      // 单路失败不影响整场（mesh 隔离性）：先试 restartIce，上限用完仍没救回才把这一格标成 failed，
+      // 旧行为是直接标 failed 让用户手动重拨，对 WiFi↔4G 互切这种瞬间 IP 变化太不友好
+      handlePeerFailed(uid)
+    } else if (state === 'disconnected') {
+      // 短暂断连，浏览器自己会恢复，不探不断链；若 5s 内没回到 connected 会自然进 failed
+      setPeerState(uid, 'disconnected')
     } else if (state === 'closed') {
+      clearPeerFailTimer(uid)
+      stopPeerAdapt(uid)
       setPeerState(uid, 'closed')
+    }
+  }
+
+  /**
+   * 单路 failed 处理：尝试 restartIce，达上限后才把这一格标 failed。
+   * 与 1v1 同口径，但不影响其他 N-2 路（mesh 隔离性）：这一路 restart 失败只影响一个宫格，
+   * 其余人继续通话。hangup 不由这里发，用户看到宫格标「连不上」自己决定是否退出。
+   */
+  function handlePeerFailed(uid) {
+    const engine = peers[uid]
+    if (!engine) return
+    clearPeerFailTimer(uid)
+    const attempts = restartAttempts[uid] || 0
+    if (attempts < MAX_PEER_RESTART && status.value === 'active') {
+      restartAttempts[uid] = attempts + 1
+      setPeerState(uid, 'restarting')
+      // restartIce 内部已 try/catch，不 await 避免阻塞 onConnectionState 回调
+      engine.restartIce().then((ok) => dlog('[groupcall] restartIce', uid, restartAttempts[uid], 'ok=', ok))
+    }
+    // 5s 观察窗口：回到 connected 则 onPeerState 会 clearPeerFailTimer，不会误标 failed
+    peerFailTimers[uid] = setTimeout(() => {
+      delete peerFailTimers[uid]
+      const pc = engine.peerConnection
+      if (pc && pc.connectionState === 'connected') return
+      const cur = restartAttempts[uid] || 0
+      if (cur < MAX_PEER_RESTART && status.value === 'active') {
+        handlePeerFailed(uid)
+        return
+      }
+      setPeerState(uid, 'failed')
+      hint.value = cur > 0
+        ? `与部分成员连接失败（已重连 ${cur} 次）：确认两端互通 UDP，或改用 TURN 中继`
+        : '与部分成员连接失败：确认两端互通 UDP，或改用 TURN 中继'
+    }, PEER_RESTART_WINDOW_MS)
+  }
+
+  function clearPeerFailTimer(uid) {
+    if (peerFailTimers[uid]) {
+      clearTimeout(peerFailTimers[uid])
+      delete peerFailTimers[uid]
+    }
+  }
+
+  /**
+   * 启动单路码率自适应。与 1v1 不同点：
+   * - 实例按 uid 存（adapts[uid]），一路 pc 对应一份采样循环；
+   * - onLevelChange 写到 peerQuality（uid → describeLevel），宫格 UI 可逐格显示当前档位；
+   * - 纯语音通话（mediaType==='audio'）不启动，省 N-1 个 setInterval。
+   */
+  function startPeerAdapt(uid) {
+    if (adapts[uid] || !peers[uid]) return
+    if (mediaType.value !== 'video') return
+    adapts[uid] = createBandwidthAdapt(peers[uid], {
+      onLevelChange: (level) => {
+        peerQuality.value = { ...peerQuality.value, [uid]: describeLevel(level) }
+      }
+    })
+    adapts[uid].start()
+    peerQuality.value = { ...peerQuality.value, [uid]: describeLevel(adapts[uid].getLevel()) }
+  }
+
+  function stopPeerAdapt(uid) {
+    if (adapts[uid]) {
+      adapts[uid].stop()
+      delete adapts[uid]
+    }
+    if (peerQuality.value[uid]) {
+      const next = { ...peerQuality.value }
+      delete next[uid]
+      peerQuality.value = next
     }
   }
 
   function closePeer(uid) {
     const engine = peers[uid]
+    clearPeerFailTimer(uid)
+    stopPeerAdapt(uid)
+    delete restartAttempts[uid]
     if (!engine) {
       return
     }
@@ -228,8 +335,13 @@ export const useGroupcallStore = defineStore('groupcall', () => {
   function closeAllPeers() {
     Object.keys(peers).forEach(closePeer)
     peers = {}
+    adapts = {}
+    restartAttempts = {}
+    Object.keys(peerFailTimers).forEach((uid) => clearPeerFailTimer(uid))
+    peerFailTimers = {}
     remoteStreams.value = {}
     peerStates.value = {}
+    peerQuality.value = {}
   }
 
   /* ------------------------------ 计时 ------------------------------ */
@@ -327,11 +439,12 @@ export const useGroupcallStore = defineStore('groupcall', () => {
     return signal('invite', { calleeUserIds: fresh })
   }
 
-  /** 进房后对每个先到者发起 offer（后进房者恒为 caller） */
+  /** 进房后对每个先到者发起 offer（后进房者恒为 caller，impolite） */
   async function offerToEach(list) {
     for (const m of list) {
       const uid = asId(m.userId)
-      const engine = ensurePeer(uid)
+      // polite=false：后进房者发 offer，ICE restart 撞车时坚持自己的 offer
+      const engine = ensurePeer(uid, false)
       try {
         await engine.createOffer()
       } catch (error) {
@@ -455,7 +568,8 @@ export const useGroupcallStore = defineStore('groupcall', () => {
       case 'member-join': {
         // 别人进房：我建好引擎等着，offer 由对方发（规则反了会两侧同时 offer 撞车）
         members.value = mergeMembers(data.members)
-        ;(data.members || []).forEach((m) => ensurePeer(asId(m.userId)))
+        // polite=true：先到者等后进房者发 offer，ICE restart 撞车时 rollback 接受对方的
+        ;(data.members || []).forEach((m) => ensurePeer(asId(m.userId), true))
         if (status.value === 'dialing') {
           status.value = 'active'
         }
@@ -480,7 +594,11 @@ export const useGroupcallStore = defineStore('groupcall', () => {
       }
       case 'offer':
       case 'answer': {
-        const engine = ensurePeer(asId(data.fromUserId))
+        // 防御性传 polite=true：
+        // - 收到 offer：我是先到者（对方后进房发 offer）→ polite=true 正确；
+        // - 收到 answer：我是后进房者（我已发 offer）→ engine 必然已存在（offerToEach 里已建），
+        //   ensurePeer 直接返回旧实例，polite 参数被忽略。
+        const engine = ensurePeer(asId(data.fromUserId), true)
         await engine.handleDescription(data.sdpType, data.sdp)
         break
       }
@@ -689,6 +807,7 @@ export const useGroupcallStore = defineStore('groupcall', () => {
     peerStates,
     localStream,
     remoteStreams,
+    peerQuality,
     roomActive,
     // getters
     busy,
